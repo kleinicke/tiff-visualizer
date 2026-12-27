@@ -406,6 +406,30 @@ async function main() {
 		assert.strictEqual(p.readCachedFullResolutionPixel(0, 2), 'nodata');
 
 	}
+	// A decoder that was too slow or ran out of memory is not followed by a
+	// slower one on the page; one that refused the file, or is missing, is.
+	{
+		const open = async responses => {
+			const p = makeProcessor(TiffProcessor, autoNormalizeSettings);
+			let restarts = 0;
+			p.decodeWorker = {
+				canDecode: () => responses.length > 0,
+				start: async () => { restarts++; },
+				decode: async () => responses.shift(),
+			};
+			const engine = await p.load(syntheticInt16Path).then(result => result.decodeInfo.engine, error => error.message);
+			return { engine, restarts, unused: responses.length };
+		};
+		const failed = (reason, workerWasUsed = false) => ({ ok: false, error: `it ${reason}`, reason, workerWasUsed });
+		assert.deepStrictEqual(await open([failed('timeout')]), { engine: 'it timeout', restarts: 0, unused: 0 });
+		const crash = await open([failed('crashed', true), failed('crashed')]);
+		assert.match(crash.engine, /stopped unexpectedly.*it crashed/);
+		assert.strictEqual(crash.restarts, 1, 'a worker that had decoded before is replaced once');
+		const refused = await open([failed('refused')]);
+		assert.match(refused.engine, /^geotiff\.js/);
+		console.log('✅ geotiff.js opens what the decoder refused, not what it could not finish');
+	}
+
 
 	// --- 3. Signed int16 via the WASM decoder path -------------------------
 	// The Rust decoder returns sign-correct interleaved Float32 data plus its
@@ -635,8 +659,7 @@ async function main() {
 		assert.strictEqual(p.getColorAtPixel(0, 0, 1, 1), '205 α:128');
 		assert.deepStrictEqual(Array.from(p.rawTiffData.data), [205, 128]);
 	}
-	// The last overview pixel can represent just one stored sample. A pick
-	// outside the scene or belonging to a replaced source must not enter cache.
+	// A pick outside the scene or belonging to a replaced source must not enter cache.
 	{
 		const p = makeProcessor(TiffProcessor, gammaIdentitySettings);
 		p.pageDirectory = [
@@ -649,9 +672,9 @@ async function main() {
 		const region = { width: 17, height: 9, channels: 1, sampleFormat: 3, bitsPerSample: 32,
 			data: Float32Array.from({ length: 153 }, (_, i) => i) };
 		p._decodeRegionRaw = async () => region;
-		assert.strictEqual(await p.readStoredPixel(2, 1), '152.0');
-		assert.strictEqual(await p.readStoredPixel(0, 0), '72.00');
-		assert.strictEqual(await p.readStoredPixel(3, 1), null);
+		assert.strictEqual(await p.readFullResolutionPixel(16, 8), '152.0');
+		assert.strictEqual(await p.readFullResolutionPixel(4, 4), '72.00');
+		assert.strictEqual(await p.readFullResolutionPixel(17, 8), null);
 		assert.strictEqual(await p.readFullResolutionPixel(NaN, 1), null);
 		p._regionSampleCacheMaxBytes = 1024;
 		p._decodeRegionRaw = async () => { p._regionSourceGeneration++; return region; };

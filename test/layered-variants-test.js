@@ -103,6 +103,33 @@ async function main() {
 	const shaded = xcf([raster('base', [[200, 100, 0, 255], red]), group('shading', { sourceBlendMode: 'pass through' }), raster('shade', [gray, gray], { parentId: 'shading', blendMode: 'multiply' })]);
 	assert.deepStrictEqual(Array.from(open('xcf', shaded).data.slice(0, 4)), [100, 50, 0, 255]);
 
+	// The colour profile is an image parasite, among others; linear images keep only its primaries.
+	const word = value => { const bytes = Buffer.alloc(4); bytes.writeUInt32BE(value); return bytes; };
+	const text = value => Buffer.concat([word(value.length + 1), Buffer.from(`${value}\0`)]);
+	const parasite = (name, data) => Buffer.concat([text(name), word(1), word(data.length), Buffer.from(data)]);
+	const parasites = Buffer.concat([parasite('gimp-comment', [65, 0]), parasite('icc-profile', [7, 8, 9])]);
+	const small = (version, precision) => {
+		const pointer = value => version >= 11 ? Buffer.concat([word(0), word(value)]) : word(value);
+		const parts = [], end = () => parts.reduce((sum, part) => sum + part.length, 0);
+		const size = pointer(0).length, done = Buffer.alloc(8);
+		parts.push(Buffer.from(version ? `gimp xcf v${String(version).padStart(3, '0')}\0` : 'gimp xcf file\0'), word(1), word(1), word(0));
+		if (version >= 4) { parts.push(word(precision)); }
+		parts.push(word(17), word(1), Buffer.from([0]), word(21), word(parasites.length), parasites, done);
+		const layerAt = end() + 3 * size;
+		parts.push(pointer(layerAt), pointer(0), pointer(0), word(1), word(1), word(0), text('a'), done);
+		const hierarchyAt = end() + 2 * size;
+		parts.push(pointer(hierarchyAt), pointer(0), word(1), word(1), word(3));
+		const levelAt = end() + 2 * size;
+		parts.push(pointer(levelAt), pointer(0), word(1), word(1));
+		parts.push(pointer(end() + 2 * size), pointer(0), Buffer.from([10, 20, 30]));
+		return open('xcf', new Uint8Array(Buffer.concat(parts)));
+	};
+	for (const [version, precision, profile] of [[0, 0, [7, 8, 9]], [12, 150, [7, 8, 9]], [12, 100, undefined], [12, 175, undefined]]) {
+		const result = small(version, precision);
+		assert.deepStrictEqual(result.iccProfile && Array.from(result.iccProfile), profile, `XCF ${version}, precision ${precision}`);
+		if (precision !== 100) { assert.deepStrictEqual(Array.from(result.data), [10, 20, 30, 255]); }
+	}
+
 	// One damaged layer leaves the others; only a file without any readable one fails.
 	const tileLists = view => {
 		const found = [];
@@ -146,7 +173,7 @@ async function main() {
 	assert.deepStrictEqual(['light', 'ratio'].map(id => asset(open('xcf', picked.data), id).blendMode), ['gimp-45', 'normal']);
 	assert.ok(picked.warnings.includes('“ratio” blend mode divide was exported as normal'), 'the raw ratio is no document mode');
 	const hsv = open('xcf', writeLayerDocument('xcf', [moded('hsv', 'gimp-11')], 2, 1, rendered).data);
-	assert.deepStrictEqual([asset(hsv, 'hsv').blendMode, asset(hsv, 'hsv').support, shown('gimp-11')], ['gimp-11', 'approximate', 'hue'], 'a GIMP mode keeps its variant');
+	assert.deepStrictEqual([asset(hsv, 'hsv').blendMode, asset(hsv, 'hsv').support, shown('gimp-11')], ['gimp-11', 'native', 'gimp hue'], 'a GIMP mode keeps its variant');
 
 	// Group masks reach the formats that have them.
 	const maskedGroup = [group('folder', { rasterMask: { data: bytesOf([255, 40]), width: 2, height: 1, channels: 1, typeMax: 255, offsetX: 0, offsetY: 0 } }), raster('inner', [red, red], { parentId: 'folder' })];

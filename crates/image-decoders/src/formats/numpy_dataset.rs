@@ -1,13 +1,17 @@
 //! Indexed NPY/NPZ datasets. Headers are inspected without decoding samples;
 //! only the selected member is inflated, and only the selected plane converted.
-use super::compression::inflate_checked;
+use super::compression::{inflate_checked, inflate_zlib};
 use super::json_value::{self, to_json_string, JsonValue as J};
+use super::mat_files;
 use super::npy::{numeric_info_from_dtype, read_npy_exact, read_npy_samples};
 use super::npy_header::{date_unit, Field, Header};
 use super::npy_sparse::{Layout as SparseLayout, Sparse};
+use super::numpy_combine::{combine, views, CombinedSamples};
 use super::scientific_common::{SparseFile, NEED_RANGE_MARKER};
+use super::tensor_files::{self, Tensor};
 use crate::{DecodeError, DecodedArray};
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::io::Read;
 
 fn error(message: &str) -> DecodeError {
@@ -46,6 +50,9 @@ fn number(value: usize) -> J {
 fn field(key: &str, value: J) -> (String, J) {
     (key.to_string(), value)
 }
+/// Views that need every channel at once are offered up to this many bytes.
+const COMBINED_MAX: usize = 256 << 20;
+
 fn index(options: &J, name: &str, size: usize, default: usize) -> usize {
     options
         .get("indices")
@@ -77,6 +84,9 @@ struct Entry {
     method: usize,
     crc: u32,
     header: Result<Header, String>,
+    /// `offset` is that of the archive's local header, which says where the
+    /// samples are and is read once they are needed.
+    unlocated: bool,
     /// Set for the one member that is computed from others, not stored.
     sparse: Option<Sparse>,
 }
@@ -180,6 +190,7 @@ impl NumpyDataset {
             method: 0,
             crc: 0,
             header: Header::parse(data).map_err(|e| e.to_string()),
+            unlocated: false,
             sparse: None,
         }
     }
@@ -194,7 +205,17 @@ impl NumpyDataset {
         }
         let entries = {
             let file = SparseFile::whole(&source);
-            let mut entries = directory(&file)?;
+            if let Some(mut entries) = tensors(&file)? {
+                for entry in &mut entries {
+                    entry.locate(&file)?;
+                }
+                return Ok(Self {
+                    entries,
+                    source,
+                    loaded: None,
+                });
+            }
+            let mut entries = directory(&file, is_array)?;
             read_headers(&file, &mut entries)?;
             entries
         };
@@ -259,7 +280,10 @@ impl NumpyDataset {
                 fields: vec![field],
                 skipped: Vec::new(),
                 structured: false,
+                strides: None,
+                axes: None,
             }),
+            unlocated: false,
             sparse: Some(sparse),
         })
     }
@@ -286,6 +310,7 @@ impl NumpyDataset {
     /// kept between planes when the whole archive is in memory, so ask for all
     /// of it while a page can hold it.
     fn load_ranged(&mut self, index: usize, file: &SparseFile<'_>) -> Result<(), DecodeError> {
+        self.entries[index].locate(file)?;
         let entry = &self.entries[index];
         if entry.method == 0 {
             return Ok(());
@@ -375,7 +400,10 @@ impl NumpyDataset {
         file: &SparseFile<'_>,
         options_json: &str,
     ) -> Result<DecodedArray, DecodeError> {
-        let entries = if file.slice(0, 12, "NumPy file")?.starts_with(b"PK") {
+        let head = file.slice(0, 12, "NumPy file")?;
+        let entries = if let Some(entries) = tensors(file)? {
+            entries
+        } else if head.starts_with(b"PK") {
             Self::archive_ranged(file)?
         } else {
             vec![Self::single_array(npy_header(file, 0)?, file.size())]
@@ -390,7 +418,7 @@ impl NumpyDataset {
 
     /// The members of an archive of which only some ranges are present.
     fn archive_ranged(file: &SparseFile<'_>) -> Result<Vec<Entry>, DecodeError> {
-        let mut entries = directory(file)?;
+        let mut entries = directory(file, is_array)?;
         let has = |name: &str| entries.iter().any(|e| e.name == name);
         // Each header is a read of its own, and a sparse matrix is computed
         // from whole members: read such an archive whole while a page can.
@@ -479,9 +507,29 @@ impl NumpyDataset {
         let Layout {
             x: x_axis,
             y: y_axis,
-            channel: channel_axis,
+            channel: color_axis,
             ..
         } = layouts[layout];
+        let complex_part = complex_part_bytes(&element.dtype);
+        // The axis whose planes the first slider steps through, and the views
+        // that show all of them together.
+        let feature_axis = (0..ndim)
+            .rev()
+            .find(|&axis| Some(axis) != x_axis && Some(axis) != y_axis)
+            .filter(|_| color_axis.is_none() && complex_part.is_none())
+            .filter(|_| date_unit(&element.dtype).is_none());
+        let combined_views = feature_axis
+            .filter(|&axis| {
+                [Some(axis), x_axis, y_axis]
+                    .iter()
+                    .flatten()
+                    .try_fold(element.size, |size, &a| size.checked_mul(shape[a]))
+                    .is_some_and(|size| size <= COMBINED_MAX)
+            })
+            .map_or_else(Vec::new, |axis| views(shape[axis]));
+        let view = index(&options, "Channels", combined_views.len() + 1, 0);
+        let combined = view.checked_sub(1).map(|i| combined_views[i].0);
+        let channel_axis = combined.map_or(color_axis, |_| feature_axis);
         let extent = |axis: Option<usize>| axis.map_or(1, |a| shape[a]);
         let (width, height, channels) = (extent(x_axis), extent(y_axis), extent(channel_axis));
         let mut coordinates = vec![0; ndim];
@@ -504,7 +552,7 @@ impl NumpyDataset {
                             string(format!(
                                 "{}  ({})  {}",
                                 e.name,
-                                h.shape
+                                h.own_shape(&h.shape)
                                     .iter()
                                     .map(usize::to_string)
                                     .collect::<Vec<_>>()
@@ -543,15 +591,29 @@ impl NumpyDataset {
             if Some(axis) == x_axis || Some(axis) == y_axis || Some(axis) == channel_axis {
                 continue;
             }
-            let name = format!("Axis {axis}");
+            let name = match &header.axes {
+                // Counted from 1, as MATLAB does.
+                Some(axes) => format!("Axis {}", axes[axis] + 1),
+                None => format!("Axis {axis}"),
+            };
             *coordinate = index(&options, &name, shape[axis], 0);
             selectors.push(selector(&name, shape[axis], *coordinate, None));
             indices.push(field(&name, number(*coordinate)));
         }
+        // Last, so that the sliders keep their keyboard shortcuts.
+        if !combined_views.is_empty() {
+            let labels = std::iter::once("One at a time").chain(combined_views.iter().map(|v| v.1));
+            indices.push(field("Channels", number(view)));
+            selectors.push(selector(
+                "Channels",
+                combined_views.len() + 1,
+                view,
+                Some(labels.map(string).collect()),
+            ));
+        }
         // A complex array shows one real-valued view of each sample at a time;
         // the selector names which, so the plane is never mistaken for the
         // stored values.
-        let complex_part = complex_part_bytes(&element.dtype);
         let component = if complex_part.is_some() {
             let component = index(&options, "Component", COMPLEX_COMPONENTS.len(), 0);
             selectors.push(selector(
@@ -574,7 +636,7 @@ impl NumpyDataset {
                     Ok(h) => {
                         fields.push(field(
                             "shape",
-                            J::Arr(h.shape.iter().map(|&d| number(d)).collect()),
+                            J::Arr(h.own_shape(&h.shape).into_iter().map(number).collect()),
                         ));
                         fields.push(field("dtype", string(h.dtype())));
                     }
@@ -587,19 +649,31 @@ impl NumpyDataset {
         // fresh layout for the new member. Slice coordinates are independent:
         // preserve matching axes and let index() clamp to the new extent.
         // Layout changes likewise retain any axes that remain navigable.
-        let mut resets = vec![field(
-            "Array",
-            J::Arr(vec![string("Layout"), string("Field")]),
-        )];
+        let mut resets = vec![
+            field(
+                "Array",
+                J::Arr(vec![string("Layout"), string("Field"), string("Channels")]),
+            ),
+            field("Layout", J::Arr(vec![string("Channels")])),
+        ];
         // Fields with dimensions of their own have different layouts, too.
         if header.fields.iter().any(|f| f.shape != element.shape) {
-            resets.push(field("Field", J::Arr(vec![string("Layout")])));
+            resets.push(field(
+                "Field",
+                J::Arr(vec![string("Layout"), string("Channels")]),
+            ));
         }
         let mut metadata = vec![
             field("selectorResets", J::Obj(resets)),
-            field("dtype", string(&element.dtype)),
+            field(
+                "dtype",
+                string(element.shown_as.as_ref().unwrap_or(&element.dtype)),
+            ),
             field("array", string(&entry.name)),
-            field("shape", J::Arr(shape.iter().map(|&d| number(d)).collect())),
+            field(
+                "shape",
+                J::Arr(header.own_shape(&shape).into_iter().map(number).collect()),
+            ),
             field("fortranOrder", J::Bool(header.fortran)),
             field("arrays", J::Arr(arrays)),
             field("selectors", J::Arr(selectors)),
@@ -654,6 +728,9 @@ impl NumpyDataset {
         for axis in axes {
             strides[axis] = stride;
             stride = stride.saturating_mul(shape[axis] as u64);
+        }
+        if let Some(own) = &header.strides {
+            strides[..outer].copy_from_slice(own);
         }
         let base = (header.offset + element.offset) as u64
             + coordinates
@@ -711,7 +788,7 @@ impl NumpyDataset {
             Some(4) => "<f4",
             Some(_) => "<f8",
             None if date.is_some() => "<f8",
-            None => dtype,
+            None => element.shown_as.as_deref().unwrap_or(dtype),
         };
         let (sample_format, bits_per_sample, source_numeric_type, type_min, type_max) =
             numeric_info_from_dtype(numeric_dtype);
@@ -743,7 +820,54 @@ impl NumpyDataset {
             non_finite_count: 0.0,
             valid_count: 0.0,
         };
-        if native_u8 {
+        if let Some(view) = combined {
+            let mut values = read_npy_exact(&samples, 0, count, dtype)?;
+            if values.is_empty() {
+                let rounded = read_npy_samples(&samples, 0, count, dtype)?;
+                values = rounded.into_iter().map(f64::from).collect();
+            }
+            let picture = combine(view, &values, [height, width, channels]);
+            result.width =
+                u32::try_from(picture.width).map_err(|_| error("NPY width too large"))?;
+            result.height =
+                u32::try_from(picture.height).map_err(|_| error("NPY height too large"))?;
+            result.channels = 1;
+            let shown = match picture.samples {
+                CombinedSamples::Float(values) => {
+                    result.data_f32 = values.iter().map(|v| *v as f32).collect();
+                    if matches!(
+                        numeric_dtype.trim_start_matches(['<', '>', '=']),
+                        "f2" | "f4" | "bfloat16"
+                    ) {
+                        "<f4"
+                    } else {
+                        result.data_exact = crate::exact_if_rounded(values, &result.data_f32);
+                        "<f8"
+                    }
+                }
+                CombinedSamples::Index(values) => {
+                    result.sample_kind = 2;
+                    result.data_u16 = values;
+                    "<u2"
+                }
+                CombinedSamples::Rgb(values) => {
+                    result.sample_kind = 1;
+                    result.channels = 3;
+                    result.data_u8 = values;
+                    "|u1"
+                }
+            };
+            let (sample_format, bits_per_sample, source_numeric_type, type_min, type_max) =
+                numeric_info_from_dtype(shown);
+            result.sample_format = sample_format;
+            result.bits_per_sample = bits_per_sample;
+            result.source_numeric_type = source_numeric_type;
+            result.type_min = type_min;
+            result.type_max = type_max;
+        } else if element.shown_as.is_some() {
+            result.data_f32 = read_npy_samples(&samples, 0, count, dtype)?;
+            result.data_exact = read_npy_exact(&samples, 0, count, dtype)?;
+        } else if native_u8 {
             result.sample_kind = 1;
             result.data_u8 = samples.into_owned();
         } else if native_u16 {
@@ -844,6 +968,9 @@ pub(super) fn complex_view(
         .collect()
 }
 
+/// The method of an [`Entry`] that is a zlib stream; the others are those of
+/// ZIP archives.
+const ZLIB: usize = 1 << 16;
 /// The largest archive a page can hold in one buffer. Larger ones are only
 /// ever read in ranges.
 const WHOLE_READ_MAX: u64 = 0x7fff_ffff;
@@ -932,17 +1059,21 @@ fn read_headers(file: &SparseFile<'_>, entries: &mut [Entry]) -> Result<(), Deco
 /// The samples of a Deflate member, and whether they contradict the archive's
 /// checksum.
 fn inflate_member(raw: &[u8], entry: &Entry) -> Result<(Vec<u8>, bool), DecodeError> {
+    // Deflate expands at most 1032 times; a larger claim is damage, not
+    // a reason to reserve that much.
+    if entry.size > (raw.len() as u64).saturating_mul(1032).saturating_add(64) {
+        return Err(error("NPZ member size mismatch"));
+    }
+    if entry.method == ZLIB {
+        let data = inflate_zlib(raw, in_memory(entry.size)?, "MATLAB variable")?;
+        return Ok((data, false));
+    }
     if entry.method != 8 {
         return Err(error("Unsupported NPZ compression"));
     }
     let size = in_memory(entry.size)?;
     if let Some(data) = inflate_checked(raw, size, entry.crc) {
         return Ok((data, false));
-    }
-    // Deflate expands at most 1032 times; a larger claim is damage, not
-    // a reason to reserve that much.
-    if size > raw.len().saturating_mul(1032).saturating_add(64) {
-        return Err(error("NPZ member size mismatch"));
     }
     let mut data = Vec::new();
     data.try_reserve_exact(size)
@@ -961,7 +1092,13 @@ fn inflate_member(raw: &[u8], entry: &Entry) -> Result<(Vec<u8>, bool), DecodeEr
 
 /// Resolve extents from the central directory, including ZIP64 and data
 /// descriptors. Never scan sample bytes for signatures that may occur in data.
-fn directory(file: &SparseFile<'_>) -> Result<Vec<Entry>, DecodeError> {
+///
+/// Lists the members `wanted` by name. Arrays are located at once; other
+/// members when their samples are needed.
+fn directory(
+    file: &SparseFile<'_>,
+    wanted: impl Fn(&str) -> bool,
+) -> Result<Vec<Entry>, DecodeError> {
     let tail_at = file.size().saturating_sub(65557);
     let tail = file.slice_at(tail_at, in_memory(file.size() - tail_at)?, 0, "NPZ tail")?;
     let end = (0..tail.len().saturating_sub(21))
@@ -1050,25 +1187,8 @@ fn directory(file: &SparseFile<'_>) -> Result<Vec<Entry>, DecodeError> {
                 return Err(error("Missing ZIP64 entry sizes"));
             }
         }
-        if !name.to_ascii_lowercase().ends_with(".npy") {
+        if !wanted(&name) {
             continue;
-        }
-        let header = match file.slice_at(local, 30, name_len + MEMBER_PROBE, "NPZ local header") {
-            Err(reason) if needs_range(&reason) => {
-                missing.push(reason.to_string());
-                continue;
-            }
-            header => header?,
-        };
-        if !header.starts_with(b"PK\x03\x04") {
-            return Err(error("Invalid NPZ local header"));
-        }
-        let offset = local + 30 + (u16_at(header, 26)? + u16_at(header, 28)?) as u64;
-        if offset
-            .checked_add(compressed)
-            .is_none_or(|end| end > file.size())
-        {
-            return Err(error("Truncated NumPy data"));
         }
         if method == 0 && compressed != size {
             return Err(error("Stored NPZ member size mismatch"));
@@ -1080,19 +1200,135 @@ fn directory(file: &SparseFile<'_>) -> Result<Vec<Entry>, DecodeError> {
         } else {
             "Header not read"
         };
-        result.push(Entry {
-            name: name[..name.len() - 4].into(),
-            offset,
+        let array = is_array(&name);
+        let mut entry = Entry {
+            name: name[..name.len() - if array { 4 } else { 0 }].into(),
+            offset: local,
             compressed,
             size,
             method: if flags & 1 != 0 { usize::MAX } else { method },
             crc: u32_at(record, 16)? as u32,
             header: Err(reason.into()),
+            unlocated: true,
             sparse: None,
-        });
+        };
+        if array {
+            match entry.locate(file) {
+                Err(reason) if needs_range(&reason) => missing.push(reason.to_string()),
+                located => located?,
+            }
+        }
+        result.push(entry);
     }
     all_missing(&missing)?;
     Ok(result)
+}
+
+fn is_array(name: &str) -> bool {
+    name.to_ascii_lowercase().ends_with(".npy")
+}
+
+impl Entry {
+    /// Read where the member's samples start.
+    fn locate(&mut self, file: &SparseFile<'_>) -> Result<(), DecodeError> {
+        if !self.unlocated {
+            return Ok(());
+        }
+        let want = self.name.len() + MEMBER_PROBE;
+        let header = file.slice_at(self.offset, 30, want, "NPZ local header")?;
+        if !header.starts_with(b"PK\x03\x04") {
+            return Err(error("Invalid NPZ local header"));
+        }
+        let skipped = u16_at(header, 26)? + u16_at(header, 28)?;
+        let offset = self.offset + 30 + skipped as u64;
+        if offset
+            .checked_add(self.compressed)
+            .is_none_or(|end| end > file.size())
+        {
+            return Err(error("Truncated NumPy data"));
+        }
+        self.offset = offset;
+        self.unlocated = false;
+        Ok(())
+    }
+}
+
+/// The arrays of a safetensors, PyTorch or MATLAB file; `None` for a NumPy one.
+fn tensors(file: &SparseFile<'_>) -> Result<Option<Vec<Entry>>, DecodeError> {
+    let head = file.head();
+    let entry = |tensor: Tensor| Entry {
+        name: tensor.name,
+        offset: tensor.offset,
+        compressed: tensor.size,
+        size: tensor.size,
+        method: 0,
+        crc: 0,
+        header: tensor.header,
+        unlocated: false,
+        sparse: None,
+    };
+    if tensor_files::is_safetensors(head) {
+        let tensors = tensor_files::safetensors(file)?;
+        return Ok(Some(tensors.into_iter().map(entry).collect()));
+    }
+    if mat_files::is_matlab(head) {
+        let mut entries = Vec::new();
+        for variable in mat_files::matlab(file)? {
+            for array in variable.arrays {
+                let mut entry = entry(array);
+                if let (Some(packed), Ok(header)) = (&variable.packed, &mut entry.header) {
+                    header.offset = in_memory(entry.offset)?;
+                    entry.offset = packed.offset;
+                    entry.compressed = packed.compressed;
+                    entry.size = packed.size;
+                    entry.method = ZLIB;
+                }
+                entries.push(entry);
+            }
+        }
+        return Ok(Some(entries));
+    }
+    if let Some(reason) = tensor_files::unreadable(head) {
+        return Err(reason);
+    }
+    if !head.starts_with(b"PK") {
+        return Ok(None);
+    }
+    let is_pickle = |name: &str| name == "data.pkl" || name.ends_with("/data.pkl");
+    let mut members = directory(file, |name| is_pickle(name) || name.contains("data/"))?;
+    let Some(pickle) = members.iter().position(|e| is_pickle(&e.name)) else {
+        return Ok(None);
+    };
+    let mut pickle = members.swap_remove(pickle);
+    pickle.locate(file)?;
+    let length = in_memory(pickle.compressed)?;
+    let raw = file.slice_at(pickle.offset, length, length, "PyTorch description")?;
+    let text = match pickle.method {
+        0 => Cow::Borrowed(raw),
+        _ => Cow::Owned(inflate_member(raw, &pickle)?.0),
+    };
+    let folder = pickle.name.strip_suffix("data.pkl").unwrap_or("");
+    let by_name: HashMap<&str, &Entry> = members.iter().map(|e| (e.name.as_str(), e)).collect();
+    let entry = |tensor: Tensor| {
+        let member = by_name.get(format!("{folder}data/{}", tensor.member).as_str());
+        Entry {
+            name: tensor.name,
+            offset: member.map_or(0, |m| m.offset),
+            compressed: member.map_or(0, |m| m.compressed),
+            size: member.map_or(0, |m| m.size),
+            method: member.map_or(0, |m| m.method),
+            crc: member.map_or(0, |m| m.crc),
+            header: match member {
+                Some(member) if matches!(member.method, 0 | 8) => tensor.header,
+                Some(_) => Err("unsupported compression".into()),
+                None => Err("its samples are missing".into()),
+            },
+            unlocated: member.is_some_and(|m| m.unlocated),
+            sparse: None,
+        }
+    };
+    let tensors = tensor_files::pytorch(&text)?;
+    Ok(Some(tensors.into_iter().map(entry).collect()))
 }
 
 #[cfg(test)]
@@ -1270,6 +1506,35 @@ mod tests {
             .unwrap();
         assert_eq!((channel.width, channel.height, channel.channels), (3, 2, 1));
         assert_eq!(channel.data_u8, vec![4, 9, 14, 19, 24, 29]);
+    }
+
+    #[test]
+    fn channels_can_be_shown_together() {
+        // Two channels of 2 x 2 pixels, in both memory layouts.
+        let (u, v) = ([3f32, 0.0, -1.0, 0.0], [4f32, 2.0, 0.0, 0.0]);
+        let first: Vec<u8> = u.iter().chain(&v).flat_map(|x| x.to_le_bytes()).collect();
+        let last: Vec<u8> = (0..4)
+            .flat_map(|i| [u[i].to_le_bytes(), v[i].to_le_bytes()].concat())
+            .collect();
+        for (file, layout) in [
+            (npy("<f4", "(2, 2, 2)", &first), 0),
+            (npy("<f4", "(2, 2, 2)", &last), 1),
+        ] {
+            let view = |choice: usize| {
+                let options = format!(r#"{{"indices":{{"Layout":{layout},"Channels":{choice}}}}}"#);
+                open(&file, &options).unwrap()
+            };
+            assert_eq!(view(0).data_f32, u);
+            let colors = view(1);
+            assert_eq!((colors.channels, colors.width, colors.height), (3, 2, 2));
+            assert_eq!(colors.data_u8[9..], [255, 255, 255]);
+            assert_eq!(view(2).data_f32, [5.0, 2.0, 1.0, 0.0]);
+            assert_eq!(view(3).data_f32[2], std::f32::consts::PI);
+            assert_eq!(view(4).data_u16, [1, 1, 1, 0]);
+            let grid = view(8);
+            assert_eq!((grid.width, grid.height), (4, 2));
+            assert_eq!(grid.data_f32, [3.0, 0.0, 4.0, 2.0, -1.0, 0.0, 0.0, 0.0]);
+        }
     }
 
     #[test]

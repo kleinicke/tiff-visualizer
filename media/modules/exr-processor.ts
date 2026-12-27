@@ -136,6 +136,11 @@ export class ExrProcessor {
 	_pendingRenderData: any;
 	_isInitialLoad: boolean;
 	_cachedStats: Stats | undefined;
+	/**
+	 * The shown image's range is known but the host has not been told yet: the
+	 * decoder supplies it, so no scan in this processor would report it.
+	 */
+	_statsUnreported = false;
 	_lastRenderHistogram: any;
 	_lastRenderUsedWebGL: boolean;
 	_webglRenderer: WebGL2FloatRenderer;
@@ -294,6 +299,8 @@ export class ExrProcessor {
 				? { min: decoded.stats.min, max: decoded.stats.max }
 				: undefined;
 			this._cachedStats = decodedStats;
+			// A comparison peer reports nothing (see channelChange below).
+			this._statsUnreported = this._isInitialLoad || options.indices !== undefined;
 
 			// Store raw EXR data for pixel inspection and re-rendering
 			this.rawExrData = {
@@ -415,9 +422,12 @@ export class ExrProcessor {
 		if (!stats && NormalizationHelper.needsStats(settings)) {
 			stats = ImageStatsCalculator.calculateFloatStats(data as Float32Array, width, height, channels);
 			this._cachedStats = stats;
-
+			this._statsUnreported = true;
+		}
+		if (stats && this._statsUnreported && NormalizationHelper.needsStats(settings)) {
+			this._statsUnreported = false;
 			// Send stats to VS Code for status bar display
-			if (this.vscode && stats) {
+			if (this.vscode) {
 				this.vscode.postMessage({ type: 'stats', value: stats });
 			}
 

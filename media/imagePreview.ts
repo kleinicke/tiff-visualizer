@@ -1,5 +1,7 @@
 import { robustRange } from './modules/robust-range.js';
 import { encodeDepthPlane } from './modules/depth-plane.js';
+import { extraMetadataFields } from './modules/incomplete-image.js';
+import { AxisPlayback, PLAYBACK_RATES } from './modules/axis-playback.js';
 import { NavigationKeys } from './modules/navigation-shortcuts.js';
 import type { ActiveImageProcessor } from './modules/active-image.js';
 import { takeViewerInbox } from '../shared/viewer-inbox';
@@ -21,9 +23,9 @@ import { SettingsManager, webviewStateMatchesVersions, withWebviewStateVersions 
 import type { ImageSettings } from './modules/settings-manager.js';
 import type { DeferredRenderOptions } from './modules/types.js';
 import { tiffFormatTypeFor, tiffTypeMax, tiffNeedsFloatCarrier } from './modules/tiff-format-utils.js';
-import { scheduleDetailAfterGesture, groupStripColumns, scenePageDirectory, imagePages, isPyramidal, levelForDisplayWidth, levelForZoom, levelLabel, levelsForPage, pageOwningIfd } from './modules/tiff-pages.js';
+import { scheduleDetailAfterGesture, groupStripColumns, scenePageDirectory, imagePages, isPyramidal, levelForDisplayWidth, levelLabel, levelsForPage, pageOwningIfd } from './modules/tiff-pages.js';
 import { planRegionForView, snapToBlocks, visibleImageRect } from './modules/viewport-tiles.js';
-import { FULL_RESOLUTION_PIXEL_BUDGET, LARGE_PYRAMID_SCENE_THRESHOLD } from './modules/tiff-pages.js';
+import { FULL_RESOLUTION_PIXEL_BUDGET } from './modules/tiff-pages.js';
 import type { Rect } from './modules/viewport-tiles.js';
 import { bandDescription } from './modules/gdal-metadata.js';
 import { nanIsTransparent, nextNanColor as nextNanColor_, resolveNanColor } from './modules/nan-color.js';
@@ -82,11 +84,17 @@ import type {
 import { WebGL2LayerCompositor } from './modules/webgl2-layer-compositor.js';
 import { WebGPULayerCompositor } from './modules/webgpu-layer-compositor.js';
 import { PerfTrace } from './modules/perf-trace.js';
+import { applyDisplayTransform } from './modules/icc-display.js';
+import { ProfileSurface } from './modules/profile-surface.js';
 import { canvasHolds2d, noteCanvas2d, readWebGLCanvasPixels, setWebGLLateFailureHandler } from './modules/webgl2-float-renderer.js';
 import { LayerManager } from './modules/layer-manager.js';
 import { importedBlendMode } from './modules/document-blend-modes.js';
 import type { LayerInput } from './modules/layer-manager.js';
 import { LayersPanel } from './modules/layers-panel.js';
+import { PROJECTION_METHODS, PROJECTION_NAMES, readProjection, type PlaneProjection } from './modules/plane-projection.js';
+import { SlidePhotosPanel } from './modules/slide-photos.js';
+import type { SlidePhoto } from './modules/czi-photos.js';
+import { DecayPanel, type DecaySource } from './modules/decay-panel.js';
 import { loadChannelPlanes, omeChannelAxis, type ChannelAxis } from './modules/channel-axis.js';
 import { OmeAxis, omeCoordinatesToIfd, omeIfdToCoordinates, omeMissingPlaneMessage } from './modules/ome-tiff.js';
 import { installRangeDoubleClickReset, datasetAxisSignature } from './modules/range-controls.js';
@@ -244,6 +252,13 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	let ppmProcessor: any = dormantProcessor();
 	const pngProcessor = new PngProcessor(settingsManager, vscode);
 	pngProcessor.onMetadataTagsReady = () => updateMetadataData();
+	pngProcessor.onStoredSamplesReady = () => {
+		if (activeProcessor() !== pngProcessor || decodedColormapSource) { return; }
+		measurementSourceCache = null;
+		scalarPlaneCache = null;
+		measurePanel.scheduleMeasure();
+		updateHistogramData();
+	};
 	let hdrProcessor: any = dormantProcessor();
 	const tgaProcessor = new TgaProcessor(settingsManager, vscode);
 	const webImageProcessor = new WebImageProcessor(settingsManager, vscode);
@@ -334,6 +349,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				const { NpyProcessor } = await import('./modules/npy-processor.js');
 				npyProcessor = installProcessor(new NpyProcessor(settingsManager, vscode), fastRawWorkerClient);
 				planeNavProcessors.push(npyProcessor);
+				npyProcessor!.onProjectionProgress = showProjectionProgress;
 
 			} else if (family === 'pfm') {
 				const { PfmProcessor } = await import('./modules/pfm-processor.js');
@@ -348,16 +364,17 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				hdrProcessor = installProcessor(new HdrProcessor(settingsManager, vscode));
 
 			} else if (family === 'scientific') {
-				const [{ ScientificArrayProcessor }, { CziProcessor }, { FitsProcessor }, decoders] = await Promise.all([
+				const [{ ScientificArrayProcessor }, { CziProcessor }, { FitsProcessor }, { Jp2Processor }, decoders] = await Promise.all([
 					import('./modules/scientific-array-processor.js'),
 					import('./modules/czi-processor.js'),
 					import('./modules/fits-processor.js'),
+					import('./modules/jp2-processor.js'),
 					import('./modules/main-thread-decode.js'),
 				]);
 				fitsProcessor = installProcessor(new FitsProcessor(settingsManager, vscode, { workerFormat: 'fits', formatLabel: 'FITS', formatType: 'fits', cacheSourceInWorker: true, ranged: 'fits', parse: (buffer: ArrayBuffer, options: any) => decoders.decodeFitsLocal(buffer, options || {}) }));
 				jxrProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'jxr', formatLabel: 'JPEG XR', formatType: 'jxr', parse: decoders.decodeJxrLocal }));
-				jp2Processor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'jp2', formatLabel: 'JPEG 2000', formatType: 'jp2', parse: decoders.decodeJp2Local }));
-				jxlProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'jxl', formatLabel: 'JPEG XL', formatType: 'jxl', formatTypeFor: domain => (domain.sampleFormat === 3 ? 'jxl-float' : 'jxl'), parse: decoders.decodeJxlLocal }));
+				jp2Processor = installProcessor(new Jp2Processor(settingsManager, vscode, { workerFormat: 'jp2', formatLabel: 'JPEG 2000', formatType: 'jp2', parse: decoders.decodeJp2Local }));
+				jxlProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'jxl', formatLabel: 'JPEG XL', formatType: 'jxl', cacheSourceInWorker: true, formatTypeFor: domain => (domain.sampleFormat === 3 ? 'jxl-float' : 'jxl'), parse: (buffer: ArrayBuffer, options: any) => decoders.decodeJxlLocal(buffer, options || {}) }));
 				dicomProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'dicom', formatLabel: 'DICOM', formatType: 'dicom', cacheSourceInWorker: true, ranged: 'dicom', sharesJpeg2000: true, parse: (buffer: ArrayBuffer, options: any) => decoders.decodeDicomLocal(buffer, { frameIndex: Number(options?.frameIndex || 0) }), metadataTags: async (src: string) => (await import('./modules/dicom-tags.js')).loadDicomHeader(src, decoders.dicomTagsLocal, decoders.dicomTagValueLocal) }));
 				netcdfProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'netcdf', formatLabel: 'NetCDF', formatType: 'netcdf', cacheSourceInWorker: true, ranged: 'netcdf', parse: (buffer: ArrayBuffer, options: any) => decoders.decodeNetcdfLocal(buffer, options || {}) }));
 				cziProcessor = installProcessor(new CziProcessor(settingsManager, vscode, { workerFormat: 'czi', formatLabel: 'CZI', formatType: 'czi', cacheSourceInWorker: true, parse: (buffer: ArrayBuffer, options: any) => decoders.decodeCziLocal(buffer, options || {}) }));
@@ -365,9 +382,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				lifProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'lif', formatLabel: 'LIF', formatType: 'lif', cacheSourceInWorker: true, ranged: 'lif', parse: (buffer: ArrayBuffer, options: any) => decoders.decodeLifLocal(buffer, options || {}) }));
 				sdtProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'sdt', formatLabel: 'SDT', formatType: 'sdt', cacheSourceInWorker: true, parse: (buffer: ArrayBuffer, options: any) => decoders.decodeSdtLocal(buffer, options || {}) }));
 				sgiProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'sgi', formatLabel: 'SGI RGB', formatType: 'sgi', parse: (buffer: ArrayBuffer) => decoders.decodeSgiLocal(buffer) }));
+				for (const processor of [cziProcessor, nd2Processor, lifProcessor, fitsProcessor]) { processor!.onProjectionProgress = showProjectionProgress; }
 				scientificProcessors = [sgiProcessor, fitsProcessor, jxrProcessor, jp2Processor, jxlProcessor, dicomProcessor, netcdfProcessor, cziProcessor, nd2Processor, lifProcessor, sdtProcessor];
 
-				planeNavProcessors = [npyProcessor, cziProcessor, nd2Processor, lifProcessor, sdtProcessor, fitsProcessor, jp2Processor, jxrProcessor];
+				planeNavProcessors = [npyProcessor, cziProcessor, nd2Processor, lifProcessor, sdtProcessor, fitsProcessor, jp2Processor, jxrProcessor, jxlProcessor];
 			}
 		})();
 		processorFamilyLoads.set(family, load);
@@ -378,6 +396,14 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	// bundle, a worker and WebAssembly while the first image was decoding.
 	const layerCompositorWorker = new LayerCompositorWorkerClient();
 	const layerGpuCompositor = new WebGL2LayerCompositor();
+	const profileSurface = new ProfileSurface();
+	/** The colours of an expanded document's layers to sRGB, where its profile needs that. */
+	const layersDisplay = () => layerManager.documentExpanded && !settingsManager.settings.rgbAs24BitGrayscale
+		? layeredPreviewProcessor.layersDisplay : undefined;
+	const showLayerColours = <T extends HTMLCanvasElement | OffscreenCanvas>(surface: T) => {
+		const display = layersDisplay();
+		return display ? profileSurface.convert(surface, display) : surface;
+	};
 	const layerWebGpuCompositor = new WebGPULayerCompositor();
 	pngProcessor.decodeWorker = pngDecodeWorkerClient;
 	pngProcessor.codecWorker = decodeWorkerClient;
@@ -539,6 +565,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			onStatus: text => { channelStatus = text; channelsPanel.render(); },
 		});
 		if (!loaded) { return false; }
+		// The other channels' projections reported their progress in the overlay.
+		if (planeNavProcessor && planeSelection.projection) { updatePlaneOverlay(planeNavProcessor.metadata, planeLoadPending); }
 		channelStatus = loaded.status;
 		if (loaded.planes.length) {
 			channelPlanes = loaded.planes;
@@ -771,8 +799,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	/** The channels of an image that stores each one as its own plane, else null. */
 	function channelAxis(): ChannelAxis | null {
 		if (planeNavProcessor) { return planeNavProcessor.channelAxis?.() ?? null; }
-		if ((getActiveImage()?.raster?.channels || 1) !== 1) { return null; }
-		return omeChannelAxis(tiffProcessor, imageSource(), decodeWorkerClient);
+		const axis = omeChannelAxis(tiffProcessor, imageSource(), decodeWorkerClient);
+		// Asked last: the raster of a browser-drawn photo is a full readback.
+		return axis && (getActiveImage()?.raster?.channels || 1) === 1 ? axis : null;
 	}
 
 	/** Identifies the plane set that channel planes were built from. */
@@ -925,7 +954,21 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	 * indexes by pixel.
 	 */
 	function buildMeasurementSource(): MeasurementSource | null {
-		return imageMeasurement(getActiveImage(), settingsManager.settings.resourceUri || settingsManager.settings.src || undefined);
+		const source = imageMeasurement(getActiveImage(), settingsManager.settings.resourceUri || settingsManager.settings.src || undefined);
+		const fullSize = getImageSize();
+		if (!source || !_pyramidScene || !fullSize || source.width === fullSize.width) { return source; }
+		const processor = sceneSource();
+		return { ...source, fullSize, readFull: rect => processor.readFullRegion(rect) };
+	}
+
+	/** Size of the whole image in pixels, also while a smaller level is shown. */
+	function getImageSize(): { width: number; height: number } | null {
+		if (_pyramidScene) { return { width: _pyramidScene.fullWidth, height: _pyramidScene.fullHeight }; }
+		if (imageElement instanceof HTMLImageElement && imageElement.naturalWidth) {
+			return { width: imageElement.naturalWidth, height: imageElement.naturalHeight };
+		}
+		const shown = imageElement instanceof HTMLCanvasElement ? imageElement : canvas;
+		return shown?.width && shown.height ? { width: shown.width, height: shown.height } : null;
 	}
 
 	function getMeasurementSource(): MeasurementSource | null {
@@ -945,13 +988,52 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	function getScalarPlane(): Float32Array | null {
 		if (scalarPlaneCache?.generation === navigation.generation) { return scalarPlaneCache.plane; }
 		const source = getMeasurementSource();
-		const plane = source ? toScalarPlane(source) : null;
+		const plane = source && !source.fullSize ? toScalarPlane(source) : null;
 		scalarPlaneCache = { generation: navigation.generation, plane };
 		return plane;
 	}
 
+	/** The lifetime histograms behind the shown SDT image, if it has any. */
+	function decaySource(): DecaySource | null {
+		const processor = planeNavProcessor;
+		if (processor !== sdtProcessor || currentLoadFormat !== 'SDT') { return null; }
+		const { selectors, selectedIndices, binWidthNanoseconds, histogramBins } = processor?.metadata || {};
+		const raw = processor?._lastRaw;
+		// Only an image of histograms has the choice of views.
+		if (!raw || !(histogramBins > 1) || !selectors?.some((selector: { name: string }) => selector.name === 'Mode')) { return null; }
+		return {
+			key: `${currentResource()}|${selectedIndices.B}|${selectedIndices.C}`,
+			width: raw.width,
+			height: raw.height,
+			binWidth: Number(binWidthNanoseconds) || 1,
+			shownBin: selectedIndices.Mode === 2 ? selectedIndices.T : null,
+			curve: spans => processor.decayCurve(spans),
+			showBin: bin => {
+				planeSelection.indices = { ...planeSelection.indices, Mode: 2, T: bin };
+				requestPlaneReload();
+			},
+		};
+	}
+	const decayPanel = new DecayPanel({ source: decaySource, selectedRois: () => roiManager.selectedRois() });
+	roiManager.onChange(event => { if (!event.interactive) { decayPanel.selectionChanged(); } });
+	mouseHandler.onPixel = (x, y) => decayPanel.pointAt(x, y);
+
+	const slidePhotosPanel = new SlidePhotosPanel();
+	/** Photos of the slide itself in the open CZI, once its attachment list was read. */
+	let slidePhotos: { resource: string, photos: SlidePhoto[] } | null = null;
+	function syncSlidePhotos(): void {
+		const resource = currentResource();
+		if (slidePhotos?.resource === resource) { return; }
+		slidePhotosPanel.close();
+		const found: { resource: string, photos: SlidePhoto[] } = slidePhotos = { resource, photos: [] };
+		if (planeNavProcessor !== cziProcessor || currentLoadFormat !== 'CZI') { return; }
+		cziProcessor.slidePhotos().then((photos: SlidePhoto[]) => { found.photos = photos; },
+			(error: unknown) => console.warn('[CZI] attachments could not be read:', error));
+	}
+
 	const roiOverlay = new RoiOverlay(roiManager, {
 		getImageElement: () => imageElement,
+		getImageSize,
 		getSource: () => getMeasurementSource(),
 		getScalarPlane: () => getScalarPlane(),
 		getCalibration: () => measureCalibration,
@@ -1053,6 +1135,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		getSource: () => getMeasurementSource(),
 		getScalarPlane: () => getScalarPlane(),
 		getCalibration: () => measureCalibration,
+		getAxes: () => !navOverlay || navOverlay.style.display === 'none' ? [] : navigationModel.controls.filter(control => !control.labels),
 		setCalibration: calibration => {
 			measureCalibration = calibration;
 			roiOverlay.scheduleRedraw();
@@ -1166,7 +1249,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		imageCellsLoading ??= import('./modules/cells/image-cells.js').then(({ ImageCells: Cells }) => {
 			const cells = new Cells({
 				getImageElement: () => imageElement,
-				getImageSize: () => _pyramidScene ? { width: _pyramidScene.fullWidth, height: _pyramidScene.fullHeight } : canvas ? { width: canvas.width, height: canvas.height } : null,
+				getImageSize,
 				getMicronsPerPixel: () => micronsPerPixel(measureCalibration),
 				getIdColumns: () => settingsManager.settings.cellIdCols ?? [],
 				postMessage: message => vscode.postMessage(message),
@@ -1245,6 +1328,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		scalarPlaneCache = null;
 		refreshMeasureCalibration();
 		measurePanel.onImageChanged();
+		decayPanel.refresh();
 		// Channel planes belong to the image, but deinterleaving a 5120² RGB
 		// raster creates three additional full-size Float32Arrays (~300 MiB).
 		// Build them only for a feature that consumes them; opening the Channels
@@ -1548,8 +1632,6 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	let peerImageUris: string[] = []; // Track peer URIs for comparison state
 	let _pendingZoomState: { scale: number | string, [key: string]: any } | null = null; // Zoom state to restore after next image load
 	let _pendingZoomStateExplicit = false;
-	/** Pyramid level switches rescale the pending zoom; see navigateTiffToPage. */
-	let _pendingLevelScaleMultiplier: number | null = null;
 	let _tiffCanvasReadyPromise: Promise<void>;
 	let _tiffCanvasReadyResolve: (() => void) | null = null;
 	let isShowingPeer = false;
@@ -1900,11 +1982,13 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	let planeNavProcessor: any = null;
 	const isPlaneNavProcessor = (p: unknown) => planeNavProcessors.includes(p);
 
-	let planeSelection: { indices: Record<string, number> } = persistedState?.planeSelection && typeof persistedState.planeSelection === 'object'
-		? { indices: { ...(persistedState.planeSelection.indices || {}) } }
+	let planeSelection: { indices: Record<string, number>, projection?: PlaneProjection } = persistedState?.planeSelection && typeof persistedState.planeSelection === 'object'
+		? { indices: { ...(persistedState.planeSelection.indices || {}) }, projection: readProjection(persistedState.planeSelection.projection) }
 		: { indices: {} };
 	let planeLoadInFlight = false;
 	let planeLoadPending = false;
+	/** The load in flight reads all planes of an axis. */
+	let projectionLoading = false;
 	/** The same for NetCDF's variable and dimension controls. */
 	let netcdfLoadInFlight = false;
 	let netcdfLoadPending = false;
@@ -1989,6 +2073,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				sourceNodeId: l.sourceNodeId,
 				sourceSupport: l.sourceSupport,
 				sourceBlendMode: l.sourceBlendMode,
+				compositing: l.compositing,
 				sourceNumericType: l.sourceNumericType,
 				isBase: l.id === _layerBaseId,
 			})),
@@ -2167,7 +2252,6 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		mouseHandler.setPhysicalPixelSize(null);
 		mouseHandler.setGeoReference(null);
 
-		mouseHandler.setCoordinateScale(1);
 		mouseHandler.setStoredValueResolver(null);
 		disposeWebglRenderers();
 
@@ -2261,6 +2345,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		layerCompositorWorker.dispose();
 		layerGpuCompositor.dispose();
 		layerWebGpuCompositor.dispose();
+		profileSurface.dispose();
 		layerManager.invalidateComposite();
 	}
 
@@ -2672,7 +2757,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				configureTiffMouseReadout();
 				finalizeImageSetup();
 				updateTiffPageOverlay();
-				void updateDetailPatch();
+				void updatePyramidSceneTiles();
 				const endTime = performance.now();
 				const webviewTime = (endTime - initialLoadStartTime).toFixed(2);
 				const totalTime = extensionLoadStartTime ? (Date.now() - extensionLoadStartTime) : webviewTime;
@@ -2741,7 +2826,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	function adoptPlaneNavigation(processor: any) {
 		planeNavProcessor = processor;
 		if (!planeLoadPending) {
-			planeSelection = { indices: { ...(processor.metadata?.selectedIndices || {}) } };
+			planeSelection = { indices: { ...(processor.metadata?.selectedIndices || {}) }, projection: readProjection(processor.metadata?.projection) };
 		}
 		updatePlaneOverlay(processor.metadata || {}, planeLoadPending);
 	}
@@ -2788,7 +2873,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				configureTiffMouseReadout();
 			}
 			if (!processor._pendingRenderData) { finalizeImageSetup(); }
-			if (cziScene && !processor._pendingRenderData) { void updateDetailPatch(); }
+			if (cziScene && !processor._pendingRenderData) { void updatePyramidSceneTiles(); }
 			// Start the trailing decode only after this canvas has been installed.
 			// The next load yields to paint and keeps this frame visible while busy.
 			if (isPlaneNavProcessor(processor)) { onPlaneLoadSettled(); }
@@ -2838,6 +2923,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		}
 		// Update all controllers with references
 		zoomController.setImageElement(nextImageElement);
+		zoomController.pixelAspect = isVolumeFormat(currentLoadFormat) ? Number(npyProcessor.metadata?.pixelAspect) || 1 : 1;
 		zoomController.setCanvas(canvas);
 		zoomController.setImageLoaded();
 		mouseHandler.setImageElement(nextImageElement);
@@ -2909,13 +2995,6 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// state must go through restoreState(); applyInitialZoom() intentionally
 		// reapplies persisted state and could otherwise resurrect an old numeric
 		// zoom on a newly opened image.
-		if (_pendingLevelScaleMultiplier && _pendingZoomState && typeof _pendingZoomState.scale === 'number') {
-			_pendingZoomState = {
-				..._pendingZoomState,
-				scale: _pendingZoomState.scale * _pendingLevelScaleMultiplier,
-			};
-		}
-		_pendingLevelScaleMultiplier = null;
 		if (_pendingZoomState) {
 			zoomController.restoreState(_pendingZoomState);
 		} else {
@@ -2981,6 +3060,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				// Metadata/histogram refresh and opening the
 				// dedicated layer controls do not affect the committed base frame.
 				updateHistogramData();
+				syncSlidePhotos();
 				if (settingsManager.settings.surfaceMode === 'layers' && !_layerSurfaceShown &&
 					!layeredPreviewProcessor.hasDeferredLayersPending()) {
 					_layerSurfaceShown = true;
@@ -3171,6 +3251,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			sourceNodeId: asset.nodeId,
 			sourceSupport: asset.support,
 			sourceBlendMode: asset.blendMode,
+			compositing: asset.compositing,
 		}, {
 			offsetX: asset.x, offsetY: asset.y, opacity: asset.opacity,
 			visible: asset.visible,
@@ -3276,7 +3357,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				ctx.save();
 				ctx.globalCompositeOperation = 'copy';
 				ctx.imageSmoothingEnabled = true;
-				ctx.drawImage(gpuSurface, 0, 0, fullWidth, fullHeight);
+				ctx.drawImage(showLayerColours(gpuSurface), 0, 0, fullWidth, fullHeight);
 				ctx.restore();
 				layerWebGpuCompositor.releaseDisplay(display);
 				scheduleLayerHistogramRefresh(stateRevision, interactive);
@@ -3347,7 +3428,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			ctx.save();
 			ctx.globalCompositeOperation = 'copy';
 			ctx.imageSmoothingEnabled = true;
-			ctx.drawImage(gpuSurface, 0, 0, fullWidth, fullHeight);
+			ctx.drawImage(showLayerColours(gpuSurface), 0, 0, fullWidth, fullHeight);
 			ctx.restore();
 			scheduleLayerHistogramRefresh(stateRevision, interactive);
 			const displayedAt = performance.now();
@@ -3385,6 +3466,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 					nanColor: getNanColorObj(),
 					cache: scale === 1,
 				});
+				const display = layersDisplay();
+				if (display) { applyDisplayTransform(imageData.data, display); }
 				const ctx = ensure2dCanvasContext();
 				if (!ctx) { return; }
 				if (scale < 1) {
@@ -3755,6 +3838,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				sourceNodeId: meta.sourceNodeId ?? layer.sourceNodeId,
 				sourceSupport: meta.sourceSupport ?? layer.sourceSupport,
 				sourceBlendMode: meta.sourceBlendMode ?? layer.sourceBlendMode,
+				compositing: meta.compositing,
 				sourceNumericType: meta.sourceNumericType ?? layer.sourceNumericType,
 			});
 			if (meta.id && layer.id) { restoredIds.set(meta.id, layer.id); }
@@ -4052,8 +4136,11 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 						const source=getMeasurementSource();
 						if (!source || ![args.x,args.y,args.width,args.height].every(Number.isInteger) || args.x<0 || args.y<0 || args.width<1 || args.height<1 || args.x+args.width>source.width || args.y+args.height>source.height) throw new Error('Rectangle is outside the decoded image');
 						const id=crypto.randomUUID();
-						roiManager.add({kind:'rect',id,name:args.name||'API region',source:'manual',x:args.x,y:args.y,width:args.width,height:args.height});
+						// Regions are kept in pixels of the whole image.
+						const perX=source.fullSize?source.fullSize.width/source.width:1, perY=source.fullSize?source.fullSize.height/source.height:1;
+						roiManager.add({kind:'rect',id,name:args.name||'API region',source:'manual',x:args.x*perX,y:args.y*perY,width:args.width*perX,height:args.height*perY});
 						measurePanel.refresh();
+						await measurePanel.results.measureExactly();
 						result={roiId:id,rows:measurePanel.results.getRows().filter(row=>row.roiId===id),calibration:measureCalibration};
 					} else if (message.operation === 'measurements') {
 						measurePanel.refresh();
@@ -4068,7 +4155,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 							// Report the source's numeric domain, not the carrier array: an
 							// 8-bit JPEG 2000 or 16-bit DICOM can be decoded into a Float32Array.
 							const sourceNumericType=source.sourceNumericType;
-							result={width:source.width,height:source.height,channels:source.storedChannels??source.channels,isFloat:sourceNumericType?.startsWith('float')??source.isFloat,sourceNumericType,typeMax:source.typeMax,decodedWith:currentLoadDecodeInfo?.engine,settings:settingsManager.settings};
+							result={width:source.width,height:source.height,...(source.fullSize?{fullWidth:source.fullSize.width,fullHeight:source.fullSize.height}:{}),channels:source.storedChannels??source.channels,isFloat:sourceNumericType?.startsWith('float')??source.isFloat,sourceNumericType,typeMax:source.typeMax,decodedWith:currentLoadDecodeInfo?.engine,settings:settingsManager.settings};
 						}
 						else throw new Error('Unknown image operation');
 					}
@@ -4090,7 +4177,6 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				for (const processor of allProcessors) { processor.resetForNewFile(); }
 				_pyramidScene?.dispose();
 				_pyramidScene = null;
-				removeDetailPatch();
 				_pyramidPatchRegion = null;
 				hasLoadedImage = false;
 				colorBar.setModel(null);
@@ -4399,9 +4485,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 						finalizeImageSetup();
 						if (currentLoadFormat === 'TIFF') {
 							updateTiffPageOverlay();
-							void updateDetailPatch();
+							void updatePyramidSceneTiles();
 						} else if (cziScene) {
-							void updateDetailPatch();
+							void updatePyramidSceneTiles();
 						}
 						// Deferred render is done — clear loading indicators now
 						clearCollectionLoadingState();
@@ -4852,6 +4938,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				'Bits/Sample': String(bitsPerSample),
 				'Sample Format': sampleFormatLabel
 			};
+			if (currentLoadDecodeInfo?.engine.startsWith('geotiff.js')) {
+				fileFields['Decoder'] = 'geotiff.js (fallback; colors, tags and pages may be incomplete)';
+			}
+			Object.assign(fileFields, extraMetadataFields({ incomplete: tiffProcessor.rawTiffData.incomplete }));
 			const ome = tiffProcessor.omeMetadata;
 			if (ome) {
 				const coordinates = omeIfdToCoordinates(ome, currentTiffPage());
@@ -5426,7 +5516,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			if (processor === ppmProcessor || imageElement instanceof HTMLImageElement) swapImageElementToCanvas();
 			primaryImageData = newImageData;
 			updateHistogramData();
-			if (processor === tiffProcessor) void updateDetailPatch();
+			if (processor === tiffProcessor) void updatePyramidSceneTiles();
 		} catch (error) {
 			console.error('Error updating image with new settings:', error);
 		}
@@ -5583,6 +5673,27 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			if (hasCompositableChannels()) {
 				// Opens the panel at the Channels section, or unfolds it when the panel is already open.
 				displayItems.push(createMenuItem('Channels…', () => { channelsPanel.reveal('channels'); scheduleSaveState(); }));
+			}
+
+			const photos = slidePhotos?.resource === currentResource() ? slidePhotos.photos : [];
+			if (photos.length) {
+				inspectItems.push(createMenuItem('Slide Label and Overview…', () => slidePhotosPanel.open(photos)));
+			}
+
+			if (decaySource()) {
+				inspectItems.push(createMenuItem(decayPanel.isVisible() ? 'Close Decay Curve' : 'Decay Curve…', () => decayPanel.toggle()));
+			}
+
+			if (planeNavProcessor?.metadata?.scenesTogether && planeSelection.indices.S !== ALL_SCENES) {
+				displayItems.push(createMenuItem('Show All Scenes Together', () => selectPlane('S', ALL_SCENES)));
+			}
+
+			if (planeSelection.projection) {
+				displayItems.push(createMenuItem('Show Single Planes', () => setProjection(undefined)));
+			} else {
+				for (const axis of planeNavProcessor?.projectionAxes?.() ?? []) {
+					displayItems.push(createMenuItem(`Maximum Projection over ${readSelectors(planeNavProcessor.metadata).find(selector => selector.name === axis)?.label ?? axis}`, () => setProjection({ axis, method: 'max' })));
+				}
 			}
 
 			// Measurement is one entry, not a submenu of eleven: the tools live
@@ -6402,19 +6513,60 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		}));
 	}
 
+	/** The index of a CZI's `S` axis that shows every scene at its place on the slide. */
+	const ALL_SCENES = -1;
+
 	/** CZI / ND2 / LIF. */
 	function planeControlsFromSelectors(metadata: Record<string, any>): NavControlSpec[] {
-		const selectors = readSelectors(metadata).map(selector => ({
+		const { projection } = planeSelection;
+		const allScenes = planeSelection.indices.S === ALL_SCENES;
+		// The projected axis has no position; its row chooses the projection.
+		const selectors = readSelectors(metadata).filter(selector => selector.name !== projection?.axis && !(allScenes && selector.name === 'S')).map(selector => ({
 			...selector,
 			// While the composite is on, the C control shows the soloed channel.
 			value: selector.name === 'C' && selectorSolosChannels() && compositeSelectorChannel !== null
 				? compositeSelectorChannel
 				: Number(planeSelection.indices[selector.name] ?? selector.value) || 0,
 		}));
-		return controlsFromSelectors('sel', selectors, (selector, index) => {
+		const controls = controlsFromSelectors('sel', selectors, (selector, index) => {
 			if (selector.name === 'C' && selectorSolosChannels()) { soloFromSelector(index); return; }
 			selectPlane(selector.name, index);
 		});
+		const scenes = allScenes && readSelectors(metadata).find(selector => selector.name === 'S');
+		if (scenes) {
+			// A row of its own, so that one scene still opens with the usual control.
+			controls.unshift({
+				key: 'all-scenes',
+				label: 'S',
+				size: scenes.size + 1,
+				value: 0,
+				labels: ['All scenes', ...Array.from({ length: scenes.size }, (_, index) => scenes.labels?.[index] ?? `Scene ${index + 1}`)],
+				go: index => { if (index > 0) { selectPlane('S', index - 1); } },
+			});
+		}
+		if (projection) {
+			controls.push({
+				key: 'projection',
+				label: readSelectors(metadata).find(selector => selector.name === projection.axis)?.label ?? projection.axis,
+				size: PROJECTION_METHODS.length + 1,
+				value: PROJECTION_METHODS.indexOf(projection.method),
+				labels: [...PROJECTION_METHODS.map(method => `${PROJECTION_NAMES[method]} projection`), 'Single planes'],
+				go: index => { setProjection(index < PROJECTION_METHODS.length ? { axis: projection.axis, method: PROJECTION_METHODS[index] } : undefined); },
+			});
+		}
+		return controls;
+	}
+
+	/** Show an axis as one picture of all its planes, or single planes again. */
+	function setProjection(projection: PlaneProjection | undefined): void {
+		planeSelection = { ...planeSelection, projection };
+		requestPlaneReload();
+	}
+
+	/** Reading a whole stack takes a while; say how far it is. */
+	function showProjectionProgress(done: number, total: number): void {
+		if (!planeNavProcessor || !planeSelection.projection) { return; }
+		updatePlaneOverlay({ ...planeNavProcessor.metadata, notice: `Reading plane ${done + 1} of ${total}…` }, true);
 	}
 
 	/** Step the shown plane to `index` on one axis of the open file. */
@@ -6540,8 +6692,6 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 	async function refreshTiffBandView(): Promise<void> {
 		invalidatePyramidViewport();
-		_detailPatchGeneration++;
-		removeDetailPatch();
 		// An explicit band choice is a scalar view. If the optional channel
 		// compositor was active, leaving it in charge of the canvas would make the
 		// dropdown appear to do nothing.
@@ -6678,6 +6828,15 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	/** True while a pointer is held on a control, so re-renders leave it alone. */
 	let navControlHeld = false;
 
+	const axisPlayback = new AxisPlayback({
+		axis: key => navOverlay?.style.display === 'none' ? undefined : navigationModel.controls.find(control => control.key === key),
+		loading: () => !!navOverlay?.classList.contains('dataset-overlay--loading'),
+		changed: () => {
+			navigationModel = { ...navigationModel, playing: axisPlayback.playing, rate: axisPlayback.rate };
+			navigationView.update(navigationModel);
+		},
+	});
+
   function createNavOverlay() {
     const toggle = () => {
       if (navOverlay?.classList.contains('dataset-overlay--readonly')) return;
@@ -6685,6 +6844,13 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
       applyNavOverlayCollapsedState();
     };
     navigationModel = { title: '', controls: [], hints: [], note: '', loading: false,
+      playing: null, rate: axisPlayback.rate, rates: PLAYBACK_RATES,
+      play: key => {
+        // A film usually says how fast it was recorded.
+        const film = currentLoadFormat === 'DICOM' ? dicomProcessor : currentLoadFormat === 'JPEG XL' && key === 'Frame' ? jxlProcessor : null;
+        const recorded = Number(film?.metadata?.frameRate);
+        axisPlayback.toggle(key, recorded > 0 ? recorded : undefined);
+      }, setRate: rate => axisPlayback.setRate(rate),
       ready: node => { navOverlay = node; }, toggle,
       held: () => navControlHeld, hold: () => { navControlHeld = true; },
     };
@@ -6794,7 +6960,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// Publish the requested position immediately so repeated keys advance
 		// from it, even while the decoder is busy with an older plane.
 		if (planeNavProcessor) { updatePlaneOverlay(planeNavProcessor.metadata, true); }
-		if (planeLoadInFlight) { planeLoadPending = true; return; }
+		// A projection reads a whole stack: a newer request replaces it at once.
+		if (planeLoadInFlight && !projectionLoading) { planeLoadPending = true; return; }
+		projectionLoading = !!planeSelection.projection;
 		planeLoadInFlight = true;
 		reloadPlaneSelection();
 	}
@@ -6802,6 +6970,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	/** Called when a CZI load settles, to run whatever the user asked for since. */
 	function onPlaneLoadSettled() {
 		planeLoadInFlight = false;
+		projectionLoading = false;
 		if (!planeLoadPending) { return; }
 		planeLoadPending = false;
 		requestPlaneReload();
@@ -6813,7 +6982,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		if (!src || !resourceUri) { planeLoadInFlight = false; return; }
 		navOverlay?.classList.add('dataset-overlay--loading');
 		extensionLoadStartTime = 0;
-		switchToNewImage(src, resourceUri, { planeOptions: { indices: { ...planeSelection.indices } }, planeChange: true });
+		switchToNewImage(src, resourceUri, { planeOptions: { indices: { ...planeSelection.indices }, projection: planeSelection.projection }, planeChange: true });
 	}
 
 
@@ -6848,7 +7017,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			title: 'TIFF',
 			controls: tiffControls(),
 			note: omeMissingPlane,
-			loading: loading || _levelSwitchPending || _tiffViewportLoadCount > 0,
+			loading: loading || _tiffViewportLoadCount > 0,
 			resolution: tiffResolutionStatus(),
 		});
 		syncChannelPanel();
@@ -6871,10 +7040,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		const directory: TiffPageEntry[] = scenePageDirectory(tiffProcessor.pageDirectory, tiffProcessor.hasLocalFilePreview);
 		const current = directory.find(entry => entry.index === tiffProcessor.pageIndex);
 		if (!current || current.reduction <= 1) { return undefined; }
-		const patch = _pyramidScene ? _pyramidPatchRegion : _detailPatchRegion;
+		const patch = _pyramidPatchRegion;
 		const level = patch && directory.find(entry => entry.index === patch.level);
 		const hasDetail = level && level.reduction < current.reduction
-			&& (!_pyramidScene || _pyramidScene.loadedSummary(level, patch!.rect).blocks > 0);
+			&& !!_pyramidScene?.loadedSummary(level, patch!.rect).blocks;
 		const scale = (reduction: number) => reduction <= 1 ? '1:1' : `1/${reduction}`;
 		const full = directory.find(entry => entry.index === pageOwningIfd(directory, current.index));
 		return {
@@ -6930,18 +7099,6 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			return parts[0];
 		}
 
-		// A patch is the finest thing on screen, and saying only what the BASE
-		// holds reads as "this is all you are seeing" — which is how a view
-		// showing full-resolution pixels over its middle gets reported as
-		// stuck at 1/8.
-		const patchLevel = _detailPatchRegion
-			? directory.find((entry: TiffPageEntry) => entry.index === _detailPatchRegion!.level)
-			: undefined;
-		if (patchLevel && patchLevel.width > current.width) {
-			const resolution = patchLevel.reduction <= 1 ? 'Full' : `1/${patchLevel.reduction}`;
-			const rect = _detailPatchRegion!.rect;
-			parts[0] += ` · Resolution: ${resolution}, 1 tile, each ${rect.width}x${rect.height}px`;
-		}
 		return parts[0];
 	}
 	async function navigateTiffPage(delta: number): Promise<void> {
@@ -6991,8 +7148,6 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	// then refines back towards full resolution,
 	// since that is the point at which the missing detail becomes visible.
 
-	/** Set while a level switch is in flight, so zoom events do not stack up. */
-	let _levelSwitchPending = false;
 	/** Pending settle timer; see scheduleLevelRefinement. */
 	let _cancelLevelRefinement: (() => void) | null = null;
 	let _levelRefineRequestedAt = 0;
@@ -7010,17 +7165,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	/** The array processor showing the current image as a scene, if one is. */
 	function arrayScene(processor?: any): any {
 		const current = currentLoadFormat === 'CZI' ? cziProcessor : currentLoadFormat === 'NPY/NPZ' || isVolumeFormat(currentLoadFormat) ? npyProcessor
-			: currentLoadFormat === 'FITS' ? fitsProcessor : null;
+			: currentLoadFormat === 'FITS' ? fitsProcessor : currentLoadFormat === 'JPEG 2000' ? jp2Processor : null;
 		return current?.isScene && (!processor || processor === current) ? current : null;
-	}
-
-	/** How many stored pixels each displayed pixel stands for. 1 at full size. */
-	function currentLevelReduction(): number {
-		const source = sceneSource();
-		const directory = source.pageDirectory;
-		if (!isPyramidal(directory)) { return 1; }
-		const current = directory.find((entry: TiffPageEntry) => entry.index === source.pageIndex);
-		return current ? Math.max(1, current.reduction) : 1;
 	}
 
 	function streamedSceneLevels(): TiffPageEntry[] {
@@ -7036,17 +7182,16 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// this path a large, single-level tiled TIFF remains a blank canvas.
 		if (tiffProcessor.isProgressiveRemoteBase) { return levels; }
 		if (tiffProcessor.hasGeneratedPreview) { return levels; }
-		return isPyramidal(directory) && full.width * full.height > LARGE_PYRAMID_SCENE_THRESHOLD
-			? levels
-			: [];
+		// At a reduced level the scene keeps positions and lengths in pixels of
+		// the whole image.
+		return source.pageIndex !== full.index ? levels : [];
 	}
 
-	/** Wrap oversized pyramids and metadata-only remote bases in a tiled scene. */
+	/** Wrap reduced levels and metadata-only remote bases in a tiled scene. */
 	function installPyramidSceneIfNeeded(): void {
 		if (!canvas || _pyramidScene) { return; }
 		const levels = streamedSceneLevels();
 		if (!levels.length) { return; }
-		removeDetailPatch();
 		const parent = canvas.parentNode;
 		const nextSibling = canvas.nextSibling;
 		_pyramidScene = new PyramidScene(canvas, levels[0].width, levels[0].height);
@@ -7057,8 +7202,6 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	function configureTiffMouseReadout(): void {
 		const source = sceneSource();
 		if (_pyramidScene) {
-
-			mouseHandler.setCoordinateScale(1);
 			mouseHandler.setStoredValueResolver(
 				(x: number, y: number) => source.readFullResolutionPixel(x, y),
 				{
@@ -7074,158 +7217,17 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			return;
 		}
 
-		mouseHandler.setCoordinateScale(currentLevelReduction());
-		mouseHandler.setStoredValueResolver((x: number, y: number) => source.readStoredPixel(x, y));
+		mouseHandler.setStoredValueResolver(null);
 	}
 
 	// --- Detail patch -----------------------------------------------------
 	//
-	// Small pyramids retain the legacy single-patch path below. Oversized
-	// pyramids use PyramidScene instead: the overview and retained block tiles
-	// share one full-resolution transform and stay visible throughout zoom/pan.
-	// Both paths decode only the finer rectangle that intersects the viewport.
+	// A reduced level is shown as a PyramidScene: the overview and retained block
+	// tiles share one full-resolution transform and stay visible throughout
+	// zoom and pan. Only the finer rectangle in the viewport is decoded.
 
-	let _detailPatch: HTMLCanvasElement | null = null;
-	/** The rectangle currently drawn, in the patch level's own pixels. */
-	let _detailPatchRegion: { level: number, rect: Rect } | null = null;
-	let _detailPatchGeneration = -1;
-	/** The load the patch belongs to; a new image invalidates it. */
-	let _detailPatchLoad = -1;
 	let _pyramidTileLoadPending = false;
 	let _pyramidTileLoadQueued = false;
-
-	function removeDetailPatch(): void {
-		const had = !!_detailPatchRegion;
-		_detailPatch?.remove();
-		_detailPatch = null;
-		_detailPatchRegion = null;
-		// The status line names the patch, so it has to be told when there is
-		// no longer one.
-		if (had) { updateTiffPageOverlay(); }
-	}
-
-	/**
-	 * Decode and place the sharp patch for the current view, or take it away
-	 * when the displayed level is already the best one available.
-	 */
-	async function updateDetailPatch(): Promise<void> {
-		if (_pyramidScene) {
-			await updatePyramidSceneTiles();
-			return;
-		}
-		const element = imageElement as HTMLElement | null;
-		const directory = tiffProcessor.pageDirectory;
-		// Mid-switch there is nothing to measure against — but the patch is
-		// still valid content for the same image, and taking it away here is
-		// what made zooming out lose the sharp centre a moment before the new
-		// base arrived. Leave it; the load that follows re-places it.
-		if (!element || !hasLoadedImage || _imageTransitionActive) { return; }
-		if (!isPyramidal(directory)) { removeDetailPatch(); return; }
-		const page = pageOwningIfd(directory, tiffProcessor.pageIndex);
-		const levels = levelsForPage(directory, page);
-		const base = directory.find((entry: TiffPageEntry) => entry.index === tiffProcessor.pageIndex);
-		if (!base || !levels.length) { removeDetailPatch(); return; }
-
-		// The level this zoom deserves. When it is the one already displayed,
-		// the coarse image IS the detail and a patch would only be a second
-		// copy of it.
-		const wanted = levelForDisplayWidth(directory, page, displayedImageWidthPx());
-		const held = _detailPatchRegion
-			? directory.find((entry: TiffPageEntry) => entry.index === _detailPatchRegion!.level)
-			: undefined;
-
-		if (!wanted || wanted.width <= base.width) {
-			// Zoomed back out. A patch already decoded is finer than the base
-			// still under it, and throwing it away means the middle of the view
-			// visibly LOSES detail it had a moment ago — the opposite of what
-			// zooming out should do. Keep it: a sharp centre with a coarser
-			// surround is what every map viewer shows, and it costs nothing
-			// beyond the memory already spent. It goes when the base catches up
-			// with it, or when the image does.
-			if (held && held.width > base.width) {
-				positionDetailPatch(element, base, held, element.clientWidth / base.width);
-			} else {
-				removeDetailPatch();
-			}
-			return;
-		}
-
-		// CSS pixels per pixel of the displayed level, and of the patch level.
-		const baseScale = element.clientWidth / base.width;
-		const ratio = wanted.width / base.width;
-		const rect = element.getBoundingClientRect();
-		const visibleInBase = visibleImageRect(
-			{ imageWidth: base.width, imageHeight: base.height },
-			Math.min(window.innerWidth, rect.width),
-			Math.min(window.innerHeight, rect.height),
-			baseScale,
-			Math.max(0, -rect.left),
-			Math.max(0, -rect.top),
-		);
-		// The level's OWN block size — a tile, or a band of strip rows. Snapping
-		// to it makes two nearby views ask for the same rectangle, which is what
-		// lets a small pan reuse the patch already drawn.
-		const geometry = {
-			imageWidth: wanted.width,
-			imageHeight: wanted.height,
-			blockWidth: wanted.blockWidth,
-			blockHeight: wanted.blockHeight,
-		};
-		const visibleInWanted = {
-			x: visibleInBase.x * ratio,
-			y: visibleInBase.y * ratio,
-			width: visibleInBase.width * ratio,
-			height: visibleInBase.height * ratio,
-		};
-		const plan = planRegionForView(geometry, visibleInWanted,
-			_detailPatchRegion?.level === wanted.index ? _detailPatchRegion.rect : null);
-		if (plan.kind === 'keep') { positionDetailPatch(element, base, wanted, baseScale); return; }
-		if (plan.kind === 'whole-page') {
-			// The view covers most of the level, so a region read would decode
-			// nearly all of it — the base is the better answer. An existing
-			// patch is still valid data over part of the view, so it stays put
-			// rather than being thrown away for a rule about what to fetch next.
-			if (held && held.width > base.width) {
-				positionDetailPatch(element, base, held, baseScale);
-			} else {
-				removeDetailPatch();
-			}
-			return;
-		}
-
-		const generation = ++_detailPatchGeneration;
-		_detailPatchLoad = navigation.generation;
-		beginTiffViewportLoad();
-		try {
-			const rendered = await tiffProcessor.renderRegion(wanted.index, plan.rect);
-			// A zoom or a page change while the blocks were decoding makes this
-			// answer describe a view that no longer exists.
-			if (!rendered || generation !== _detailPatchGeneration || navigation.generation !== _detailPatchLoad) { return; }
-
-			if (!_detailPatch) {
-				_detailPatch = document.createElement('canvas');
-				_detailPatch.className = 'detail-patch';
-				container.appendChild(_detailPatch);
-			}
-			_detailPatch.width = rendered.width;
-			_detailPatch.height = rendered.height;
-			const context = _detailPatch.getContext('2d');
-			if (!context) { removeDetailPatch(); return; }
-			context.putImageData(rendered, 0, 0);
-			const levelChanged = _detailPatchRegion?.level !== wanted.index;
-			_detailPatchRegion = { level: wanted.index, rect: plan.rect };
-			positionDetailPatch(element, base, wanted, baseScale);
-			updateTiffPageOverlay();
-			const line = `[Detail] ${levelLabel(wanted)} over ${plan.rect.width}x${plan.rect.height} `
-				+ `at ${plan.rect.x},${plan.rect.y}`;
-			// Panning redraws the patch constantly; only a change of LEVEL is news.
-			// The rest goes to the console, where it is available when wanted and
-			// not filling the log someone is reading.
-			if (levelChanged) { logToOutput(line); } else { console.log(line); }
-		} finally {
-			endTiffViewportLoad();
-		}
-	}
 
 	/** Fill an oversized pyramid scene with retained, block-aligned detail. */
 	async function updatePyramidSceneTiles(): Promise<void> {
@@ -7467,85 +7469,11 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		return target;
 	}
 
-	/** Lay the patch exactly over the image pixels it stands for. */
-	function positionDetailPatch(
-		element: HTMLElement,
-		base: TiffPageEntry,
-		wanted: TiffPageEntry,
-		baseScale: number,
-	): void {
-		if (!_detailPatch || !_detailPatchRegion) { return; }
-		const rect = _detailPatchRegion.rect;
-		const ratio = wanted.width / base.width;
-		const elementRect = element.getBoundingClientRect();
-		// Document coordinates, so the patch scrolls with the image instead of
-		// being re-placed on every scroll event.
-		const left = elementRect.left + window.scrollX + (rect.x / ratio) * baseScale;
-		const top = elementRect.top + window.scrollY + (rect.y / ratio) * baseScale;
-		_detailPatch.style.left = `${left}px`;
-		_detailPatch.style.top = `${top}px`;
-		_detailPatch.style.width = `${(rect.width / ratio) * baseScale}px`;
-		_detailPatch.style.height = `${(rect.height / ratio) * baseScale}px`;
-	}
-
 	/** How many screen pixels the image currently spans, in device pixels. */
 	function displayedImageWidthPx(): number {
 		const element = imageElement as HTMLElement | null;
 		const cssWidth = element?.clientWidth || canvas?.width || 0;
 		return cssWidth * (window.devicePixelRatio || 1);
-	}
-
-	/**
-	 * Switch to another level of the page being viewed, keeping the image the
-	 * same size on screen: the levels differ in pixel count, so the zoom scale
-	 * has to move the other way by the same factor.
-	 */
-	async function switchToPyramidLevel(target: TiffPageEntry, reason: string): Promise<void> {
-		if (_levelSwitchPending || target.index === tiffProcessor.pageIndex) { return; }
-		const current = tiffProcessor.pageDirectory.find((entry: TiffPageEntry) => entry.index === tiffProcessor.pageIndex);
-		const multiplier = current && target.width > 0 ? current.width / target.width : 1;
-		_levelSwitchPending = true;
-		logToOutput(`[Level] ${reason}: ${levelLabel(target)}`);
-		try {
-			await navigateTiffToPage(target.index, { scaleMultiplier: multiplier });
-		} finally {
-			_levelSwitchPending = false;
-		}
-	}
-
-	/**
-	 * Move to a finer level when the reader has zoomed past what the current
-	 * one holds. Only ever refines: zooming back out keeps the sharper data
-	 * already decoded, since dropping to a coarser level would cost a decode
-	 * to show less.
-	 */
-	function maybeRefineTiffLevel(): void {
-		// Mid-switch the visible element is still the OUTGOING frame at the
-		// outgoing scale, so measuring it picks a level for a view that is
-		// already gone — which, evaluated on every scale event, walks the
-		// pyramid in a loop instead of settling.
-		if (_pyramidScene || _levelSwitchPending || !hasLoadedImage) { return; }
-		if (_imageTransitionActive || _collectionSwitchLoading) { return; }
-		const directory = tiffProcessor.pageDirectory;
-		if (!isPyramidal(directory)) { return; }
-		const page = pageOwningIfd(directory, tiffProcessor.pageIndex);
-		const levels = levelsForPage(directory, page);
-		const current = directory.find((entry: TiffPageEntry) => entry.index === tiffProcessor.pageIndex);
-		if (!current) { return; }
-		// Reaching here means the level is being chosen automatically, so a
-		// patch of the true resolution will cover what is on screen. The base
-		// therefore only has to be good enough for the moment before the next
-		// patch lands — and for the histogram, measurement and export, which
-		// keep reading it — so it stops at the same budget that governs
-		// opening rather than at whatever a canvas could hold. See
-		// levelForZoom.
-		const target = levelForZoom(
-			directory, page, tiffProcessor.pageIndex, displayedImageWidthPx(), canvasCanHold,
-			FULL_RESOLUTION_PIXEL_BUDGET);
-		if (!target) { return; }
-		void switchToPyramidLevel(target, target.width > current.width
-			? 'zoomed in, refining to'
-			: 'zoomed out, dropping to');
 	}
 
 	/**
@@ -7568,8 +7496,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			// Patch size and display scale follow the settled zoom/pan even when no
 			// new block is needed.
 			if (isPyramidal(tiffProcessor.pageDirectory)) { updateTiffPageOverlay(); }
-			maybeRefineTiffLevel();
-			void updateDetailPatch();
+			void updatePyramidSceneTiles();
 		});
 	}
 
@@ -7587,7 +7514,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		return null;
 	}
 
-	async function navigateTiffToPage(target: number, options: { scaleMultiplier?: number } = {}): Promise<void> {
+	async function navigateTiffToPage(target: number): Promise<void> {
 		if (tiffProcessor.hasGeneratedPreview) { return; }
 		// Levels of a page can stand behind the last page.
 		const total = Math.max(tiffProcessor.pageCount, tiffProcessor.pageDirectory.length);
@@ -7604,25 +7531,14 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// reported two minutes.
 		extensionLoadStartTime = Date.now();
 		_pendingZoomState = zoomController.getCurrentState();
-		// Zoom is expressed against the decoded image's own width, and two levels
-		// of one pyramid have different widths — so carrying the scale across a
-		// level switch unchanged would resize the image on screen. This is
-		// applied at restore time rather than here because the pending state is
-		// re-captured from the live view just before it is restored.
-		_pendingLevelScaleMultiplier = options.scaleMultiplier ?? null;
 
 		// Page and level switches are loads too: without a trace of their own the
 		// [Perf] line below reports the PREVIOUS load's read/decode totals.
 		PerfTrace.begin(`page ${target} ${(settingsManager.settings.resourceUri || 'image').split('/').pop() || 'image'}`);
 		beginSeamlessImageTransition(false);
 
-		// A patch belongs to the IMAGE, not to the level currently under it, so a
-		// level switch keeps it: coarsening the base while zooming out would
-		// otherwise take the detail out of the middle of the view. Moving to a
-		// different page is a different image, and takes the patch with it.
 		const otherPage = pageOwningIfd(tiffProcessor.pageDirectory, target)
 			!== currentTiffPage();
-		if (otherPage) { removeDetailPatch(); }
 		tiffProcessor.pageIndex = target;
 		tiffProcessor._isInitialLoad = true;
 		tiffProcessor._pendingRenderData = null;
@@ -7878,8 +7794,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		settingsManager.settings.remoteTiffUrl = remoteTiffUrlFor(resourceUri, options.formatHint);
 		if (!planeChange) {
 			// Let the incoming image claim (or clear) the navigation controls,
-			// while they stay on screen until it does.
-			releaseNavOverlay();
+			// while they stay on screen until it does. Another slice of the same
+			// NetCDF variable keeps them.
+			if (!options.netcdfOptions) { releaseNavOverlay(); }
 			tiffProcessor.pageIndex = Math.max(0, Number(options.pageIndex || 0));
 			tiffProcessor.pageCount = 1;
 			updateTiffPageOverlay();
@@ -7902,7 +7819,6 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		mouseHandler.setPhysicalPixelSize(null);
 		mouseHandler.setGeoReference(null);
 
-		mouseHandler.setCoordinateScale(1);
 		mouseHandler.setStoredValueResolver(null);
 		// Same format and (almost always) same dimensions across a plane step, so
 		// the renderers stay valid. Tearing them down here cost a full GPU
@@ -8031,7 +7947,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		} else if (format?.kind === 'heic') {
 			handleImageLoad(heicProcessor, 'HEIC', uri, gen);
 		} else if (format?.kind === 'jxl') {
-			handleScientificArray(jxlProcessor, uri, gen);
+			handleScientificArray(jxlProcessor, uri, gen, planeOptions || planeSelection);
 		} else if (format?.kind === 'jxr') {
 			handleScientificArray(jxrProcessor, uri, gen);
 		} else if (format?.kind === 'jp2') {
@@ -8099,6 +8015,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				? layerManager.renderCompositeToImageData(workerComposite, settingsManager.settings, { nanColor: getNanColorObj() })
 				: layerManager.renderToImageData(settingsManager.settings, { nanColor: getNanColorObj() });
 			if (rendered) {
+				const display = layersDisplay();
+				if (display) { applyDisplayTransform(rendered.data, display); }
 				const exportCanvas = document.createElement('canvas');
 				exportCanvas.width = rendered.width; exportCanvas.height = rendered.height;
 				const exportContext = exportCanvas.getContext('2d');
@@ -8393,6 +8311,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				const savedExrStats = exrProcessor._cachedStats;
 				const savedExrMetadata = exrProcessor.metadata;
 				const savedExrTags = exrProcessor._lastAllTags;
+				const savedExrStatsUnreported = exrProcessor._statsUnreported;
 
 				result = await exrProcessor.load(peerUri);
 				peerImageData = result.imageData;
@@ -8401,6 +8320,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				peerExrStats = exrProcessor._cachedStats;
 				exrProcessor.rawExrData = savedExrData;
 				exrProcessor._cachedStats = savedExrStats;
+				exrProcessor._statsUnreported = savedExrStatsUnreported;
 				exrProcessor.metadata = savedExrMetadata;
 				exrProcessor._lastAllTags = savedExrTags;
 			} else {

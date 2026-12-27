@@ -43,8 +43,6 @@ export class MouseHandler {
 	 * images, which carry none.
 	 */
 	geoReference: GeoReference | null;
-	/** See setCoordinateScale. */
-	coordinateScale: number = 1;
 	/**
 	 * Set when a stored-value read comes back empty — the file's layout cannot
 	 * be read a rectangle at a time — which is the only case where the readout
@@ -111,21 +109,6 @@ export class MouseHandler {
 
 
 	/**
-	 * How many stored pixels each DISPLAYED pixel stands for.
-	 *
-	 * A pyramid level is a way of showing the image, not a coordinate system:
-	 * the reader is looking at a 40000x40000 scene whichever level is decoded,
-	 * and a readout that counted to 5000 because the 1/8 level happened to be
-	 * loaded describes the machinery rather than the picture. Positions are
-	 * reported in the image's own pixels; everything else — the value lookup,
-	 * the map position, the physical size — keeps using the level's own grid,
-	 * which is what those are expressed in.
-	 */
-	setCoordinateScale(scale: number): void {
-		this.coordinateScale = Number.isFinite(scale) && scale > 0 ? scale : 1;
-	}
-
-	/**
 	 * An optional way to get the value actually STORED at a pixel, used when
 	 * the displayed image is a reduced pyramid level and the readout would
 	 * otherwise report an average of several stored pixels.
@@ -166,6 +149,9 @@ export class MouseHandler {
 		element.addEventListener('mouseleave', (e) => this._handleMouseLeave(e));
 	}
 
+	/** Told the pixel under the pointer, for a panel that follows it. */
+	onPixel: ((x: number, y: number) => void) | null = null;
+
 	/**
 	 * Handle mouse enter event
 	 * @private
@@ -179,6 +165,7 @@ export class MouseHandler {
 	/** Publish the pixel currently under a viewport-space pointer position. */
 	private _publishAtPointer(e: Pick<MouseEvent, 'clientX' | 'clientY'>): void {
 		if (!this.imageElement) { return; }
+		if (this.onPixel) { const position = this._pixelPosition(e); if (position) { this.onPixel(position.x, position.y); } }
 		if (this._storedValuesOnly) {
 			const position = this._pixelPosition(e);
 			if (!position) {
@@ -269,7 +256,7 @@ export class MouseHandler {
 	private _upgradeToStoredValue(e: Pick<MouseEvent, 'clientX' | 'clientY'>): void {
 		const resolver = this.storedValueResolver;
 		// Only worth doing when the displayed value is NOT the stored one.
-		if (!resolver || (this.coordinateScale <= 1 && !this._storedValuesOnly)) { return; }
+		if (!resolver || !this._storedValuesOnly) { return; }
 		const position = this._pixelPosition(e);
 		if (!position) { return; }
 		const key = `${position.x},${position.y}`;
@@ -390,9 +377,8 @@ export class MouseHandler {
 	 */
 	_composeReadout(x: number, y: number, value: string): string {
 		// Resolution belongs in the image overlay, never in the pixel readout.
-		// Positions are the image's, not the decoded level's.
-		x = Math.round(x * this.coordinateScale);
-		y = Math.round(y * this.coordinateScale);
+		x = Math.round(x);
+		y = Math.round(y);
 		const mapPosition = formatMapPosition(this.geoReference, x, y);
 		if (mapPosition) {
 			return `${x}x${y} (${mapPosition}) ${value}`;
@@ -491,7 +477,10 @@ export class MouseHandler {
 		const image = this.getActiveImage();
 		const value = image?.readPixel(x, y, naturalWidth, naturalHeight);
 		if (value) {
-			if (!showModified || image.pixelDisplay === 'native') return image.unit ? `${value} ${image.unit}` : value;
+			if (!showModified || image.pixelDisplay === 'native') {
+				const uptake = image.uptakeFactor ? `  SUV ${(Number(value) * image.uptakeFactor).toFixed(2)}` : '';
+				return image.unit ? `${value} ${image.unit}${uptake}` : value;
+			}
 			// TIFF extra samples are not colour values; preserve their labels.
 			const extra = image.pixelDisplay === 'tiff' && /^(\S+) (α|C2):(\S+)$/.exec(value);
 			if (extra) return `${paddedSampleText(this._applyGammaBrightness(Number(extra[1])))} ${extra[2]}:${extra[3]}`;

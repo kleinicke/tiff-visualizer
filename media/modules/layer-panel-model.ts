@@ -1,7 +1,7 @@
 import { isPassThroughGroup, type Layer, type LayerAdjustment } from './layer-compositor.js';
 
 export function blendModePatch(layer: Layer, nextMode: string): Partial<Layer> {
-	const patch: Partial<Layer> = { blendMode: nextMode };
+	const patch: Partial<Layer> = { blendMode: nextMode, compositing: undefined };
 	// The user's choice replaces a source mode the compositors only
 	// approximate; pass-through groups return to theirs with Normal.
 	if (layer.sourceBlendMode && !isPassThroughGroup(layer)) { patch.sourceBlendMode = undefined; }

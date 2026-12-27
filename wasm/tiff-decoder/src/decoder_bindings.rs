@@ -393,6 +393,11 @@ pub struct TiffResult {
 
 #[wasm_bindgen]
 impl TiffResult {
+    /// See `core::TiffResult::incomplete_json`.
+    #[wasm_bindgen(getter)]
+    pub fn incomplete_json(&self) -> String {
+        self.inner.incomplete_json()
+    }
     #[wasm_bindgen(getter)]
     pub fn width(&self) -> u32 {
         self.inner.width()
@@ -623,6 +628,15 @@ pub fn jpeg_damage_note(data: &[u8]) -> String {
     core::jpeg_damage_note(data)
 }
 
+/// The stored samples of a grey (1 channel) or colour (3) JPEG.
+#[wasm_bindgen]
+pub fn decode_jpeg_samples(data: &[u8], channels: u32) -> Result<JpegResult, JsValue> {
+    prepare();
+    core::decode_jpeg_with_channels(data, channels)
+        .map(|inner| JpegResult { inner })
+        .map_err(js_error)
+}
+
 #[wasm_bindgen]
 pub fn decode_jpeg_fast(data: &[u8]) -> Result<JpegResult, JsValue> {
     prepare();
@@ -695,6 +709,14 @@ impl TiffRegionJs {
     /// other decode results.
     pub fn take_data_as_f32(&mut self) -> Vec<f32> {
         std::mem::take(&mut self.inner.data_f32)
+    }
+    #[wasm_bindgen(getter)]
+    pub fn has_exact(&self) -> bool {
+        !self.inner.exact.is_empty()
+    }
+    /// The stored samples, as `TiffResult::take_exact_bytes`.
+    pub fn take_exact_bytes(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.inner.exact)
     }
 }
 
@@ -1769,9 +1791,62 @@ pub fn decode_jpegxr_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
 #[wasm_bindgen]
 pub fn decode_jpeg2000_fast(data: &[u8], view: Option<u32>) -> Result<DecodedArray, JsValue> {
     prepare();
-    core::decode_jpeg2000_fast(data, view)
+    core::decode_jpeg2000_fast(data, jpeg2000_request(view, None))
         .map(Into::into)
         .map_err(js_error)
+}
+
+fn jpeg2000_request(view: Option<u32>, reduction: Option<u8>) -> core::Jpeg2000Request {
+    core::Jpeg2000Request {
+        view,
+        reduction: reduction.unwrap_or(0),
+        region: None,
+    }
+}
+
+/// A JPEG 2000 file kept in this module's memory while its regions are read.
+#[cfg(feature = "heavy-codecs")]
+#[wasm_bindgen]
+pub struct Jpeg2000Source {
+    data: Vec<u8>,
+}
+
+#[cfg(feature = "heavy-codecs")]
+#[wasm_bindgen]
+impl Jpeg2000Source {
+    #[wasm_bindgen(constructor)]
+    pub fn new(data: Vec<u8>) -> Self {
+        prepare();
+        Self { data }
+    }
+
+    /// Width, height, and how often the picture can be halved, 0 when it can
+    /// only be decoded whole.
+    pub fn layout(&self) -> Result<Vec<u32>, JsValue> {
+        let (width, height, reductions) = core::jpeg2000_layout(&self.data).map_err(js_error)?;
+        Ok(vec![width, height, u32::from(reductions)])
+    }
+
+    /// The samples of a rectangle of the picture halved `reduction` times.
+    pub fn region(
+        &self,
+        reduction: u8,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        view: Option<u32>,
+    ) -> Result<DecodedArray, JsValue> {
+        core::decode_jpeg2000_fast(
+            &self.data,
+            core::Jpeg2000Request {
+                region: Some([x, y, width, height]),
+                ..jpeg2000_request(view, Some(reduction))
+            },
+        )
+        .map(Into::into)
+        .map_err(js_error)
+    }
 }
 
 /// One share of a JPEG 2000 file's code blocks, entropy-decoded, for a strip
@@ -1783,9 +1858,11 @@ pub fn jpeg2000_code_block_part(
     part: u32,
     parts: u32,
     view: Option<u32>,
+    reduction: Option<u8>,
 ) -> Result<Vec<f32>, JsValue> {
     prepare();
-    core::jpeg2000_code_block_part(data, part, parts, view).map_err(js_error)
+    core::jpeg2000_code_block_part(data, part, parts, jpeg2000_request(view, reduction))
+        .map_err(js_error)
 }
 
 /// Finish a JPEG 2000 decode from every worker's share, concatenated in
@@ -1796,10 +1873,16 @@ pub fn decode_jpeg2000_from_parts(
     coefficients: Vec<f32>,
     part_lengths: &[u32],
     view: Option<u32>,
+    reduction: Option<u8>,
 ) -> Result<DecodedArray, JsValue> {
     prepare();
     let lengths: Vec<usize> = part_lengths.iter().map(|&length| length as usize).collect();
-    core::decode_jpeg2000_from_parts(data, coefficients, &lengths, view)
+    core::decode_jpeg2000_from_parts(
+        data,
+        coefficients,
+        &lengths,
+        jpeg2000_request(view, reduction),
+    )
         .map(Into::into)
         .map_err(js_error)
 }
@@ -2043,6 +2126,13 @@ pub fn czi_header(head: &[u8]) -> Result<String, JsValue> {
     core::czi_header(head).map_err(js_error)
 }
 
+/// See `core::czi_attachments`.
+#[wasm_bindgen]
+pub fn czi_attachments(segment: &[u8]) -> Result<String, JsValue> {
+    prepare();
+    core::czi_attachments(segment).map_err(js_error)
+}
+
 #[wasm_bindgen]
 pub fn czi_layout(
     directory: &[u8],
@@ -2171,6 +2261,18 @@ impl SdtViews {
         self.inner
             .decode(data, options_json)
             .map(Into::into)
+            .map_err(js_error)
+    }
+
+    /// Photon counts per time bin, summed over rows of pixels (`y, x, length`).
+    pub fn curve(
+        &mut self,
+        data: &[u8],
+        options_json: &str,
+        spans: &[u32],
+    ) -> Result<Vec<f64>, JsValue> {
+        self.inner
+            .curve(data, options_json, spans)
             .map_err(js_error)
     }
 }
@@ -2687,6 +2789,31 @@ pub fn remote_tiff_index_values(
 #[wasm_bindgen]
 pub fn remote_tiff_page_directory(facts: &[f64]) -> String {
     core::remote_tiff_page_directory(facts)
+}
+
+/// Planes that follow a single directory: how many it says there are, and the
+/// bytes of a strip and of a plane. Empty for an ordinary page.
+#[wasm_bindgen]
+pub fn remote_tiff_stack_planes(
+    header: &[u8],
+    ifd: &[u8],
+    values: &[u8],
+) -> Result<Vec<f64>, JsValue> {
+    let stack = core::remote_tiff_stack_planes(header, ifd, values).map_err(js_error)?;
+    Ok(stack.map_or(Vec::new(), Vec::from))
+}
+
+/// How many planes of that stack the file holds, or 0 when they are not there.
+#[wasm_bindgen]
+pub fn remote_tiff_stack_planes_held(
+    stack: &[f64],
+    offsets: &[f64],
+    counts: &[f64],
+    file_size: f64,
+) -> f64 {
+    stack.try_into().map_or(0.0, |stack| {
+        core::remote_tiff_stack_planes_held(stack, offsets, counts, file_size)
+    })
 }
 
 /// The start of a TIFF holding one page, or a window of its blocks. `window`

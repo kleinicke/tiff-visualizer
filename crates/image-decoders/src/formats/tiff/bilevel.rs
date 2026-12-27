@@ -158,6 +158,7 @@ impl BilevelPlan {
             bits_per_sample: 8,
             sample_format: 1,
             data_f32: samples,
+            exact: Vec::new(),
             blocks_decoded,
         })
     }

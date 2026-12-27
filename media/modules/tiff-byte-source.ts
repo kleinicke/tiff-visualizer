@@ -10,6 +10,8 @@ export interface TiffByteSource {
 	header(offset: number, length: number, signal?: AbortSignal): Promise<ArrayBuffer>;
 	/** Compressed blocks. */
 	fetch(slices: Slice[], signal?: AbortSignal): Promise<ArrayBuffer[]>;
+	/** Known once something was read. */
+	readonly fileSize: number | null;
 	setLoadSignal?(signal?: AbortSignal): void;
 	close(): Promise<void>;
 }
@@ -139,6 +141,7 @@ export class FileByteSource extends CachedByteSource {
 /** A file that is in memory as a whole. */
 export class MemoryByteSource implements TiffByteSource {
 	constructor(private readonly buffer: ArrayBuffer) {}
+	get fileSize(): number { return this.buffer.byteLength; }
 	async header(offset: number, length: number): Promise<ArrayBuffer> { return this.buffer.slice(offset, offset + length); }
 	async fetch(slices: Slice[]): Promise<ArrayBuffer[]> {
 		return slices.map(({ offset, length }) => this.buffer.slice(offset, offset + length));

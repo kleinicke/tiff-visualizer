@@ -35,7 +35,10 @@
 export type DecodeTiming = { name: string, durationMs: number };
 
 import type { CziTile } from './czi-tiles.js';
+import { exifOrientation, orientSamples } from './exif-orientation.js';
 import { requireSampleCount } from './sample-count.js';
+import { findJpegExifBlob } from './tiff-tag-utils.js';
+import { takeTiffExactSamples } from './tiff-format-utils.js';
 
 /** Where the decode ran, used only for the human-readable `decodedWith` tag. */
 export type DecodeContext = 'worker' | 'main';
@@ -303,20 +306,23 @@ export function decodeNpyWithWasm(
  * arrive as f32 like FITS and friends, so the shared assembly applies.
  */
 /**
- * Standalone JPEG XL. Unlike every other decoder here, `decodeJxlFast` comes
+ * Standalone JPEG XL. Unlike every other decoder here, `decodeJxlPlane` comes
  * from a DIFFERENT WebAssembly module (`wasm/jxl-decoder`, fetched on demand),
- * but the result it returns is the same shape, so the shared assembly applies
- * unchanged. That module's result carries only the f32 carrier — JPEG XL never
- * produces the u8/u16 ones — so no reusable buffer is passed.
+ * but returns a result of the same shape. `options.indices` selects a frame of
+ * an animation or a channel beyond the colours. `displayProfile` is the ICC
+ * profile the samples are shown with, when they are not sRGB.
  */
 export function decodeJxlWithWasm(
-	decodeJxlFast: (bytes: Uint8Array) => any,
+	decodeJxlPlane: (bytes: Uint8Array, optionsJson: string) => any,
 	buffer: ArrayBuffer,
 	context: DecodeContext,
+	options: Record<string, any> = {},
 ) {
 	const startedAt = performance.now();
-	const result = decodeJxlFast(new Uint8Array(buffer));
-	return assembleDecoded<Float32Array>(result, 'jxl', context, startedAt);
+	const result = decodeJxlPlane(new Uint8Array(buffer), JSON.stringify({ indices: options.indices }));
+	const displayProfile = result.take_display_profile() as Uint8Array;
+	const decoded = assembleCached<ScientificSamples>(result, 'jxl', context, startedAt, buffer, options);
+	return displayProfile.length ? { ...decoded, displayProfile } : decoded;
 }
 
 /** Lossless JPEG, JPEG-LS and 12-bit JPEG, as 8- or 16-bit samples. */
@@ -328,6 +334,29 @@ export function decodeCodedJpegWithWasm(
 	const startedAt = performance.now();
 	const result = decodeJpegLosslessFast(new Uint8Array(buffer));
 	return assembleDecoded<Uint8Array | Uint16Array>(result, 'jpeg-lossless', context, startedAt, false);
+}
+
+/**
+ * The samples a browser-drawn JPEG stores, before any colour profile, turned
+ * upright as the browser shows them. `channels` is 1 or 3.
+ */
+export function decodeJpegSamplesWithWasm(
+	decodeJpegSamples: (bytes: Uint8Array, channels: number) => any,
+	buffer: ArrayBuffer,
+	channels: number,
+	context: DecodeContext,
+) {
+	const startedAt = performance.now();
+	const bytes = new Uint8Array(buffer);
+	const result = decodeJpegSamples(bytes, channels);
+	try {
+		const samples: Uint8Array = result.take_data_as_u8();
+		return {
+			...orientSamples(samples, result.width, result.height, channels, exifOrientation(findJpegExifBlob(bytes))),
+			decodedWith: tag('jpeg', context),
+			decodeTimings: [{ name: 'decode-jpeg-rust', durationMs: performance.now() - startedAt }],
+		};
+	} finally { result.free(); }
 }
 
 export function decodeJpegxrWithWasm(
@@ -360,20 +389,32 @@ export function decodeJpeg2000WithWasm(
 	return assembleDecoded<ScientificSamples>(result, 'jp2', context, startedAt);
 }
 
+/** A rectangle of a JPEG 2000 the codec module keeps; `options.jp2Scene` says which. */
+export function decodeJpeg2000RegionWithWasm(
+	source: { region(reduction: number, x: number, y: number, width: number, height: number, view?: number): any },
+	options: Record<string, any>,
+) {
+	const startedAt = performance.now();
+	const { reduction, region: [x, y, width, height] } = options.jp2Scene;
+	const result = source.region(reduction, x, y, width, height, jpeg2000View(options));
+	return assembleDecoded<ScientificSamples>(result, 'jp2', 'worker', startedAt);
+}
+
 /**
  * JPEG 2000 finished from the code-block shares pool workers entropy-decoded
  * (`decodeJpeg2000BlocksParallel`); the samples equal `decodeJpeg2000WithWasm`'s.
  */
 export function decodeJpeg2000FromPartsWithWasm(
-	decodeFromParts: (bytes: Uint8Array, coefficients: Float32Array, lengths: Uint32Array, view?: number) => any,
+	decodeFromParts: (bytes: Uint8Array, coefficients: Float32Array, lengths: Uint32Array, view?: number, reduction?: number) => any,
 	buffer: ArrayBuffer,
 	coefficients: Float32Array,
 	lengths: Uint32Array,
 	context: DecodeContext,
 	startedAt: number,
 	view?: number,
+	reduction?: number,
 ) {
-	const result = decodeFromParts(new Uint8Array(buffer), coefficients, lengths, view);
+	const result = decodeFromParts(new Uint8Array(buffer), coefficients, lengths, view, reduction);
 	return assembleDecoded<ScientificSamples>(result, 'jp2', context, startedAt);
 }
 
@@ -753,6 +794,8 @@ export function decodeNumpySelectedWithWasm(
 /** Copy the owned samples out once and release the small WASM result too. */
 export function takeTiffRegion(region: any) {
 	try {
+		const data = region.take_data_as_f32() as Float32Array;
+		const exactData = takeTiffExactSamples(region);
 		return {
 			width: Number(region.width),
 			height: Number(region.height),
@@ -760,7 +803,8 @@ export function takeTiffRegion(region: any) {
 			bitsPerSample: Number(region.bits_per_sample),
 			sampleFormat: Number(region.sample_format),
 			blocksDecoded: Number(region.blocks_decoded),
-			data: region.take_data_as_f32() as Float32Array,
+			data,
+			...(exactData ? { exactData } : {}),
 		};
 	} finally { region.free(); }
 }

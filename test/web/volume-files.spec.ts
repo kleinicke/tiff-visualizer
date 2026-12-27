@@ -57,6 +57,49 @@ test('vectors get a component control', async ({ page }) => {
   await expect.poll(() => pixel(page, 1, 1)).toEqual([29]);
 });
 
+/** value = x + 100 y + 10000 z in float32, with slices four pixels apart. */
+function block(nx: number, ny: number, nz: number): Buffer {
+  const header = `NRRD0004\ntype: float\ndimension: 3\nsizes: ${nx} ${ny} ${nz}\nspace: left-posterior-superior\nspace directions: (0.5,0,0) (0,0.5,0) (0,0,2)\nendian: little\nencoding: raw\n\n`;
+  const samples = new Float32Array(nx * ny * nz);
+  for (let i = 0; i < samples.length; i++) { samples[i] = i % nx + 100 * (Math.floor(i / nx) % ny) + 10000 * Math.floor(i / (nx * ny)); }
+  return Buffer.concat([Buffer.from(header), Buffer.from(samples.buffer)]);
+}
+
+for (const [size, dims] of [['small', [60, 80, 20]], ['large raw', [320, 300, 50]]] as const) {
+  test(`a ${size} volume shows coronal and sagittal slices`, async ({ page }) => {
+    const [nx, ny, nz] = dims;
+    const problems = await open(page, 'scan.nrrd', block(nx, ny, nz));
+    const view = page.locator('.dataset-overlay [data-axis="View"] select');
+    await expect(view.locator('option')).toHaveText(['Axial', 'Coronal', 'Sagittal']);
+    await slider(page, 'Z').fill('7');
+    await expect.poll(() => pixel(page, 5, 3)).toEqual([70305]);
+    const shape = () => page.locator('body > canvas:not(.measure-overlay)').first()
+      .evaluate((canvas: HTMLCanvasElement) => {
+        // The proportions of the picture itself, not of the box around it.
+        const { width, height } = canvas.getBoundingClientRect();
+        return getComputedStyle(canvas).objectFit === 'contain' ? canvas.width / canvas.height : width / height;
+      });
+    await expect.poll(shape).toBeCloseTo(nx / ny, 1);
+
+    await view.selectOption('1');
+    await expect.poll(() => pixel(page, 5, 3)).toEqual([30005 + 100 * (ny / 2)]);
+    await expect(slider(page, 'Z')).toHaveCount(0);
+    await slider(page, 'Y').fill('9');
+    await expect.poll(() => pixel(page, 5, 3)).toEqual([30905]);
+    // Drawn as wide and high as it is, at any zoom.
+    await expect.poll(shape).toBeCloseTo(nx / (4 * nz), 1);
+    await page.evaluate(() => window.postMessage({ type: 'zoomIn' }, location.origin));
+    await expect.poll(shape).toBeCloseTo(nx / (4 * nz), 1);
+
+    await view.selectOption('2');
+    await expect.poll(() => pixel(page, 5, 3)).toEqual([30500 + nx / 2]);
+    await view.selectOption('0');
+    await expect.poll(() => pixel(page, 5, 3)).toEqual([70305]);
+    await expect.poll(shape).toBeCloseTo(nx / ny, 1);
+    expect(problems).toEqual([]);
+  });
+}
+
 test('a header whose samples are elsewhere names that file', async ({ page }) => {
   await open(page, 'scan.mha', Buffer.from('ObjectType = Image\nNDims = 2\nDimSize = 4 4\nElementType = MET_UCHAR\nElementDataFile = scan.raw\n'), false);
   await expect(page.locator('.image-load-error')).toContainText('scan.raw');

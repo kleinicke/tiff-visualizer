@@ -830,6 +830,35 @@ export class ExactRgbaComposite {
         return this;
     }
     /**
+     * `compositingFlags` for the next blended layers; without flags the tables
+     * may be empty.
+     *
+     * # Errors
+     *
+     * Fails when the flags need tables that are not there.
+     * @param {number} flags
+     * @param {Float64Array | number[]} decode
+     * @param {Float64Array | number[]} encode
+     */
+    set_compositing(flags, decode, encode) {
+        const val3 = +flags;
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passArrayF64ToWasm0(decode, wasm.__wbindgen_malloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passArrayF64ToWasm0(encode, wasm.__wbindgen_malloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 8, 8); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 8, 8); }
+            throw e;
+        }
+        const ret = wasm.exactrgbacomposite_set_compositing(this.__wbg_ptr, val3, ptr0, len0, ptr1, len1);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
      * The mask for the next layer or adjustment, until `clear_mask`. Its first
      * channel counts.
      *
@@ -1627,6 +1656,65 @@ export class ImageStats {
     }
 }
 if (Symbol.dispose) ImageStats.prototype[Symbol.dispose] = ImageStats.prototype.free;
+
+/**
+ * A JPEG 2000 file kept in this module's memory while its regions are read.
+ */
+export class Jpeg2000Source {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        Jpeg2000SourceFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_jpeg2000source_free(ptr, 0);
+    }
+    /**
+     * Width, height, and how often the picture can be halved, 0 when it can
+     * only be decoded whole.
+     * @returns {Uint32Array}
+     */
+    layout() {
+        const ret = wasm.jpeg2000source_layout(this.__wbg_ptr);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * @param {Uint8Array | number[]} data
+     */
+    constructor(data) {
+        const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.jpeg2000source_new(ptr0, len0);
+        this.__wbg_ptr = ret;
+        Jpeg2000SourceFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
+     * The samples of a rectangle of the picture halved `reduction` times.
+     * @param {number} reduction
+     * @param {number} x
+     * @param {number} y
+     * @param {number} width
+     * @param {number} height
+     * @param {number | null} [view]
+     * @returns {DecodedArray}
+     */
+    region(reduction, x, y, width, height, view) {
+        const ret = wasm.jpeg2000source_region(this.__wbg_ptr, reduction, x, y, width, height, isLikeNone(view) ? Number.MAX_SAFE_INTEGER : (view) >>> 0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return DecodedArray.__wrap(ret[0]);
+    }
+}
+if (Symbol.dispose) Jpeg2000Source.prototype[Symbol.dispose] = Jpeg2000Source.prototype.free;
 
 export class JpegResult {
     static __wrap(ptr) {
@@ -3072,6 +3160,36 @@ export class SdtViews {
         wasm.__wbg_sdtviews_free(ptr, 0);
     }
     /**
+     * Photon counts per time bin, summed over rows of pixels (`y, x, length`).
+     * @param {Uint8Array | number[]} data
+     * @param {string} options_json
+     * @param {Uint32Array | number[]} spans
+     * @returns {Float64Array}
+     */
+    curve(data, options_json, spans) {
+        let ptr0, len0, ptr1, len1, ptr2, len2;
+        try {
+            ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(options_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+            ptr2 = passArray32ToWasm0(spans, wasm.__wbindgen_malloc);
+            len2 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 4, 4); }
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.sdtviews_curve(this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v4 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+        return v4;
+    }
+    /**
      * @param {Uint8Array | number[]} data
      * @param {string} options_json
      * @returns {DecodedArray}
@@ -3575,6 +3693,13 @@ export class TiffRegionJs {
         return ret >>> 0;
     }
     /**
+     * @returns {boolean}
+     */
+    get has_exact() {
+        const ret = wasm.tiffregionjs_has_exact(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
      * @returns {number}
      */
     get height() {
@@ -3597,6 +3722,16 @@ export class TiffRegionJs {
         const ret = wasm.tiffregionjs_take_data_as_f32(this.__wbg_ptr);
         var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * The stored samples, as `TiffResult::take_exact_bytes`.
+     * @returns {Uint8Array}
+     */
+    take_exact_bytes() {
+        const ret = wasm.tiffregionjs_take_exact_bytes(this.__wbg_ptr);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v1;
     }
     /**
@@ -3740,6 +3875,22 @@ export class TiffResult {
     get height() {
         const ret = wasm.tiffresult_height(this.__wbg_ptr);
         return ret >>> 0;
+    }
+    /**
+     * See `core::TiffResult::incomplete_json`.
+     * @returns {string}
+     */
+    get incomplete_json() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.tiffresult_incomplete_json(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
     }
     /**
      * @returns {number}
@@ -4264,6 +4415,32 @@ export function compute_stability_curve_fast(plane, width, height, histogram_min
         throw takeFromExternrefTable0(ret[1]);
     }
     return StabilityCurveResult.__wrap(ret[0]);
+}
+
+/**
+ * See `core::czi_attachments`.
+ * @param {Uint8Array | number[]} segment
+ * @returns {string}
+ */
+export function czi_attachments(segment) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passArray8ToWasm0(segment, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.czi_attachments(ptr0, len0);
+        var ptr2 = ret[0];
+        var len2 = ret[1];
+        if (ret[3]) {
+            ptr2 = 0; len2 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred3_0 = ptr2;
+        deferred3_1 = len2;
+        return getStringFromWasm0(ptr2, len2);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
 }
 
 /**
@@ -4923,10 +5100,12 @@ export function decode_jpeg2000_fast(data, view) {
  * @param {Float32Array | number[]} coefficients
  * @param {Uint32Array | number[]} part_lengths
  * @param {number | null} [view]
+ * @param {number | null} [reduction]
  * @returns {DecodedArray}
  */
-export function decode_jpeg2000_from_parts(data, coefficients, part_lengths, view) {
+export function decode_jpeg2000_from_parts(data, coefficients, part_lengths, view, reduction) {
     const val4 = +(isLikeNone(view) ? Number.MAX_SAFE_INTEGER : (view) >>> 0);
+    const val5 = +(isLikeNone(reduction) ? 0xFFFFFF : reduction);
     let ptr0, len0, ptr1, len1, ptr2, len2;
     try {
         ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
@@ -4941,7 +5120,7 @@ export function decode_jpeg2000_from_parts(data, coefficients, part_lengths, vie
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
         throw e;
     }
-    const ret = wasm.decode_jpeg2000_from_parts(ptr0, len0, ptr1, len1, ptr2, len2, val4);
+    const ret = wasm.decode_jpeg2000_from_parts(ptr0, len0, ptr1, len1, ptr2, len2, val4, val5);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -4976,6 +5155,23 @@ export function decode_jpeg_lossless_fast(data) {
         throw takeFromExternrefTable0(ret[1]);
     }
     return DecodedArray.__wrap(ret[0]);
+}
+
+/**
+ * The stored samples of a grey (1 channel) or colour (3) JPEG.
+ * @param {Uint8Array | number[]} data
+ * @param {number} channels
+ * @returns {JpegResult}
+ */
+export function decode_jpeg_samples(data, channels) {
+    const val2 = +channels;
+    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.decode_jpeg_samples(ptr0, len0, val2);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return JpegResult.__wrap(ret[0]);
 }
 
 /**
@@ -6395,21 +6591,23 @@ export function heic_plan(data) {
  * @param {number} part
  * @param {number} parts
  * @param {number | null} [view]
+ * @param {number | null} [reduction]
  * @returns {Float32Array}
  */
-export function jpeg2000_code_block_part(data, part, parts, view) {
+export function jpeg2000_code_block_part(data, part, parts, view, reduction) {
     const val2 = +part;
     const val3 = +parts;
     const val4 = +(isLikeNone(view) ? Number.MAX_SAFE_INTEGER : (view) >>> 0);
+    const val5 = +(isLikeNone(reduction) ? 0xFFFFFF : reduction);
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.jpeg2000_code_block_part(ptr0, len0, val2, val3, val4);
+    const ret = wasm.jpeg2000_code_block_part(ptr0, len0, val2, val3, val4, val5);
     if (ret[3]) {
         throw takeFromExternrefTable0(ret[2]);
     }
-    var v5 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+    var v6 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
     wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
-    return v5;
+    return v6;
 }
 
 /**
@@ -6730,6 +6928,66 @@ export function remote_tiff_page_head(header, ifd, values, window, counts) {
     var v6 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
     wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
     return v6;
+}
+
+/**
+ * Planes that follow a single directory: how many it says there are, and the
+ * bytes of a strip and of a plane. Empty for an ordinary page.
+ * @param {Uint8Array | number[]} header
+ * @param {Uint8Array | number[]} ifd
+ * @param {Uint8Array | number[]} values
+ * @returns {Float64Array}
+ */
+export function remote_tiff_stack_planes(header, ifd, values) {
+    let ptr0, len0, ptr1, len1, ptr2, len2;
+    try {
+        ptr0 = passArray8ToWasm0(header, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArray8ToWasm0(ifd, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passArray8ToWasm0(values, wasm.__wbindgen_malloc);
+        len2 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.remote_tiff_stack_planes(ptr0, len0, ptr1, len1, ptr2, len2);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v4 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+    return v4;
+}
+
+/**
+ * How many planes of that stack the file holds, or 0 when they are not there.
+ * @param {Float64Array | number[]} stack
+ * @param {Float64Array | number[]} offsets
+ * @param {Float64Array | number[]} counts
+ * @param {number} file_size
+ * @returns {number}
+ */
+export function remote_tiff_stack_planes_held(stack, offsets, counts, file_size) {
+    const val4 = +file_size;
+    let ptr0, len0, ptr1, len1, ptr2, len2;
+    try {
+        ptr0 = passArrayF64ToWasm0(stack, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArrayF64ToWasm0(offsets, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passArrayF64ToWasm0(counts, wasm.__wbindgen_malloc);
+        len2 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 8, 8); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 8, 8); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 8, 8); }
+        throw e;
+    }
+    const ret = wasm.remote_tiff_stack_planes_held(ptr0, len0, ptr1, len1, ptr2, len2, val4);
+    return ret;
 }
 
 /**
@@ -7116,6 +7374,9 @@ const HistogramResultFinalization = (typeof FinalizationRegistry === 'undefined'
 const ImageStatsFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_imagestats_free(ptr, 1));
+const Jpeg2000SourceFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_jpeg2000source_free(ptr, 1));
 const JpegResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_jpegresult_free(ptr, 1));

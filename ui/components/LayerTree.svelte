@@ -3,7 +3,7 @@
   import LayerAdjustmentEditor from './LayerAdjustment.svelte';
   import type { LayersPanel, LayersModel } from '../../media/modules/layers-panel';
   import { adjustmentLabel, blendModePatch, clippingTarget, type DisplayItem, type GroupDisplayItem } from '../../media/modules/layer-panel-model';
-  import { BLEND_MODES, MASK_CONDITIONS, type Layer, type LayerAdjustment } from '../../media/modules/layer-compositor';
+  import { selectableBlendModes, MASK_CONDITIONS, type Layer, type LayerAdjustment } from '../../media/modules/layer-compositor';
   let { host, items, ui }: { host: LayersPanel; items: DisplayItem[]; ui: LayersModel['ui'] } = $props();
   let renaming = $state<string | null>(null);
   let opacityValues = $state<Record<string, string>>({});
@@ -39,7 +39,7 @@
         <span class="layer-group-name" role="button" tabindex="0" onclick={() => toggleGroup(group)} onkeydown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleGroup(group); } }}>{group.name}</span>
         <span class="layer-group-count">{group.layers.filter(layer => layer.kind !== 'group').length}</span>
         {#if group.group}<div class="layer-group-controls">
-          <select class="layer-blend layer-group-blend" title="Group blend mode" aria-label="Group blend mode" value={group.group.blendMode || 'normal'} onchange={e => { if (group.group) host.manager.updateLayer(group.key, blendModePatch(group.group, e.currentTarget.value)); host.onChange(); }}>{#each BLEND_MODES.filter(mode => !mode.mask) as mode}<option value={mode.id}>{mode.label}</option>{/each}</select>
+          <select class="layer-blend layer-group-blend" title="Group blend mode" aria-label="Group blend mode" value={group.group.blendMode || 'normal'} onchange={e => { if (group.group) host.manager.updateLayer(group.key, blendModePatch(group.group, e.currentTarget.value)); host.onChange(); }}>{#each selectableBlendModes(group.group.blendMode, true) as mode}<option value={mode.id}>{mode.label}</option>{/each}</select>
           <input type="range" class="layer-opacity layer-group-opacity" min="0" max="100" data-default-value="100" value={Math.round((group.group.opacity ?? 1) * 100)} title="Group opacity · Double-click to reset to 100%" aria-label="Group opacity" use:history oninput={e => { host.manager.updateLayer(group.key, { opacity: Number(e.currentTarget.value) / 100 }); host.onChange({ interactive: true }); }} onchange={e => e.currentTarget.blur()}>
         </div>{/if}
       </div>
@@ -63,7 +63,7 @@
         </div>
         {#if isBase}<span class="layer-base-tag">base</span>{/if}
         <div class="layer-controls">
-          {#if !isAdjustment}<select class="layer-blend" title="Blend mode" aria-label={`Blend mode of ${layer.name || id}`} value={layer.blendMode || 'normal'} onchange={e => patch(id, blendModePatch(layer, e.currentTarget.value))}>{#each BLEND_MODES as mode}<option value={mode.id}>{mode.label}</option>{/each}</select>{:else}<span class="layer-adjustment-strength-label">Strength</span>{/if}
+          {#if !isAdjustment}<select class="layer-blend" title="Blend mode" aria-label={`Blend mode of ${layer.name || id}`} value={layer.blendMode || 'normal'} onchange={e => patch(id, blendModePatch(layer, e.currentTarget.value))}>{#each selectableBlendModes(layer.blendMode) as mode}<option value={mode.id}>{mode.label}</option>{/each}</select>{:else}<span class="layer-adjustment-strength-label">Strength</span>{/if}
           <input type="range" class="layer-opacity" min="0" max="100" data-default-value="100" value={Math.round((layer.opacity ?? 1) * 100)} title="Opacity · Double-click to reset to 100%" aria-label={`${isAdjustment ? 'Strength' : 'Opacity'} of ${layer.name || id}`} disabled={layer.blendMode === 'mask'} use:history oninput={e => { opacityValues[id] = e.currentTarget.value; host.manager.updateLayer(id, { opacity: Number(e.currentTarget.value) / 100 }); host.onChange({ interactive: true }); }} onchange={e => { host.manager.updateLayer(id, { opacity: Number(e.currentTarget.value) / 100 }); e.currentTarget.blur(); }} onpointerup={e => e.currentTarget.blur()}>
           <span class="layer-opacity-value">{opacityValues[id] ?? Math.round((layer.opacity ?? 1) * 100)}%</span>
         </div>

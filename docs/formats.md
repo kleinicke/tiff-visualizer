@@ -10,6 +10,8 @@
 | EXR | No | No | Yes | Yes | HDR floating-point |
 | NPY / NPZ | Yes | Yes | Yes | Yes | Also float64 and signed/unsigned integers up to 64 bit |
 | NIfTI-1/2 | Yes | Yes | No | Yes | Scalar and RGB(A) `.nii` and `.nii.gz`; Z and time navigation |
+| safetensors / PyTorch (`.pt`, `.pth`) | Yes | Yes | Yes | Yes | Also bfloat16 and integers up to 64 bit; see [tensor files](#safetensors-and-pytorch) |
+| MATLAB (`.mat`) | Yes | Yes | No | Yes | Every numeric variable, also float64 and integers up to 64 bit; see [MATLAB files](#matlab) |
 | NRRD / MetaImage / MRC | Yes | Yes | No | Yes | Scalar, vector and RGB(A) `.nrrd`, `.mha`, `.mrc`, `.mrcs`, `.ccp4`; see [volumes](#nrrd-metaimage-and-mrc) |
 | FITS / DICOM / NetCDF | Yes | Yes | No | Yes | Numeric HDUs, DICOM series/frames, classic and NetCDF-4 variables, MPAS meshes |
 | CZI | Yes | Yes | No | Yes | Zeiss microscopy; uncompressed/JPEG/LZW/JPEG XR/Zstd/CHUNKED subblocks, Z/C/T plane selection, mosaic tiles |
@@ -28,10 +30,10 @@
 | ORA / KRA / PSD / PSB / XCF / Affinity | Yes | PSD/PSB | No | PSD/PSB | Previews, and layer composition where supported — see [layers](./layers.md) |
 
 File extensions registered by the extension:
-`tif tiff tf2 tf8 btf geotiff exr pfm phm pf4 npy npz nii nii.gz nrrd mha mrc mrcs ccp4 ppm pgm pbm pnm pam hdr tga icb vda rgb rgba sgi bw jxl jxr wdp hdp
+`tif tiff tf2 tf8 btf geotiff svs qptiff scn stk lsm exr pfm phm pf4 npy npz nii nii.gz mha mrc mrcs ccp4 safetensors ppm pgm pbm pnm pam hdr tga icb vda rgb rgba sgi bw jxl jxr wdp hdp
 jp2 jpf jpx j2k j2c jpc jph jhc jls fits fit fts fz ftz fits.gz fit.gz fts.gz dcm dicom nc nc4 cdf czi nd2 lif sdt ora
-kra krz psd psb xcf afphoto afdesign afpub af` open automatically, as do the gzip-compressed
-`tif.gz tiff.gz exr.gz pfm.gz ppm.gz pgm.gz pbm.gz pam.gz npy.gz nc.gz dcm.gz mrc.gz` (up to 1 GiB unpacked) and
+kra krz psd pdd psdt psb xcf afphoto afdesign afpub af` open automatically, as do the gzip-compressed
+`tif.gz tiff.gz exr.gz pfm.gz ppm.gz pgm.gz pbm.gz pam.gz npy.gz nc.gz dcm.gz mrc.gz xcf.gz` (up to 1 GiB unpacked) and
 `png apng jpeg jpg jpe jfif jif jps mpo thm bmp dib ico cur webp avif heic heif hif`. If another extension or an earlier choice
 already owns one of these types, use **Open With… → Configure default editor →
 Scientific Image Visualizer** (see [Getting started](./getting-started.md)).
@@ -83,7 +85,12 @@ cannot yet handle. Handles horizontal and floating-point predictors, tiled and
 stripped layouts, both planar configurations, multi-channel data, integer
 samples of 1 to 32 and 64 bits, signed or unsigned, and floating-point samples
 of 16, 32 and 64 bits, in every combination. Big TIFF (`tf8`, `btf`) is
-included. Tiles that a sparse GeoTIFF never wrote read as zeros, and byte counts
+included, and so are the TIFF files of slide scanners and microscopes: Aperio
+`svs`, Akoya `qptiff`, Leica `scn`, MetaMorph `stk` and Zeiss `lsm`. The pixel
+size that Aperio, Leica, Philips, MetaMorph and Zeiss write into their own
+metadata sets the measurement scale. A stack with a directory for its first
+plane only, as ImageJ writes above 4 GB, shows all its planes. Tiles that a
+sparse GeoTIFF never wrote read as zeros, and byte counts
 that a writer left out are worked out from the file.
 
 Gray, RGB and multi-band samples keep their stored values. Palette, YCbCr, CMYK
@@ -106,9 +113,19 @@ JPEG 2000, JPEG XR, LERC, LZMA, WebP and lossless or 12-bit JPEG are decoded by
 a second WebAssembly module downloaded only when a file declares one of them —
 see "How the decoder is packaged" below.
 
-Not decoded: old-style JPEG (compression 6), and the legacy
+Old-style JPEG (compression 6) opens in the forms found in scanner archives: a
+complete JPEG inside the file, a separate header, or bare tables with the image
+in strips. Three-channel pages are read as YCbCr even where the file says RGB,
+as libtiff does.
+
+Not decoded: lossless old-style JPEG stored as bare tables, and the legacy
 PixarLog, ThunderScan, NeXT and JBIG codecs. Files using any of these
 report the codec by name rather than failing silently.
+
+A TIFF that is cut short or has damaged strips or tiles shows the part that can
+be read. A notice and the Metadata panel say how much that is; the rest is NaN
+in float images and 0 in integer ones, and does not count for the display range.
+This needs the page directory, which some writers put at the end of the file.
 
 Multi-page files are navigable with `[` and `]`. OME-TIFF adds semantic
 dimensions and multi-file datasets — see [datasets](./datasets.md).
@@ -136,10 +153,11 @@ tifffile's `subifds` do. Large files that hold several pages or levels are read
 in parts, so only the image on screen is loaded.
 
 Large single-page grayscale TIFFs can open without stored overviews. The
-viewer generates a preview for supported unsigned 8-bit, unsigned 16-bit and
-float32 images when either side exceeds 32,767 pixels or the image exceeds
+viewer generates a preview for signed and unsigned integer and floating-point
+images of 8 to 64 bits when either side exceeds 32,767 pixels or the image exceeds
 268,435,456 pixels. Float32 images also use this path above 130 megapixels.
-This requires upright, black-is-zero data with independently decodable strips
+WhiteIsZero images and 8- or 16-bit palette images such as land-cover maps are
+included. This requires upright data with independently decodable strips
 or tiles of at most 8 million pixels. Contiguous uncompressed strips can be
 split into smaller bands, even when the file contains only one strip.
 
@@ -249,6 +267,12 @@ says so; otherwise the picture is drawn opaque and the pixel readout lists the
 component as another band. A file with more than four components gets a
 **Component** selector: components 1 to 3 as RGB, or one at a time.
 
+Images above 50 megapixels open reduced, from only the lower resolution levels
+the file already contains, and load detail where you zoom in. The readout and
+measurements still read the stored samples; the automatic display range comes
+from the reduced picture. Files with a palette, with components of different
+sizes, or with an image offset are always decoded whole.
+
 A file that is cut short opens as far as its data goes, with a message that
 parts are missing. JPEG 2000 inside TIFF, DICOM and EXR is refused in that case.
 
@@ -309,7 +333,12 @@ volumes are inflated once, with a 1 GiB decompressed-size limit; an uncompressed
 The Metadata panel lists the volume's shape, voxel size, the directions its axes
 point to (such as LAS), the transform, time step, intensity scaling, intent and
 description. Slices are shown in stored voxel order: the viewer does not reorient
-or resample them. Measurements use the spatial units and voxel spacing when the
+or resample them. **View** cuts the volume in the two other directions, named
+Axial, Coronal and Sagittal when the file says how the patient lies and by the
+voxel axes (XY, XZ, YZ) otherwise. Those views are stretched on screen to the
+slice distance; exports, readouts and measurements keep one pixel per voxel.
+Stepping through one of an uncompressed file reads one row per slice, or the
+file whole (up to 1 GiB) when it cuts every row. Measurements use the spatial units and voxel spacing when the
 displayed axes are orthogonal; unknown units or sheared axes remain uncalibrated.
 Wide integers, float64 and scaled samples are drawn from a float32 carrier,
 while the pixel readout and measurements report them exactly (scaled in
@@ -334,7 +363,8 @@ to 1 GiB. Values stored inside each voxel are shown as a colour when the file
 says so (or, in MetaImage, when there are three or four unsigned 8- or 16-bit
 ones) and otherwise get a **Component** control.
 
-- **NRRD** (`.nrrd`): raw, gzip and text encoding, either byte order. Positions
+- **NRRD** (`.nrrd`): VS Code and JetBrains IDEs leave this type to the 3D viewer;
+  open it here through the Explorer's **Visualizer** menu, or in the browser viewer. Raw, gzip and text encoding, either byte order. Positions
   are shown as right, anterior, superior; patient spaces without a unit are in
   millimetres. bzip2 encoding is not supported.
 - **MetaImage** (`.mha`): raw, zlib-compressed and text samples, either byte order.
@@ -361,6 +391,11 @@ stack, and `(N, H, W, 3/4)` as an RGB/RGBA batch. A trailing dimension of 1, 3 o
 dimension instead. Choose **Channels first** for `(C, H, W)` or `(N, C, H, W)`, and
 **Channels last, one at a time** for any other number of trailing channels, such
 as `(H, W, 2)` flow fields or feature maps: a slider steps through them.
+The **Channels** dropdown shows all of them together instead: the index of the
+largest (argmax), the largest value, the mean, the norm, or the first 64 side by
+side, with their stored values or each scaled to 0..1. Two channels can also be
+shown as optical flow: colors as in the Middlebury benchmark, magnitude, or angle.
+It works for the slices of a stack, too, up to 256 MB.
 Axis numbers refer to the original NumPy shape and slice indices start at zero.
 
 C-order and Fortran-order arrays, little/big-endian samples, and NPY versions
@@ -396,6 +431,37 @@ their range. Stacks keep plane navigation and read one plane at a time, also
 from files above 4 GB.
 
 See [multi-dimensional datasets](./datasets.md#numpy-npy--npz) for an example.
+
+### safetensors and PyTorch
+
+`.safetensors` files and the files `torch.save` writes (`.pt`, `.pth`) open like an NPZ
+archive: **Array** lists every tensor by name, such as `model.0.weight`, with its shape
+and type, and the same **Layout**, **Channels** and axis controls apply. bfloat16
+values are shown exactly. Large files are read one tensor and plane at a time.
+
+A PyTorch file describes its tensors in a pickle. The viewer reads that description as
+data and never executes anything in it. Tensors in dictionaries, lists, whole pickled
+modules and optimizer states are found; views such as a transposed tensor are shown as
+PyTorch would. Quantized and sparse tensors are not supported, nor are files from before
+PyTorch 1.6 (2020), which need to be saved again.
+
+VS Code opens `.safetensors` by itself. `.pt` and `.pth` are also used by other tools, so
+open them through the Explorer's **Visualizer** menu, or in the
+browser version.
+
+### MATLAB
+
+`.mat` files of versions 5 to 7 open like an NPZ archive: **Array** lists every numeric
+and logical variable, including those inside structures and cell arrays, such as
+`camera.K` or `cells{2}`. An `H × W × 3` array opens in color. Every other dimension
+after the first two gets a slider, numbered as in MATLAB (**Axis 3** is the third
+dimension). Complex variables are listed twice, as real and imaginary part. Sparse
+matrices, text and objects are named in the Metadata panel but not shown. Version 7.3
+files are HDF5 and open with the [HDF5 reader](#fits-dicom-netcdf-czi-nd2-lif-and-sdt);
+files from before MATLAB 5 (1996) are not supported.
+
+VS Code leaves `.mat` to other tools, such as Unity's materials: open these files through
+the Explorer's **Visualizer** menu, or in the browser version.
 
 ### FITS, DICOM, NetCDF, CZI, ND2, LIF and SDT
 
@@ -440,7 +506,11 @@ exactly carry no second copy.
   Values are the physical ones: Rescale Slope and Intercept, per frame in
   enhanced multi-frame files, a Modality LUT, or the scaling of a dose grid.
   The pixel readout adds the unit the file states, such as `HU`, `Bq/ml` or
-  `Gy`. Pixel Padding stays readable but does not count in the automatic range,
+  `Gy`. For PET images in `Bq/ml` it adds the standardised uptake value (SUV,
+  by body weight), as do the statistics of a selected ROI. The stored values stay
+  as they are. The metadata panel shows the factor and what it was computed
+  from, or what the file leaves out, which is common in anonymised files.
+  Pixel Padding stays readable but does not count in the automatic range,
   the histogram or measurements. Measurements take their scale from Pixel
   Spacing, the 2D regions of an ultrasound image, or the detector or film
   scanner spacing.
@@ -508,6 +578,15 @@ exactly carry no second copy.
   of the shown plane (LIF). A large file opens without being read whole, and
   stepping through planes reads only each new plane.
 
+  **Projections.** In CZI, ND2, LIF and FITS files, in volumes (NIfTI, NRRD,
+  MetaImage, MRC) and in NumPy stacks, the right-click menu has
+  **Maximum Projection over Z** (or over T, a detector axis, ...). It shows all
+  planes of the axis as one picture; the axis' slider turns into a list with
+  mean, sum and minimum, and **Single planes** to go back. Values, histogram and
+  measurements are those of the projection, and a channel composite projects
+  every channel. Planes missing from the file are left out and counted in the
+  controls. Mosaics too large to hold whole cannot be projected.
+
 - **CZI** — Zeiss microscopy (ZISRAW). Each plane is stored as its own
   subblock, so the overlay gives one slider per non-spatial axis (Z, C, T, ...)
   and mosaic tiles are assembled into the full frame. Arrow keys step through Z
@@ -516,7 +595,12 @@ exactly carry no second copy.
   names, and pixel scaling is reported in micrometres. A plane that was never
   acquired is shown empty, and tiles that cannot be read are left out; the
   overlay says so. Pixels without a tile read 0 but do not count towards the
-  value range. Line scans show one row per time point or slice. Uncompressed, JPEG, LZW, JPEG XR, Zstd-0/Zstd-1,
+  value range. Slide scans that store photos of the slide's label and of the
+  whole slide show them with **Slide Label and Overview…** in the right-click
+  menu. A slide with several scenes (sections, wells) opens on the first one;
+  **Show All Scenes Together** in the same menu puts them all at their places
+  on the slide. It is not offered when the file records every scene at the same
+  place. Line scans show one row per time point or slice. Uncompressed, JPEG, LZW, JPEG XR, Zstd-0/Zstd-1,
   and experimental CHUNKED subblocks decode. CHUNKED supports both zstd and
   LZ4 chunks plus the optional 16-bit hi-lo preprocessing.
   Only the file's directory and the subblocks a view needs are read, so a
@@ -532,8 +616,12 @@ exactly carry no second copy.
   `B` control and open on their first image, and blocks that hold several
   detector channels add `C`. Decay curves and other blocks without an image
   are drawn as one row per curve. Uncompressed, ZIP- and LZ4-compressed blocks
-  are supported. Pixels without photons have no mean arrival time (NaN). Mean arrival is an exploratory visualization, not a fitted
-  fluorescence lifetime.
+  are supported. Pixels without photons have no mean arrival time (NaN).
+  Mean arrival is an exploratory visualization, not a fitted fluorescence
+  lifetime. **Decay Curve…** in the right-click menu plots the photons over
+  time of the pixel under the pointer, beside those of the selected ROIs or the
+  whole image, each scaled to its own peak. A click in the plot shows the image
+  at that time, and **Copy** puts the counts on the clipboard as CSV.
 
 See [datasets](./datasets.md) for navigation.
 
@@ -571,6 +659,11 @@ header is reserved by the format, and the browser shows those images opaque. JPE
 WebP are shown in the orientation their Exif data asks for (the browser turns
 JPEG and PNG; the viewer turns WebP, which the browser leaves as stored).
 
+The browser converts colours to sRGB by the file's colour profile. For JPEGs
+with a Display P3, Adobe RGB, camera, scanner or grey profile the viewer reads
+the stored values itself and uses the profile only for display. CMYK JPEGs and
+profiles built from lookup tables still show the browser's converted values.
+
 ### How the decoder is packaged
 
 Most of what the viewer decodes lives in one WebAssembly module that every
@@ -593,26 +686,47 @@ it needs. A file that uses none of them never pays for any of it.
 
 Decoded by [jxl-rs](https://github.com/libjxl/jxl-rs) at the file's own sample
 type: an 8-bit `.jxl` arrives as 8-bit, a 16-bit one as 16-bit, and a float one
-as float32 with its range intact. Greyscale and RGB are supported, with or
-without alpha; the first frame of an animation is shown.
+as float32 with its range intact. Integers of 17 to 24 bits keep their exact
+values. Animations and multi-page files have a **Frame** control, which plays
+at the file's own speed, and files with more than colour in them, such as a
+depth map, a thermal image or a mask, a **Channel** control. An integer
+picture shows in the colours of its profile, while the readout keeps
+the stored values; PQ and HLG pictures are drawn as they are stored. CMYK files
+are shown as RGB without their profile. Alpha that is premultiplied in an
+integer file is divided out; a float file keeps its stored values and is shown
+on black.
+
+The Metadata panel names the coding (lossy, repacked JPEG), the colour space and
+the Exif tags, also from compressed metadata.
+
+A file that is cut short shows the parts and the sharpness that arrived, with a
+notice. What is missing is 0, or NaN in a float file.
 
 Its decoder is a **separate WebAssembly module** from the one every other
 format shares, downloaded the first time you open a `.jxl` or a TIFF/DICOM
 declaring JPEG XL, and never otherwise
 — it is large enough that carrying it in the main module would slow down every
 TIFF open to no purpose. TIFF compressions 50002 and 52546 and DICOM transfer syntaxes
-`.4.110`, `.4.111`, and `.4.112` retry the complete container through this
-module, preserving page, metadata, sample-type, and Bits Stored handling.
+`.4.110`, `.4.111`, and `.4.112` decode with this module in the same background
+worker, preserving page, metadata, sample-type, and Bits Stored handling. TIFF
+blocks with extra bands, half floats and 9 to 15 bits are read as well.
 
 ### Layered documents
 
-OpenRaster, Krita, Photoshop PSD/PSB, GIMP XCF and Affinity files open
+OpenRaster, Krita, Photoshop PSD/PSB (also `.pdd` and `.psdt`), GIMP XCF and Affinity files open
 through their saved or embedded preview, and — where the format's layer data is
 readable — can be composed layer by layer in the [layers view](./layers.md).
 8- and 16-bit Lab, duotone and multichannel PSD/PSB documents, whose layers
 the PSD reader cannot parse, open as their composite only: Lab converted to
 sRGB (without the embedded profile), duotone and multichannel as their first
 channel in gray. 16-bit documents keep 16-bit samples.
+
+Documents with an RGB or gray colour profile made of curves and a matrix, such
+as Adobe RGB or Display P3, are shown in those colours, flattened and as
+layers; the pixel values stay the stored ones. The Metadata panel names the
+profile and says when it is not applied: CMYK and table-based profiles, and
+32-bit documents. OpenRaster and Krita use the profile of the merged image for
+the flattened view.
 
 The rule this follows: an operation that cannot be reproduced exactly is
 reported as approximated or unsupported rather than silently skipped. A

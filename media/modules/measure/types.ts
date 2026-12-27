@@ -141,7 +141,7 @@ export interface Calibration {
 	pixelDepth?: number;
 	unit: string;
 	/** Where these numbers came from, shown in the panel and exported. */
-	origin: 'none' | 'tiff-resolution' | 'ome' | 'dicom' | 'dicom-detector' | 'dicom-scanned' | 'czi' | 'nd2' | 'lif' | 'volume' | 'manual' | 'imported';
+	origin: 'none' | 'tiff-resolution' | 'tiff-metadata' | 'ome' | 'dicom' | 'dicom-detector' | 'dicom-scanned' | 'czi' | 'nd2' | 'lif' | 'volume' | 'manual' | 'imported';
 	/** The file format's name, for a `volume` origin. */
 	format?: string;
 }
@@ -182,6 +182,8 @@ export interface MeasurementSource {
 	typeMin?: number;
 	/** GDAL no-data value: such samples are excluded from statistics. */
 	nodataValue?: number;
+	/** PET: the standardised uptake value (SUV) of a sample is this times it. */
+	uptakeFactor?: number;
 	/**
 	 * Channels the file stores when `channels` is a browser's RGBA expansion
 	 * of grey (1), grey and alpha (2) or RGB (3); see `storedSamples`.
@@ -191,6 +193,13 @@ export interface MeasurementSource {
 	fileName?: string;
 	page?: number;
 	pageCount?: number;
+	/**
+	 * Size of the whole image when these samples are a smaller level of it.
+	 * ROIs are always in pixels of the whole image.
+	 */
+	fullSize?: { width: number; height: number };
+	/** The stored samples in a rectangle of the whole image, or null when they cannot be read. */
+	readFull?(rect: { x: number; y: number; width: number; height: number }): Promise<Pick<MeasurementSource, 'width' | 'height' | 'channels' | 'data' | 'planar'> | null>;
 }
 
 /**
@@ -336,6 +345,8 @@ export interface MeasurementRow {
 	rawIntegratedDensity?: number;
 	/** Pixels excluded from intensity statistics because they were not finite. */
 	nonFiniteCount?: number;
+	/** Set when intensities come from a smaller level: it holds one pixel for this many along each axis. */
+	intensityReduction?: number;
 
 	[extra: string]: unknown;
 }

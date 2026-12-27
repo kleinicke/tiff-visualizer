@@ -1,3 +1,4 @@
+import { applyDisplayTransform, displayTransform, profileName, profileTransform, type DisplayTransform } from './icc-display.js';
 import { sampleText } from './number-text.js';
 import { imageRaster, type ActiveImage } from './active-image.js';
 import { DecodeWorkerClient } from './decode-worker-client.js';
@@ -26,6 +27,19 @@ async function decodeLayeredLocally(format: LayeredDocumentFormat, buffer: Array
 	if (!url) { throw new Error('Layered preview fallback asset is unavailable'); }
 	const decoder = await import(url) as typeof import('./layered-preview-decoders.js');
 	return decoder.decodeLayeredPreview(format, buffer, options || {});
+}
+
+/** Notes the document's colour profile, and whether the viewer can show its colours. */
+function describeProfile(decoded: DecodedLayeredPreview): DecodedLayeredPreview {
+	const { iccProfile, iccChannels, bitDepth } = decoded;
+	if (!iccProfile) { return decoded; }
+	const applied = bitDepth !== 32 && profileTransform(iccProfile, iccChannels ?? 3);
+	return { ...decoded, metadata: { ...decoded.metadata, colorProfile: `${profileName(iccProfile) || 'unnamed'}${applied ? '' : ' (not applied)'}` } };
+}
+
+/** How to show samples in the document's colours; 32-bit ones are linear light and stay as they are. */
+function documentDisplay({ iccProfile, iccChannels, bitDepth }: DecodedLayeredPreview): DisplayTransform | undefined {
+	return (iccProfile && bitDepth !== 32 && displayTransform(iccProfile, iccChannels ?? 3)) || undefined;
 }
 
 /**
@@ -79,6 +93,9 @@ export class LayeredPreviewProcessor {
 	metadata: Record<string, string | number | boolean> = {};
 	_cachedStats: { min: number; max: number } | undefined;
 	previewMode: 'integrated' | 'reconstructed' = 'integrated';
+	private _previewDisplay: DisplayTransform | undefined;
+	/** The document's colours to sRGB, for what is drawn from its layers. */
+	layersDisplay: DisplayTransform | undefined;
 	decodeEditableLayers = true;
 	onLayersReady: ((decoded: DecodedLayeredPreview) => void) | null = null;
 	/**
@@ -136,6 +153,8 @@ export class LayeredPreviewProcessor {
 			decoded = composed;
 			if (layersDecoded) { buffer = new ArrayBuffer(0); }
 		}
+		decoded = describeProfile(decoded);
+		this._previewDisplay = this.layersDisplay = documentDisplay(decoded);
 		this._cachedStats = undefined;
 		this._lastRaw = decoded;
 		this._source = { src, format, signal };
@@ -330,6 +349,8 @@ export class LayeredPreviewProcessor {
 			}
 			if (stale() || !this._lastRaw) { return; }
 			const preview = this._lastRaw;
+			decoded = describeProfile(decoded);
+			this.layersDisplay = documentDisplay(decoded);
 			this._lastRaw = {
 				...decoded,
 				data: preview.data,
@@ -424,27 +445,32 @@ export class LayeredPreviewProcessor {
 			this.vscode.postMessage({ type: 'stats', value: stats });
 		}
 		const typeMax = isFloat ? 1 : raw.bitDepth === 16 ? 65535 : 255;
+		const rgb24 = this.settingsManager.settings.rgbAs24BitGrayscale === true;
+		const display = rgb24 ? undefined : this.previewMode === 'reconstructed' ? this.layersDisplay : this._previewDisplay;
 		const normalization = this.settingsManager.settings.normalization;
 		const identityEightBitRgba =
 			raw.bitDepth === 8 && raw.channels === 4 &&
 			(data instanceof Uint8Array || data instanceof Uint8ClampedArray) &&
 			!renderOptions.collectHistogram &&
-			!this.settingsManager.settings.rgbAs24BitGrayscale &&
+			!rgb24 &&
 			(!this.settingsManager.settings.displayColormap || this.settingsManager.settings.displayColormap === 'none') &&
 			NormalizationHelper.isIdentityTransformation(this.settingsManager.settings) &&
 			(normalization?.gammaMode === true ||
 				(normalization?.autoNormalize === false && normalization.min === 0 && normalization.max === 255));
 		if (identityEightBitRgba) {
 			const bytes = data as Uint8Array | Uint8ClampedArray;
-			const clamped = bytes.buffer instanceof ArrayBuffer
+			const clamped = bytes.buffer instanceof ArrayBuffer && !display
 				? new Uint8ClampedArray(bytes.buffer, bytes.byteOffset, bytes.byteLength)
 				: new Uint8ClampedArray(bytes);
+			if (display) { applyDisplayTransform(clamped, display); }
 			return new ImageData(clamped, raw.width, raw.height);
 		}
-		return ImageRenderer.render(data, raw.width, raw.height, raw.channels, isFloat, stats, this.settingsManager.settings, {
+		const rendered = ImageRenderer.render(data, raw.width, raw.height, raw.channels, isFloat, stats, this.settingsManager.settings, {
 			typeMax,
 			collectHistogram: renderOptions.collectHistogram === true,
 		});
+		if (display) { applyDisplayTransform(rendered.data, display); }
+		return rendered;
 	}
 
 	renderWithSettings(renderOptions: DeferredRenderOptions = {}): ImageData | null {
@@ -486,8 +512,9 @@ export class LayeredPreviewProcessor {
 			if (!source) { return false; }
 			this._parkedLayerDecode = null;
 			const token = ++this._deferredDecodeToken;
-			const composed = await this._decodeReconstruction(source.src, source.format, source.signal);
+			const composed = describeProfile(await this._decodeReconstruction(source.src, source.format, source.signal));
 			if (token !== this._deferredDecodeToken || this._lastRaw !== preview || !composed.reconstructedData) { return false; }
+			this.layersDisplay = documentDisplay(composed);
 			this._lastRaw = { ...composed, width: preview.width, height: preview.height, data: preview.data };
 			this.document = composed.document;
 			this.metadata = composed.metadata || {};
@@ -527,6 +554,7 @@ export class LayeredPreviewProcessor {
 		this._parkedLayerDecode = null;
 		this._lastRaw = null;
 		this.document = null;
+		this._previewDisplay = this.layersDisplay = undefined;
 		this.metadata = {};
 		this._pendingRenderData = null;
 		this._cachedStats = undefined;

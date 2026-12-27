@@ -1,5 +1,6 @@
 "use strict";
 
+import { decodeXmlEntities, stripXmlComments, xmlElements } from './xml-tags.js';
 import type { TagEntry } from './tiff-tag-utils.js';
 
 /**
@@ -85,17 +86,12 @@ export function parseGdalMetadataXml(xml: string | undefined | null): GdalMetada
 	const bands = new Map<number, GdalBandMetadata>();
 	const dataset: Record<string, string> = {};
 
-	const itemPattern = /<Item\b([^>]*)>([\s\S]*?)<\/Item>/gi;
-	let match: RegExpExecArray | null;
-	while ((match = itemPattern.exec(xml)) !== null) {
-		const attributes = match[1];
-		const text = match[2].trim();
-		const attribute = (name: string): string | undefined => {
-			const found = new RegExp(`\\b${name}\\s*=\\s*"([^"]*)"`, 'i').exec(attributes);
-			return found ? found[1] : undefined;
-		};
-		const name = (attribute('name') || '').toUpperCase();
-		const sampleAttribute = attribute('sample');
+	// netCDF attributes that GDAL copies name a band where nothing better does.
+	const netcdfNames = new Map<number, Record<string, string>>();
+	for (const { attributes, body } of xmlElements(stripXmlComments(xml), 'Item')) {
+		const text = decodeXmlEntities(body.trim());
+		const name = (attributes.name || '').toUpperCase();
+		const sampleAttribute = attributes.sample;
 		if (sampleAttribute === undefined) {
 			if (name) { dataset[name] = text; }
 			continue;
@@ -105,7 +101,7 @@ export function parseGdalMetadataXml(xml: string | undefined | null): GdalMetada
 
 		// GDAL writes both a `role` and a conventional `name`; either is enough
 		// to identify the item, and files in the wild carry one or the other.
-		const role = (attribute('role') || '').toLowerCase();
+		const role = (attributes.role || '').toLowerCase();
 		const numeric = Number(text);
 		if (role === 'scale' || name === 'SCALE') {
 			if (Number.isFinite(numeric)) { bandFor(bands, sample).scale = numeric; }
@@ -115,7 +111,12 @@ export function parseGdalMetadataXml(xml: string | undefined | null): GdalMetada
 			if (text) { bandFor(bands, sample).description = text; }
 		} else if (role === 'unittype' || name === 'UNITTYPE' || name === 'UNITS') {
 			if (text) { bandFor(bands, sample).unit = text; }
+		} else if (text && (name === 'LONG_NAME' || name === 'STANDARD_NAME')) {
+			netcdfNames.set(sample, { ...netcdfNames.get(sample), [name]: text });
 		}
+	}
+	for (const [sample, names] of netcdfNames) {
+		bandFor(bands, sample).description ??= names.LONG_NAME || names.STANDARD_NAME;
 	}
 
 	return {

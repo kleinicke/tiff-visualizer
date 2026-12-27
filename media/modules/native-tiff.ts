@@ -21,7 +21,7 @@ export function nativeTiffLayout(plan: any, sourceLength: number, wholeRaster = 
 	const format = plan.sample_format;
 	const channels = plan.channels;
 	const photo = plan.photometric_interpretation;
-	if (!(channels === 1 && photo === 1) && !isPackedTiffRgb(channels, photo, format, bits)) { return null; }
+	if (!(channels === 1 && photo <= 1) && !isPackedTiffRgb(channels, photo, format, bits)) { return null; }
 	const Carrier = format === 1 && bits === 8 ? Uint8Array
 		: format === 1 && bits === 16 ? Uint16Array
 			: format === 3 && bits === 32 ? Float32Array : null;
@@ -126,9 +126,9 @@ export function nativeTiffRaster(
 	} finally { tags.free(); }
 }
 
-/** Rust's scalar preview routes preserve the source's unsigned domain. */
-export function previewCarrier(bits: number) {
-	return bits === 8 ? Uint8Array : bits === 16 ? Uint16Array : Float32Array;
+/** Rust's scalar preview routes preserve the source's unsigned domain; other samples are floats. */
+export function previewCarrier(bits: number, sampleFormat = bits === 32 ? 3 : 1) {
+	return sampleFormat !== 1 ? Float32Array : bits === 8 ? Uint8Array : bits === 16 ? Uint16Array : Float32Array;
 }
 
 interface PreviewPart {
@@ -209,7 +209,7 @@ function compressedPreviewLayout(plan: any, start: number, end: number) {
 	const tiled = !!plan?.tile_width;
 	if (!plan || !(tiled ? plan.compression === 1 && plan.little_endian : [8, 32946, 32773, 50000].includes(plan.compression))
 		|| plan.predictor !== 1 || plan.channels !== 1 || plan.orientation !== 1
-		|| plan.planar_configuration !== 1 || plan.photometric_interpretation !== 1) { return null; }
+		|| plan.planar_configuration !== 1 || plan.photometric_interpretation > 1) { return null; }
 	const { width, height, rows_per_strip: strip, bits_per_sample: bits, offsets, counts } = plan;
 	const tileWidth = tiled ? plan.tile_width : 0;
 	const rows = tiled ? plan.tile_length : strip;
