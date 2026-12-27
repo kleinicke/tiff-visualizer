@@ -39,6 +39,28 @@ pub(crate) struct ScientificParsed {
     pub exact: Vec<f64>,
 }
 
+#[cfg(any(feature = "jpeg2000", feature = "jpegxr"))]
+/// Replace the four inks by red, green and blue, as `formats::tiff` does for
+/// CMYK TIFFs, and keep what follows them. Returns the new channel count.
+pub(crate) fn cmyk_to_rgb(samples: &mut Vec<f32>, channels: usize, max: f32) -> usize {
+    let kept = channels - 1;
+    let pixels = samples.len() / channels;
+    for pixel in 0..pixels {
+        let from = pixel * channels;
+        let to = pixel * kept;
+        let light = f64::from(max - samples[from + 3]) / f64::from(max);
+        for ink in 0..3 {
+            let paper = f64::from(max - samples[from + ink]);
+            samples[to + ink] = (paper * light).round() as f32;
+        }
+        for extra in 4..channels {
+            samples[to + extra - 1] = samples[from + extra];
+        }
+    }
+    samples.truncate(pixels * kept);
+    kept
+}
+
 /// `Math.min(first, last)` / `max` of `offset + scale * storedMin/Max` —
 /// mirrors the TS `scaledDomain` helper exactly.
 pub(crate) fn scaled_domain(
