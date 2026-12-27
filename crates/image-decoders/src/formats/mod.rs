@@ -94,6 +94,8 @@ pub(crate) mod lif;
 pub(crate) mod ljpeg;
 #[cfg(feature = "codec-jpegls")]
 pub(crate) mod ljpeg_fast;
+#[cfg(feature = "npy")]
+pub(crate) mod mat_files;
 #[cfg(any(
     feature = "tiff",
     feature = "exr",
