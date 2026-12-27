@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 
+import type { ColorSwitches } from '../../shared/viewer-settings';
 import { defaultDisplaySettings, copyDisplaySettings, setDisplayMode, type DisplaySettings as ImageSettings, type ImageFormatType } from '../../shared/display-settings';
 export type { DisplaySettings as ImageSettings, ImageFormatType, NormalizationSettings, GammaSettings, BrightnessSettings } from '../../shared/display-settings';
 
@@ -120,6 +121,23 @@ export class AppStateManager {
 
 	public setMetadataVisible(isVisible: boolean): void {
 		this._metadataVisible = isVisible;
+	}
+
+	/**
+	 * The color switches of the context menu (light-view.ts). Session-scoped: a
+	 * file opened in another tab starts with them as they were last set.
+	 */
+	private _colorSwitches: Readonly<ColorSwitches> = { interpretHdr: false, convertPrimaries: false };
+
+	public get colorSwitches(): Readonly<ColorSwitches> {
+		return this._colorSwitches;
+	}
+
+	public setColorSwitches({ interpretHdr, convertPrimaries }: Partial<ColorSwitches>): void {
+		this._colorSwitches = {
+			interpretHdr: interpretHdr ?? this._colorSwitches.interpretHdr,
+			convertPrimaries: convertPrimaries ?? this._colorSwitches.convertPrimaries,
+		};
 	}
 
 	// Histogram State Management

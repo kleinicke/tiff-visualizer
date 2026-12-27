@@ -30,3 +30,12 @@ export abstract class PreviewStatusBarEntry extends Disposable {
 		this._showOwner = undefined;
 	}
 }
+
+/**
+ * A click on a status bar entry leaves the keyboard there after its menu has
+ * closed. Call this before showing the menu, so that VS Code gives the keyboard
+ * back to the image and its shortcuts go on working.
+ */
+export async function focusViewerFirst(): Promise<void> {
+	await vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
+}

@@ -404,7 +404,7 @@ export class ExrProcessor {
 		const raw = this.rawExrData;
 		const { primaries, data, channels } = raw ?? {};
 		if (!raw || !primaries || !(data instanceof Float32Array)) { return null; }
-		return { label: 'Convert Colors to sRGB', on: !!raw.converted, set: async on => {
+		return { name: 'convertPrimaries', label: 'Convert Colors to sRGB', on: !!raw.converted, set: async on => {
 			lightView.convertPrimaries = on;
 			raw.converted = on ? raw.converted ?? await convertToSrgb(data, channels!, primaries) : undefined;
 			return true;

@@ -30,6 +30,10 @@ try {
       };
       window.scientificImageHost.command('exportLayers');
     });
+    // Single-channel images also offer a PNG with the color bar; the plain PNG is chosen first.
+    const popover = page.locator('#web-control-popover');
+    await popover.waitFor({ state: 'visible', timeout: 5000 }).catch(() => undefined);
+    if (await popover.isVisible()) await popover.getByRole('button', { name: 'Export' }).click();
     await page.waitForFunction(() => window.__exportResult);
     const result = await page.evaluate(() => { window.fetch = window.__fetch; return window.__exportResult; });
     expect(Buffer.from(result.bytes).subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
