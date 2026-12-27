@@ -67,7 +67,8 @@ pub fn swap_sample_bytes(data: &mut [u8], width: usize) {
 
 #[cfg(feature = "czi")]
 use formats::czi::{
-    czi_header_json, czi_layout_json, czi_region_plan_json, decode_czi_impl, decode_czi_region_impl,
+    czi_header_json, czi_layout_json, czi_region_plan_json, decode_czi_impl,
+    decode_czi_region_impl, decode_czi_tile_impl,
 };
 #[cfg(feature = "dicom")]
 use formats::dicom::decode_dicom_impl;
@@ -2738,6 +2739,16 @@ pub fn decode_czi_region(
 ) -> Result<DecodedArray, DecodeError> {
     let pixels = decode_czi_region_impl(directory, options_json, blob, offsets)?;
     Ok(czi_array(pixels))
+}
+
+#[cfg(feature = "czi")]
+pub use formats::czi::CziTile;
+
+/// Ranged CZI access for scenes: decode one planned subblock by itself, from
+/// its byte range and the plan's `plane` and `entry`, without the directory.
+#[cfg(feature = "czi")]
+pub fn decode_czi_tile(options_json: &str, blob: &[u8]) -> Result<CziTile, DecodeError> {
+    decode_czi_tile_impl(options_json, blob)
 }
 
 /// Decode one plane of a Nikon ND2. `options_json` is the same
