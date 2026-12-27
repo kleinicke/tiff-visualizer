@@ -5915,6 +5915,25 @@ export function jpeg2000_code_block_part(data, part, parts, view) {
 }
 
 /**
+ * @param {Uint8Array | number[]} data
+ * @returns {string}
+ */
+export function jpeg_damage_note(data) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.jpeg_damage_note(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
  * Labels connected runs of non-zero mask entries. `connectivity` is 4 or 8.
  * @param {Uint8Array | number[]} mask
  * @param {number} width
