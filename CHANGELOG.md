@@ -6,6 +6,7 @@
 - Add a blue-white-red colormap for signed data such as differences, and a display range centered on zero to go with it.
 - Add a **Labels** colormap that gives every whole number in a mask or segmentation its own color.
 - Add a display range without outliers, which leaves out the lowest and highest 0.1% of the pixels.
+- Name the real range on images that open nearly black or white, such as 12-bit data in a 16-bit PNG or a mask, with a **Fit range** button that shows them. Nothing changes until it is clicked.
 - Start a manual display range from the range on screen instead of 0 to 1.
 - Click a metadata row to read its whole value, wrapped and selectable, instead of a value cut off with "…". Long DICOM values are read in full when opened.
 - Keep the Metadata panel open for files opened in new VS Code tabs once it is turned on, like the histogram.
@@ -40,6 +41,8 @@
 - Open NIfTI files that say they hold labels (intent code 1002) with the **Labels** colormap.
 - Open a DICOM folder on the series with the most slices instead of the first one, which is often an overview scan.
 - Show the notes, marks and regions stored in DICOM files over the image with **Show Notes and Marks** in the right-click menu. They are off until you turn them on.
+- See which side is which on medical slices: letters at the edges name the patient's left (L), right (R), front (A), back (P), head and feet, in DICOM, NIfTI, NRRD and MetaImage files that say how the patient lies. **Hide Orientation Letters** in the right-click menu turns them off.
+- Show color DICOM pictures, such as endoscopy, ultrasound and tissue slides, as they were recorded, instead of stretching their brightness. CT, MRI and other gray images keep the automatic range.
 - Play slices, frames and time points as a film with the play button beside their slider, in every format that has one. DICOM films start at their recorded speed.
 - Open the numeric variables of MATLAB `.mat` files, versions 5 to 7.
 - Open files without a header (`.raw` and others) by entering their width, height and number type. The form suggests sizes that fit the file and remembers your answers, so the next file of the same size opens at once. In VS Code, run **Open Raw Data File…**.
@@ -81,6 +84,7 @@
 - Decode CCITT fax TIFFs (Group 3, Group 4 and Modified Huffman) faster: an A0 drawing at 600 dpi now builds its preview about 14 times faster.
 - Open JPEG 2000 files that used to fail: files that are cut short (with a message that parts are missing), images with more than four components (a **Component** selector switches between them), 17 to 20 bits per sample, unusual colour spaces, more than 32 quality layers, changed progression orders and very wide images. `.jph` and `.jhc` files (HTJ2K) open too.
 - Show JPEG 2000 colours correctly: palette images in their colours, sYCC and CMYK as RGB, and a fourth component as transparency only when the file says so. Lossy files are up to a few brightness levels closer to the original, and files with a region of interest, mixed bit depths or settings that change between tiles show their correct values.
+- Open 8-bit colour JPEG 2000 files with their stored colours, like a PNG, instead of stretching their contrast. Gray and deeper files still open on the range of their values.
 - Decode JPEG 2000 about a quarter faster.
 - Open JPEG-LS files (`.jls`), with the largest error of near-lossless files in the Metadata panel, and JPEGs named `.jfif`, `.jpe`, `.jif`, `.jps`, `.mpo` or `.thm`.
 - Open lossless JPEGs that used to fail, such as files with separate scans per colour or subsampled components, and show the readable part of files that are cut short. Lossless JPEG, also inside DICOM, decodes about three times faster and no longer blocks the viewer. A fourth component is no longer drawn as transparency.

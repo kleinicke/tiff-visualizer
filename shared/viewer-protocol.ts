@@ -55,7 +55,7 @@ export type HostToViewerMessage = AutomationRequest | MessageMap<{
   /** The collection's next image, pushed on request once the current one has loaded. */
   prefetchSource: { uri: string; token: string; size: number; mtime: number };
   switchToDatasetPlane: { uri: string; resourceUri: string; formatHint?: string; seriesIndex?: number; coordinates?: Record<string, number>; pageIndex?: number; frameIndex?: number };
-  toggleHistogram: Empty; toggleMetadata: Empty; toggleScaleBar: { shown?: boolean }; toggleColorBar: { shown: boolean }; toggleChannels: Empty; toggleCells: Empty; toggleMeasure: Empty;
+  toggleHistogram: Empty; toggleMetadata: Empty; toggleScaleBar: { shown?: boolean }; toggleColorBar: { shown: boolean }; toggleOrientationLetters: { shown: boolean }; toggleChannels: Empty; toggleCells: Empty; toggleMeasure: Empty;
   cellSource: { requestId: number; spec?: unknown; error?: string; cancelled?: boolean };
   configuredCellSources: { resource: string; specs: unknown[] };
   measureHint: { text: string }; measureImportResult: { kind: 'imagej' | 'sidecar'; bytes: number[]; fileName?: string; automatic?: boolean };
@@ -92,6 +92,11 @@ export type ViewerToHostMessage = MessageMap<{
   size: { value: string }; zoom: { value: number | string }; pixelFocus: { value: string }; pixelBlur: Empty;
   /** The range without the few lowest and highest samples; null when there is none. */
   robustRange: { value: { min: number; max: number } | null };
+  /**
+   * A range the user set on the image itself; `final` is false while a drag
+   * still moves. Null switches to `mode`, or without one to the format's own.
+   */
+  displayRange: { value: { min: number; max: number } | null; mode?: 'auto' | 'gamma'; final: boolean };
   /** `label` names a range other than the image's minimum and maximum. */
   stats: { value: { min: number; max: number; label?: string } }; 'refresh-status': Empty;
   executeCommand: { command: string }; toggleImage: Empty; toggleImageReverse: Empty;

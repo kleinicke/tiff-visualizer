@@ -101,6 +101,7 @@ See [index](./index.md).
 | Command | ID | Keybinding |
 | --- | --- | --- |
 | Toggle North Up for NetCDF Maps | `tiffVisualizer.toggleNetcdfNorthUp` |  |
+| Toggle Orientation Letters | `tiffVisualizer.toggleOrientationLetters` |  |
 
 ## Keybindings
 
