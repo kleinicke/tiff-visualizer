@@ -6,13 +6,13 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
-const ts = require('typescript');
+const esbuild = require('esbuild');
 
 function loadOmeMetadataFileModule() {
 	const file = path.join(__dirname, '..', 'src', 'imagePreview', 'omeMetadataFile.ts');
-	const output = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
-		compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
-	}).outputText;
+	const output = esbuild.buildSync({
+		entryPoints: [file], bundle: true, format: 'cjs', platform: 'node', write: false,
+	}).outputFiles[0].text;
 	const loaded = { exports: {} };
 	new Function('exports', 'require', 'module', '__filename', '__dirname', output)(loaded.exports, require, loaded, file, path.dirname(file));
 	return loaded.exports;
@@ -121,6 +121,27 @@ async function main() {
 	);
 	assert.strictEqual(defaultMapping.tiffData[0].planeCount, 4, 'attribute-free TiffData maps every plane');
 	assert.strictEqual(omeCoordinatesToIfd(defaultMapping, { c: 0, z: 1, t: 1 }), 3);
+
+	// What other writers leave out or write differently.
+	const pixels = (attributes, body) => `<OME><Image><Pixels DimensionOrder="XYCZT" SizeX="1" SizeY="1" SizeT="1" ${attributes}>${body}</Pixels></Image></OME>`;
+	for (const channels of ['', '<Channel Name="colour"/>']) {
+		const rgb = pixels('SizeC="3" SizeZ="2"', `${channels}<TiffData/>`);
+		const bands = parseOmeXml(rgb, { samplesPerPixel: 3 });
+		assert.strictEqual(bands.planeSizeC, 1, 'the bands of an RGB page are not planes');
+		assert.strictEqual(omeCoordinatesToIfd(bands, { c: 0, z: 1, t: 0 }), 1);
+		const pages = parseOmeXml(rgb, { samplesPerPixel: 1 });
+		assert.strictEqual(pages.planeSizeC, 3, 'one-sample pages are planes');
+		assert.strictEqual(omeCoordinatesToIfd(pages, { c: 0, z: 1, t: 0 }), 3);
+	}
+	const quoted = parseOmeXml(pixels('SizeC="2" SizeZ="1"',
+		'<!-- <Channel Name="old"/> --><Channel Name="CD4>CD8" Color="65535"/><Channel Name=\'say "a" &#181;\'/><TiffData/>'));
+	assert.deepStrictEqual(quoted.channels.map(channel => channel.name), ['CD4>CD8', 'say "a" µ']);
+	assert.strictEqual(quoted.channels[0].color, 65535);
+	const planeIn = (ifd, c, file) => `<TiffData IFD="${ifd}" FirstC="${c}"><UUID FileName="${file}">urn:uuid:${file}</UUID></TiffData>`;
+	const itself = parseOmeXml(pixels('SizeC="2" SizeZ="1"', planeIn(1, 0, 'a.ome.tif') + planeIn(0, 1, 'a.ome.tif')));
+	assert.strictEqual(omeCoordinatesToIfd(itself, { c: 0, z: 0, t: 0 }), 1, 'planes that all lie in one file lie in this one');
+	const second = parseOmeXml(pixels('SizeC="2" SizeZ="1"', planeIn(0, 0, 'a.ome.tif') + planeIn(0, 1, 'b.ome.tif')), { fileName: 'b.ome.tif' });
+	assert.deepStrictEqual(second.coordinateToIfd, { '1,0,0': 0 }, 'only the planes of the opened file are its own');
 
 	const multiFile = parseOmeXml(
 		'<OME UUID="urn:uuid:dataset"><Image ID="Image:0" Name="Fileset"><Pixels DimensionOrder="XYZTC" SizeX="1" SizeY="1" SizeZ="2" SizeT="1" SizeC="2">' +
