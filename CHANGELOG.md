@@ -63,6 +63,8 @@
 - Step through FITS cubes with the arrow keys without losing the slider.
 - Fix wrong values in some FITS files: unsigned 64-bit integers were rounded twice, PLIO-compressed masks and older `.fz` files with 8- or 16-bit GZIP or RICE tiles were misread, and `BLANK` was applied to floating-point images, where it has no meaning.
 - Open FITS files whose first extension is a spectrum or an unsupported table, and drop axes of length 1.
+- Open DICOM folders with JPEG 2000, JPEG-LS, lossless JPEG, JPEG XL, RLE and deflated files, search their subfolders in VS Code too, and reach every volume, diffusion weighting and cardiac phase of a series instead of one image per slice position. Series show their description, and scanning reads only the file headers.
+- Add NIfTI files as layers, such as a segmentation over its scan, which used to fail. Volumes and NumPy stacks in the Layers view follow the slice of the image below them.
 - Leave an OME-TIFF channel out of the composite when the open file does not hold it, instead of drawing another plane under its name.
 - Show small float values such as `1.61e-17` in the pixel readout, which used to read `0`.
 
