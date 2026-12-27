@@ -212,6 +212,14 @@ function testRepeatedPositions(buildDicomManifest, findDatasetPlane) {
 	], 'x', 'x');
 	assert.deepStrictEqual(studies.series.map(entry => entry.label), ['Knee 2023-01-02 · Series 4', '2024-01-02 · Series 1 · MR · t2_tse_sag']);
 
+	const scout = image(0, 0, { seriesUid: 'scout', seriesNumber: 1 });
+	const scan = range(3).map(i => image(i + 1, i, { seriesUid: 'scan', seriesNumber: 2 }));
+	const ordered = buildDicomManifest([scout, ...scan], 'x', 'x');
+	assert.deepStrictEqual(ordered.series.map(entry => entry.planes.length), [1, 3], 'series keep the order of the scan');
+	assert.strictEqual(ordered.initialSeriesIndex, 1, 'the series with the most slices opens');
+	assert.deepStrictEqual(ordered.initialCoordinates, { z: 0 });
+	assert.strictEqual(studies.initialSeriesIndex, 0);
+
 	const video = image(9, 9, { transferSyntax: '1.2.840.10008.1.2.4.102' });
 	assert.strictEqual(buildDicomManifest([image(0, 0), video], 'x', 'x').skippedFiles, 1);
 	assert.throws(() => buildDicomManifest([video], 'x', 'x'), /cannot open, such as video/);

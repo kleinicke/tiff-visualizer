@@ -12,6 +12,7 @@ pub(crate) mod dicom_frames;
 #[cfg(feature = "dicom")]
 pub(crate) mod dicom_items;
 mod dicom_mosaic;
+mod dicom_overlay;
 #[cfg(feature = "dicom")]
 pub(crate) mod dicom_ranged;
 mod dicom_slide;
