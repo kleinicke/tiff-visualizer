@@ -29,7 +29,8 @@
 File extensions registered by the extension:
 `tif tiff tf2 tf8 btf geotiff exr pfm phm pf4 npy npz nii nii.gz ppm pgm pbm pnm pam hdr tga icb vda rgb rgba sgi bw jxl jxr wdp hdp
 jp2 jpf jpx j2k j2c jpc jph jhc jls fits fit fts fz ftz fits.gz fit.gz fts.gz dcm dicom nc nc4 cdf czi nd2 lif sdt ora
-kra krz psd psb xcf afphoto afdesign afpub af` open automatically, as do
+kra krz psd psb xcf afphoto afdesign afpub af` open automatically, as do the gzip-compressed
+`tif.gz tiff.gz exr.gz pfm.gz ppm.gz pgm.gz pbm.gz pam.gz npy.gz nc.gz dcm.gz` (up to 1 GiB unpacked) and
 `png apng jpeg jpg jpe jfif jif jps mpo thm bmp dib ico cur webp avif heic heif hif`. If another extension or an earlier choice
 already owns one of these types, use **Open With… → Configure default editor →
 Scientific Image Visualizer** (see [Getting started](./getting-started.md)).

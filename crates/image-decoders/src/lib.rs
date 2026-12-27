@@ -2466,6 +2466,16 @@ pub fn decode_fits_plane_fast(
     Ok(formats::fits::decode_fits_with(data, options_json)?.into())
 }
 
+/// The file inside a gzip stream of one or more members, up to 1 GiB.
+///
+/// # Errors
+///
+/// When the stream is damaged or cut short, or holds more than the limit.
+#[cfg(feature = "fits")]
+pub fn gunzip(data: &[u8]) -> Result<Vec<u8>, DecodeError> {
+    formats::gzip::gunzip(data)
+}
+
 /// `decode_fits_plane_fast` on a partially read file; see `decode_nd2_ranged`.
 #[cfg(feature = "fits")]
 pub fn decode_fits_ranged(
