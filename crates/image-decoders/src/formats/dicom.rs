@@ -1964,50 +1964,19 @@ fn decode_own_codec_frame(
         }
         #[cfg(feature = "codec-jpegls")]
         CompressedCodec::JpegLs | CompressedCodec::JpegLossless => {
-            let (samples, _, _) = if codec == CompressedCodec::JpegLs && info.samples == 1 {
-                jpegls::decode(&encoded, width, height)
-                    .map_err(|e| DecodeError::new(format!("DICOM JPEG-LS decode: {:?}", e)))?
-            } else if codec == CompressedCodec::JpegLs {
-                // Colour: planar (one scan per component), by line or by
-                // sample. The codec returns planes; frames are interleaved.
-                let pixels = (width as usize) * (height as usize);
-                let options = jpegls::DecodeImageOptions {
-                    max_decoded_bytes: pixels.saturating_mul(info.samples as usize) * 2,
-                };
-                let image = jpegls::decode_image_with_options(&encoded, &options)
-                    .map_err(|e| DecodeError::new(format!("DICOM JPEG-LS decode: {:?}", e)))?;
-                if image.width != width
-                    || image.height != height
-                    || u32::from(image.components) != info.samples
-                {
-                    return Err(DecodeError::new(format!(
-                        "DICOM JPEG-LS: codestream is {}x{}x{}, dataset says {width}x{height}x{}",
-                        image.width, image.height, image.components, info.samples
-                    )));
-                }
-                let components = usize::from(image.components);
-                let mut interleaved = vec![0u16; image.samples.len()];
-                for (c, plane) in image.samples.chunks_exact(pixels).enumerate() {
-                    for (i, value) in plane.iter().enumerate() {
-                        interleaved[i * components + c] = *value;
-                    }
-                }
-                (interleaved, width, height)
+            let image = if codec == CompressedCodec::JpegLs {
+                crate::formats::ljpeg::decode_jpegls(&encoded)
             } else {
-                // Colour frames are one interleaved scan; samples come back
-                // pixel-interleaved, as the other codecs return them.
-                let (samples, w, h, components) =
-                    jpegli::decode_interleaved(&encoded, width, height).map_err(|e| {
-                        DecodeError::new(format!("DICOM lossless JPEG decode: {:?}", e))
-                    })?;
-                if u32::from(components) != info.samples {
-                    return Err(DecodeError::new(format!(
-                        "DICOM lossless JPEG: codestream has {components} components, dataset says {}",
-                        info.samples
-                    )));
-                }
-                (samples, w, h)
-            };
+                crate::formats::ljpeg::decode_lossless(&encoded, false)
+            }
+            .map_err(|e| DecodeError::new(format!("DICOM {}", e.message())))?;
+            if (image.width, image.height, image.components) != (width, height, info.samples) {
+                return Err(DecodeError::new(format!(
+                    "DICOM: the codestream is {}x{}x{}, the dataset says {width}x{height}x{}",
+                    image.width, image.height, image.components, info.samples
+                )));
+            }
+            let samples = image.samples;
             if bytes_per_sample == 1 {
                 samples.iter().map(|v| *v as u8).collect()
             } else {

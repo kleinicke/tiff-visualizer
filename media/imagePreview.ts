@@ -367,6 +367,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	const layerGpuCompositor = new WebGL2LayerCompositor();
 	const layerWebGpuCompositor = new WebGPULayerCompositor();
 	pngProcessor.decodeWorker = pngDecodeWorkerClient;
+	pngProcessor.codecWorker = decodeWorkerClient;
 	layeredPreviewProcessor.decodeWorker = layeredDecodeWorkerClient;
 	const histogramOverlay = new HistogramOverlay(settingsManager, vscode);
 	const metadataPanel = new MetadataPanel(settingsManager, vscode);
@@ -3084,6 +3085,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			processor.decodeWorker = format.kind === 'png' ? pngDecodeWorkerClient
 				: format.kind === 'layered' ? layeredDecodeWorkerClient
 				: format.kind === 'pfm' || format.kind === 'netpbm' ? fastRawWorkerClient : decodeWorkerClient;
+			if (format.kind === 'png') { (processor as unknown as PngProcessor).codecWorker = decodeWorkerClient; }
 			await processor.load(src, format.layeredFormat);
 			return imageLayer(processor.activeImage, name, resourceUri) || decodeViaImage(src, name, resourceUri);
 		} catch (error) {
@@ -4748,6 +4750,13 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			case 'setDisplayColormap':
 				// Apply (or clear) a render-time pseudocolor colormap.
 				await handleSetDisplayColormap(message.colormap || 'none');
+				if (message.colormap && message.colormap !== 'none' && !decodedColormapSource && !layerManager.active
+					&& (currentFormatInfo?.samplesPerPixel ?? 1) >= 3) {
+					vscode.postMessage({
+						type: 'showMessage',
+						message: 'A colormap colours single-channel images. This image has colours of its own, so its display stays as it is.'
+					});
+				}
 				break;
 
 			case 'rawRegion':
@@ -4819,6 +4828,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		let tags: TagEntry[] = [];
 		let data: ArrayLike<number> | null = null;
 		let width = 0, height = 0, channels = 1;
+		let ownStats: MetadataInfo['stats'] = null;
 
 		if (tiffProcessor.rawTiffData) {
 			const ifd = tiffProcessor.rawTiffData.ifd;
@@ -4861,12 +4871,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			const r = exrProcessor.rawExrData;
 			width = r.width; height = r.height; channels = r.channels || 1;
 			formatLabel = 'EXR';
-			fileFields = {
-				'Dimensions': `${width} x ${height}`,
-				'Channels': String(r.impliedAlpha ? 4 : channels),
-				'Channel Names': (r.channelNames || []).join(', ') || 'n/a',
-				'Precision': r.type === 1016 ? 'half (float16)' : 'float32'
-			};
+			fileFields = exrProcessor.metadataFields();
 			tags = exrProcessor._lastAllTags || [];
 			data = r.data;
 		} else if (layeredPreviewProcessor._lastRaw) {
@@ -4902,14 +4907,14 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			const r = pfmProcessor._lastRaw;
 			width = r.width; height = r.height; channels = r.channels || 1;
 			formatLabel = 'PFM';
-			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels) };
+			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels), ...pfmProcessor.metadataFields() };
 			data = r.data;
 		} else if (scientificProcessors.some(processor => !!processor._lastRaw)) {
 			const processor = scientificProcessors.find(candidate => !!candidate._lastRaw)!;
 			const r = processor._lastRaw!;
 			width = r.width; height = r.height; channels = r.channels || 1;
 			formatLabel = processor.config.formatLabel;
-			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels) };
+			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels), ...processor.metadataFields() };
 			for (const [key, value] of Object.entries(processor.metadata)) {
 				if (value === undefined || value === null || typeof value === 'object') { continue; }
 				fileFields[key.replace(/([a-z])([A-Z])/g, '$1 $2')] = String(value);
@@ -4922,28 +4927,28 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			const r = hdrProcessor._lastRaw;
 			width = r.width; height = r.height; channels = r.channels || 3;
 			formatLabel = 'HDR (Radiance)';
-			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels) };
+			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels), ...hdrProcessor.metadataFields() };
 			tags = hdrProcessor._lastAllTags || [];
-			data = r.data;
+			ownStats = hdrProcessor.extendedStats();
 		} else if (ppmProcessor._lastRaw) {
 			const r = ppmProcessor._lastRaw;
 			width = r.width; height = r.height; channels = r.channels || 1;
 			formatLabel = r.format || 'PPM/PGM/PBM';
-			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels), 'Max Value': String(r.maxval) };
+			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels), 'Max Value': String(r.maxval), ...ppmProcessor.metadataFields() };
 			data = r.data;
 		} else if (pngProcessor._lastRaw || pngProcessor._lazyNativeReadback) {
 			const r = pngProcessor.rawForMetadata;
 			if (!r) return null;
 			formatLabel = currentFormatInfo?.formatType === 'jpg' ? 'JPEG' : 'PNG';
 			width = r.width; height = r.height; channels = r.channels || 4;
-			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(r.sourceChannels ?? channels), 'Bit Depth': String(r.bitDepth || 8) };
+			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(r.sourceChannels ?? channels), 'Bit Depth': String(r.precision ?? (r.bitDepth || 8)), ...(r.coding ? { 'Coding': r.coding } : {}) };
 			data = r.data;
 			tags = pngProcessor._lastAllTags || [];
 		} else {
 			return null;
 		}
 
-		let stats: MetadataInfo['stats'] = null;
+		let stats: MetadataInfo['stats'] = ownStats;
 		if (data && width && height) {
 			try {
 				stats = ImageStatsCalculator.calculateExtendedStats(data, width, height, channels || 1);

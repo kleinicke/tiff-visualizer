@@ -13,12 +13,17 @@ pub(crate) mod dicom_frames;
 pub(crate) mod dicom_items;
 #[cfg(feature = "dicom")]
 pub(crate) mod dicom_tags;
+pub(crate) mod exif;
 #[cfg(feature = "exr")]
 pub(crate) mod exr;
 #[cfg(feature = "exr")]
 pub(crate) mod exr_htj2k;
 #[cfg(feature = "exr")]
 pub(crate) mod exr_subsampled;
+#[cfg(feature = "exr")]
+pub(crate) mod exr_table;
+#[cfg(feature = "exr")]
+pub(crate) mod exr_tags;
 #[cfg(feature = "exr")]
 pub(crate) mod exr_zstd;
 #[cfg(feature = "fits")]
@@ -71,6 +76,8 @@ pub(crate) mod jxl;
 pub(crate) mod lif;
 #[cfg(any(feature = "png", feature = "dicom"))]
 pub(crate) mod ljpeg;
+#[cfg(feature = "codec-jpegls")]
+pub(crate) mod ljpeg_fast;
 #[cfg(any(
     feature = "tiff",
     feature = "exr",
@@ -86,6 +93,7 @@ pub(crate) mod ljpeg;
     feature = "nd2",
     feature = "lif",
     feature = "sdt",
+    feature = "sgi",
     feature = "heif"
 ))]
 pub(crate) mod metadata;
@@ -105,6 +113,8 @@ pub(crate) mod npy_header;
 pub(crate) mod npy_sparse;
 #[cfg(feature = "npy")]
 pub(crate) mod numpy_dataset;
+#[cfg(any(feature = "netpbm", feature = "pfm", feature = "hdr", feature = "sgi"))]
+pub(crate) mod partial;
 #[cfg(feature = "pfm")]
 pub(crate) mod pfm;
 #[cfg(feature = "png")]

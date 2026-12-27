@@ -54,7 +54,7 @@ const READ_WHOLE_KINDS: ReadonlySet<DecoderKind> = new Set<DecoderKind>([
 
 function nativeFormatForPath(path: string): ImageFormatType | undefined {
 	if (/\.a?png$/i.test(path)) { return 'png'; }
-	if (/\.jpe?g$/i.test(path)) { return 'jpg'; }
+	if (/\.(?:jpe?g|jpe|jfif|jif|jps|mpo|thm|jls)$/i.test(path)) { return 'jpg'; }
 	if (/\.webp$/i.test(path)) { return 'webp'; }
 	if (/\.avif$/i.test(path)) { return 'avif'; }
 	if (/\.(?:bmp|dib)$/i.test(path)) { return 'bmp'; }
@@ -1294,6 +1294,7 @@ export class ImagePreview extends MediaPreview {
 			? this.resource.toString()
 			: undefined;
 		const isPfm = kind === 'pfm';
+		const isNetpbm = /\.(?:ppm|pbm|pnm|pam)$/.test(lower);
 		const isNpy = lower.endsWith('.npy') || lower.endsWith('.npz') || /\.nii(?:\.gz)?$/.test(lower);
 		const isExr = kind === 'exr';
 		const isHdr = kind === 'hdr';
@@ -1382,7 +1383,6 @@ export class ImagePreview extends MediaPreview {
 		).join('\n\t');
 		const geotiffUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'geotiff.min.js'));
 		const pakoUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'pako.min.js'));
-		const parseExrUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'parse-exr.js'));
 		const layeredPreviewFallbackUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'layeredPreviewFallback.bundle.js'));
 		const layerDocumentWriterUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'layerDocumentWriter.bundle.js'));
 		const imagejRoiUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'imagejRoi.bundle.js'));
@@ -1409,7 +1409,6 @@ export class ImagePreview extends MediaPreview {
 			codecWasm: codecWasmUri.toString(),
 			geotiff: geotiffUri.toString(),
 			pako: pakoUri.toString(),
-			parseExr: parseExrUri.toString(),
 			layeredPreviewFallback: layeredPreviewFallbackUri.toString(),
 			layerDocumentWriter: layerDocumentWriterUri.toString(),
 			imagejRoi: imagejRoiUri.toString(),
@@ -1417,14 +1416,15 @@ export class ImagePreview extends MediaPreview {
 		};
 		// An NPZ is usually one stored array, which the fast raw worker views in
 		// place; the page starts the Rust worker for other archives.
-		const warmFastRawDecoder = lower.endsWith('.tga') || lower.endsWith('.ppm') || isPfm || lower.endsWith('.npy') || lower.endsWith('.npz');
-		const warmGeneralDecoder = isTiff || lower.endsWith('.npz') || /\.nii(?:\.gz)?$/.test(lower) || isExr || isHdr || isScientificArray;
+		const warmFastRawDecoder = lower.endsWith('.tga') || /\.p[pna]m$/.test(lower) || /\.pf[m4]$/.test(lower) || lower.endsWith('.npy') || lower.endsWith('.npz');
+		// Bitmaps and half floats have no in-place view.
+		const warmGeneralDecoder = isTiff || /\.(?:pbm|phm)$/.test(lower) || lower.endsWith('.npz') || /\.nii(?:\.gz)?$/.test(lower) || isExr || isHdr || isScientificArray;
 		const warmDecoderUri = isLayeredDocument ? layeredDecodeWorkerUri : warmFastRawDecoder ? fastRawWorkerUri : warmGeneralDecoder ? decodeWorkerUri : null;
 		const warmDecoderBundleName = !warmDecoderUri ? null : isLayeredDocument ? 'layeredDecodeWorker.bundle.js'
 			: warmFastRawDecoder ? 'fastRawWorker.bundle.js' : 'decodeWorker.bundle.js';
 		const speculativeDecodeFormat = isTiff ? 'tiff'
 			: lower.endsWith('.tga') ? 'tga'
-			: lower.endsWith('.ppm') ? 'ppm'
+			: isNetpbm ? 'ppm'
 			: isPfm ? 'pfm'
 				: lower.endsWith('.npy') || lower.endsWith('.npz') ? 'npy'
 					: isHdr ? 'hdr'

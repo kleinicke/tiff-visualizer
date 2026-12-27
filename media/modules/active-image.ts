@@ -61,7 +61,8 @@ function withImpliedAlpha(image: ActiveImage): ActiveImage['raster'] {
   if (!raster || alpha === undefined || raster.channels !== 3) return raster;
   const pixels = raster.width * raster.height;
   const rgb = raster.data;
-  const data = new Float32Array(pixels * 4);
+  // Integer ids do not all fit a 32-bit float.
+  const data = rgb instanceof Uint32Array ? new Float64Array(pixels * 4) : new Float32Array(pixels * 4);
   for (let pixel = 0, from = 0, to = 0; pixel < pixels; pixel++, from += 3, to += 4) {
     data[to] = rgb[from]; data[to + 1] = rgb[from + 1]; data[to + 2] = rgb[from + 2]; data[to + 3] = alpha;
   }

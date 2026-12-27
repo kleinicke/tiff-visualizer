@@ -47,8 +47,8 @@ export class DecodeWorker {
 		if (!this.#workers.has(kind)) { this.#workers.set(kind, this.#start(kind)); }
 		const { worker, ready } = this.#workers.get(kind);
 		await ready;
-		if (format === 'jp2') {
-			// The page sends a JPEG 2000 file here only together with its codec.
+		if (format === 'jp2' || format === 'jpeg-lossless') {
+			// The page sends these files here only together with their codec.
 			worker.postMessage({ type: 'codec-module', codecModule: wasmModule('codec-wasm') });
 			options = { ...options, codec: true };
 		}

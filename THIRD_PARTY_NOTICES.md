@@ -84,14 +84,13 @@ HTJ2K chunks. Its HTJ2K block decoder comes from `dicom-toolkit-jpeg2000`
 
 ## pure_jpegls and pure_jpegli (Rust crates)
 
-Pure-Rust JPEG-LS and lossless JPEG decoders, used for the DICOM
-1.2.840.10008.1.2.4.80/.81 and .57/.70 transfer syntaxes.
+Pure-Rust JPEG-LS and lossless JPEG decoders, used for `.jls` and lossless
+`.jpg` files and for the DICOM 1.2.840.10008.1.2.4.80/.81 and .57/.70 transfer
+syntaxes.
 
 - **Homepage**: https://crates.io/crates/pure_jpegls and
   https://crates.io/crates/pure_jpegli
 - **License**: MIT OR Apache-2.0
-- **Modified**: `pure_jpegli` 2.1.0 is vendored at `crates/pure-jpegli` with
-  corrected rounding for predictors 5-7; see its `VENDORING.md`.
 
 ---
 
@@ -163,15 +162,6 @@ Used for zlib/deflate decompression.
 
 - **Homepage**: https://github.com/nodeca/pako
 - **License**: MIT and Zlib
-
----
-
-## parse-exr
-
-Used for decoding OpenEXR images.
-
-- **Homepage**: https://github.com/nicktindall/parse-exr
-- **License**: MIT
 
 ---
 

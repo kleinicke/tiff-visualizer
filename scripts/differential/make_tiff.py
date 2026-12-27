@@ -20,12 +20,14 @@ def encode(codec, data):
     return data if codec is None else getattr(imagecodecs, f'{codec}_encode')(data)
 
 
-def tiff(width, height, strips, rows, tags, byteorder='<'):
-    """One classic TIFF page from finished strips and `(tag, type, values)` entries, types 3 and 4 only."""
-    tags = sorted([(256, 4, [width]), (257, 4, [height]), (277, 3, [1]), (278, 4, [rows]),
-                   (273, 4, [0] * len(strips)), (279, 4, [len(s) for s in strips]), *tags])
+def tiff(width, height, strips, rows, tags, byteorder='<', tile=None):
+    """One classic TIFF page from finished strips (or tiles of `tile` width and height) and `(tag, type, values)` entries, types 3, 4 and 7 only."""
+    tags = sorted([(256, 4, [width]), (257, 4, [height]), *([] if any(tag[0] == 277 for tag in tags) else [(277, 3, [1])]),
+                   *([(322, 4, [tile[0]]), (323, 4, [tile[1]])] if tile else [(278, 4, [rows])]),
+                   (324 if tile else 273, 4, [0] * len(strips)), (325 if tile else 279, 4, [len(s) for s in strips]), *tags])
     at = 8 + 2 + 12 * len(tags) + 4
-    size = {3: 2, 4: 4}
+    size = {3: 2, 4: 4, 7: 1}
+    kinds = {3: 'H', 4: 'I', 7: 'B'}
     extra = {}
     for tag, kind, values in tags:
         if size[kind] * len(values) > 4:
@@ -34,8 +36,8 @@ def tiff(width, height, strips, rows, tags, byteorder='<'):
     offsets = [at + sum(len(s) for s in strips[:i]) for i in range(len(strips))]
     ifd, blocks = struct.pack(byteorder + 'H', len(tags)), b''
     for tag, kind, values in tags:
-        values = offsets if tag == 273 else values
-        raw = struct.pack(f'{byteorder}{len(values)}{"H" if kind == 3 else "I"}', *values)
+        values = offsets if tag in (273, 324) else values
+        raw = struct.pack(f'{byteorder}{len(values)}{kinds[kind]}', *values)
         ifd += struct.pack(byteorder + 'HHI', tag, kind, len(values))
         ifd += struct.pack(byteorder + 'I', extra[tag]) if tag in extra else raw.ljust(4, b'\0')
         blocks += raw + b'\0' * (len(raw) % 2) if tag in extra else b''
@@ -140,6 +142,67 @@ def make(c):
         data = smooth('u1', 32, 48, n) if n > 1 else smooth('u1', 32, 48)
         write(f'jpeg-{n}ch.tif', data, photometric='rgb' if n == 3 else 'minisblack', compression='jpeg',
               compressionargs=dict(level=90), tile=(16, 16), tolerance=2)
+
+    # JPEG blocks of more than 8 bits: lossless as DNG and scanners write it, 12-bit lossy as GDAL's NBITS=12.
+    def deep_jpeg(name, data, bits, coded_bits, order='<', fold=1, lossy=False, tiled=False, photometric=None, tables=False):
+        """`fold`: the frame is that much narrower, with that many times the components, as in a DNG mosaic."""
+        with c.variant(name):
+            data = data.astype('u2')
+            n = data.shape[2] if data.ndim == 3 else 1
+            photometric = photometric or (2 if n == 3 else 1)
+
+            def encoded(block):
+                block = np.ascontiguousarray(block)
+                if fold > 1:
+                    block = block.reshape(block.shape[0], -1, fold)
+                if lossy:
+                    space = dict(colorspace='RGB', outcolorspace='YCbCr' if photometric == 6 else 'RGB') if n == 3 else {}
+                    return imagecodecs.jpeg8_encode(block, level=95, bitspersample=coded_bits, **space)
+                return imagecodecs.jpeg8_encode(block, lossless=True, predictor=6, bitspersample=coded_bits)
+
+            tags = [(258, 3, [bits] * n), (259, 3, [7]), (262, 3, [photometric]), (277, 3, [n])]
+            if tiled:
+                padded = np.pad(data, [(0, -data.shape[0] % 16), (0, -data.shape[1] % 32)] + [(0, 0)] * (data.ndim - 2), mode='edge')
+                blocks = [encoded(padded[y:y + 16, x:x + 32]) for y in range(0, padded.shape[0], 16) for x in range(0, padded.shape[1], 32)]
+                file = tiff(data.shape[1], data.shape[0], blocks, None, tags, order, tile=(32, 16))
+            else:
+                blocks = [encoded(data[y:y + 10]) for y in range(0, data.shape[0], 10)]
+                stored = blocks
+                if tables:
+                    # The quantisation tables move from the blocks to the JPEGTables tag, as libtiff writes them.
+                    stored, shared = [], b''
+                    for block in blocks:
+                        rest, shared, at = block[:2], b'', 2
+                        while block[at + 1] != 0xda:
+                            end = at + 2 + int.from_bytes(block[at + 2:at + 4], 'big')
+                            if block[at + 1] == 0xdb:
+                                shared += block[at:end]
+                            else:
+                                rest += block[at:end]
+                            at = end
+                        stored.append(rest + block[at:])
+                    tags.append((347, 7, b'\xff\xd8' + shared + b'\xff\xd9'))
+                file = tiff(data.shape[1], data.shape[0], stored, 10, tags, order)
+            c.path(name).write_bytes(file)
+            if lossy:
+                # The coded blocks themselves are the reference: each is read by libjpeg-turbo.
+                rows = [imagecodecs.jpeg8_decode(b, **(dict(outcolorspace='RGB') if n == 3 else {})) for b in blocks]
+                data = np.concatenate(rows)
+            c.add(name, data, tolerance=2 if lossy else 0)
+
+    for (bits, coded), order, tiled in itertools.product([(16, 16), (16, 12), (12, 12), (14, 14)], '<>', [False, True]):
+        for n in (1, 3):
+            data = rng(f'deep-{bits}-{n}').integers(0, 1 << coded, (33, 46, n)[:3 if n > 1 else 2])
+            deep_jpeg(f'jpeg-lossless-{coded}in{bits}-{n}ch-{"tiles" if tiled else "strips"}-{"le" if order == "<" else "be"}.tif', data, bits, coded, order, tiled=tiled)
+        deep_jpeg(f'jpeg-lossless-{coded}in{bits}-mosaic-{"tiles" if tiled else "strips"}-{"le" if order == "<" else "be"}.tif',
+                  rng('mosaic').integers(0, 1 << coded, (33, 46)), bits, coded, order, fold=2, tiled=tiled)
+    for bits, n in itertools.product([12, 16], [1, 3]):
+        y, x = np.mgrid[:33, :46]
+        data = x * 60 + y * 30 if n == 1 else np.dstack([x * 60, y * 90, (x + y) * 40])
+        deep_jpeg(f'jpeg-12bit-in{bits}-{n}ch.tif', data, bits, 12, lossy=True)
+        deep_jpeg(f'jpeg-12bit-in{bits}-{n}ch-tables.tif', data, bits, 12, lossy=True, tables=True)
+        if n == 3:
+            deep_jpeg(f'jpeg-12bit-in{bits}-ycbcr.tif', data, bits, 12, lossy=True, photometric=6)
 
     # Containers: BigTIFF, several pages of different kinds, one-pixel images.
     for dt, order in itertools.product(['u1', 'u2', 'f4'], '<>'):

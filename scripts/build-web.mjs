@@ -121,7 +121,6 @@ await Promise.all([
   cp('media/imagePreview.css', `${mediaDirectory}/imagePreview.css`),
   cp('media/geotiff.min.js', `${mediaDirectory}/geotiff.min.js`),
 	cp('media/pako.min.js', `${mediaDirectory}/pako.min.js`),
-	cp('media/parse-exr.js', `${mediaDirectory}/parse-exr.js`),
   cp('media/loading.svg', `${mediaDirectory}/loading.svg`),
   cp('media/loading-dark.svg', `${mediaDirectory}/loading-dark.svg`),
   cp('media/loading-hc.svg', `${mediaDirectory}/loading-hc.svg`),

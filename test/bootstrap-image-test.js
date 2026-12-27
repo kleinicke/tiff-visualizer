@@ -79,10 +79,12 @@ async function main() {
 	processor.settingsManager.settings.normalizedFloatMode = true;
 	assert.equal(active.readPixel(1, 0, 2, 1), (43 / 255).toPrecision(4));
 	assert.equal(reads, 0);
-	assert.equal(active.raster.data, full.data);
+	// Grey stays one channel, so a colormap has a scalar to colour.
+	assert.deepEqual([active.raster.channels, [...active.raster.data]], [1, [43, 43]]);
 	assert.equal(processor.rawForMetadata.sourceChannels, 1);
 	assert.equal(active.readPixel(1, 0, 2, 1), (43 / 255).toPrecision(4));
-	assert.equal(processor._ensureLazyNativeImageData(), full);
+	assert.equal(processor._ensureNativeSamples(), true);
+	assert.equal(processor._lastRaw.data.length, 2);
 	assert.equal(reads, 1);
 	console.log('Bootstrap image: encoded host URIs match the normalized <img>, adopted once');
 }
