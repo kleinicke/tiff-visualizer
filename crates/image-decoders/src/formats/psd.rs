@@ -25,12 +25,13 @@ use std::borrow::Cow;
 
 use crate::DecodeError;
 
-/// The number of alpha channel names in an image resources section, and the
-/// first one: resource 1045 (Unicode) when present, else 1006 (Pascal
-/// strings), as ag-psd reads them.
-fn alpha_channel_names(resources: &[u8]) -> (usize, Option<String>) {
-    let mut pascal: Option<(usize, Option<String>)> = None;
-    let mut unicode: Option<(usize, Option<String>)> = None;
+/// The data of the image resource with each of `ids` (the last one, if it is
+/// repeated), in their order.
+pub(super) fn image_resources<const N: usize>(
+    resources: &[u8],
+    ids: [u16; N],
+) -> [Option<&[u8]>; N] {
+    let mut found = [None; N];
     let mut at = 0usize;
     while at + 12 <= resources.len() && resources[at..at + 4] == *b"8BIM" {
         let id = u16::from_be_bytes([resources[at + 4], resources[at + 5]]);
@@ -48,51 +49,48 @@ fn alpha_channel_names(resources: &[u8]) -> (usize, Option<String>) {
         else {
             break;
         };
-        match id {
-            1006 if unicode.is_none() => {
-                let (mut count, mut first, mut i) = (0, None, 0);
-                while i < block.len() {
-                    let len = usize::from(block[i]);
-                    let text = block
-                        .get(i + 1..(i + 1 + len).min(block.len()))
-                        .unwrap_or(&[]);
-                    if count == 0 {
-                        first = Some(String::from_utf8_lossy(text).into_owned());
-                    }
-                    count += 1;
-                    i += 1 + len;
-                }
-                pascal = Some((count, first));
+        for (slot, wanted) in found.iter_mut().zip(ids) {
+            if wanted == id {
+                *slot = Some(block);
             }
-            1045 => {
-                let (mut count, mut first, mut i) = (0, None, 0);
-                while i + 4 <= block.len() {
-                    let len =
-                        u32::from_be_bytes([block[i], block[i + 1], block[i + 2], block[i + 3]])
-                            as usize;
-                    let end = (i + 4)
-                        .saturating_add(len.saturating_mul(2))
-                        .min(block.len());
-                    if count == 0 {
-                        let units: Vec<u16> = block[i + 4..end]
-                            .as_chunks::<2>()
-                            .0
-                            .iter()
-                            .map(|u| u16::from_be_bytes(*u))
-                            .take_while(|&u| u != 0)
-                            .collect();
-                        first = Some(String::from_utf16_lossy(&units));
-                    }
-                    count += 1;
-                    i = end;
-                }
-                unicode = Some((count, first));
-            }
-            _ => {}
         }
         at = cursor + ((size + 1) & !1);
     }
-    unicode.or(pascal).unwrap_or((0, None))
+    found
+}
+
+/// The names of the alpha channels in an image resources section: resource
+/// 1045 (Unicode) when present, else 1006 (Pascal strings), as ag-psd reads
+/// them.
+pub(super) fn alpha_channel_names(resources: &[u8]) -> Vec<String> {
+    let [unicode, pascal] = image_resources(resources, [1045, 1006]);
+    let mut names = Vec::new();
+    let mut i = 0;
+    if let Some(block) = unicode {
+        while i + 4 <= block.len() {
+            let len =
+                u32::from_be_bytes([block[i], block[i + 1], block[i + 2], block[i + 3]]) as usize;
+            let end = (i + 4)
+                .saturating_add(len.saturating_mul(2))
+                .min(block.len());
+            let units: Vec<u16> = block[i + 4..end]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|u| u16::from_be_bytes(*u))
+                .take_while(|&u| u != 0)
+                .collect();
+            names.push(String::from_utf16_lossy(&units));
+            i = end;
+        }
+    } else if let Some(block) = pascal {
+        while i < block.len() {
+            let end = (i + 1 + usize::from(block[i])).min(block.len());
+            names.push(String::from_utf8_lossy(&block[i + 1..end]).into_owned());
+            i = end;
+        }
+    }
+    names
 }
 
 /// Where each composite row of each channel starts.
@@ -155,13 +153,13 @@ impl PsdBytes for [u8] {
     }
 }
 
-struct Reader<'a, S: PsdBytes + ?Sized> {
-    data: &'a S,
-    offset: usize,
+pub(super) struct Reader<'a, S: PsdBytes + ?Sized> {
+    pub(super) data: &'a S,
+    pub(super) offset: usize,
 }
 
 impl<'a, S: PsdBytes + ?Sized> Reader<'a, S> {
-    fn bytes(&mut self, length: usize) -> Result<Cow<'a, [u8]>, DecodeError> {
+    pub(super) fn bytes(&mut self, length: usize) -> Result<Cow<'a, [u8]>, DecodeError> {
         let end = self
             .offset
             .checked_add(length)
@@ -171,17 +169,17 @@ impl<'a, S: PsdBytes + ?Sized> Reader<'a, S> {
         self.offset = end;
         Ok(bytes)
     }
-    fn u16(&mut self) -> Result<u16, DecodeError> {
+    pub(super) fn u16(&mut self) -> Result<u16, DecodeError> {
         let b = self.bytes(2)?;
         Ok(u16::from_be_bytes([b[0], b[1]]))
     }
-    fn u32(&mut self) -> Result<u32, DecodeError> {
+    pub(super) fn u32(&mut self) -> Result<u32, DecodeError> {
         let b = self.bytes(4)?;
         Ok(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
     }
     /// A section length: 4 bytes, or 8 in a PSB (whose high word must be 0,
     /// as ag-psd requires).
-    fn section_length(&mut self, large: bool) -> Result<usize, DecodeError> {
+    pub(super) fn section_length(&mut self, large: bool) -> Result<usize, DecodeError> {
         if large && self.u32()? != 0 {
             return Err(DecodeError::new(
                 "PSD: sections over 4 GB are not supported",
@@ -190,7 +188,7 @@ impl<'a, S: PsdBytes + ?Sized> Reader<'a, S> {
         Ok(self.u32()? as usize)
     }
     /// Moves past `length` bytes without reading them.
-    fn skip(&mut self, length: usize) -> Result<(), DecodeError> {
+    pub(super) fn skip(&mut self, length: usize) -> Result<(), DecodeError> {
         self.offset = self
             .offset
             .checked_add(length)
@@ -230,7 +228,7 @@ fn plan_composite<S: PsdBytes + ?Sized>(
     let depth = reader.u16()?;
     let color_mode = reader.u16()?;
     // Duotone composites hold the gray ink density; multichannel documents
-    // show their first channel. ag-psd reads neither, nor Lab.
+    // without inks show their first channel. ag-psd reads neither, nor Lab.
     let grayscale = matches!(color_mode, 1 | 7 | 8);
     let lab = color_mode == 9;
     let depth_ok = depth == 8 || (deep && depth == 16);
@@ -273,14 +271,13 @@ fn plan_composite<S: PsdBytes + ?Sized>(
         ));
     }
     let extra = usize::from(header_channels - colour_channels);
-    let (named, first_name) = alpha_names;
+    let named = alpha_names.len();
     // ag-psd also takes a first channel named "Transparency" as alpha when the
     // layers sit in the global layer info; that structure is not read here,
     // so leave such a document to ag-psd. A whole decode is of a document
     // ag-psd refuses: there the name decides, and the composite is matted
     // with white as with a negative layer count.
-    if !global_alpha && extra > 0 && named == extra && first_name.as_deref() == Some("Transparency")
-    {
+    if !global_alpha && extra > 0 && named == extra && alpha_names[0] == "Transparency" {
         if !deep {
             return Err(DecodeError::new(
                 "PSD: named transparency channel is left to ag-psd",
@@ -371,6 +368,8 @@ pub struct PsdComposite {
     pub lab: bool,
     /// One channel shown in gray.
     pub grayscale: bool,
+    /// How many inks of a multichannel document the picture is printed with.
+    pub inks: u32,
     pub data: Vec<u8>,
 }
 
@@ -382,6 +381,9 @@ pub struct PsdComposite {
 ///
 /// What the plan or [`decode_psd_composite_rows`] refuses.
 pub(crate) fn decode_psd_composite(data: &[u8]) -> Result<PsdComposite, DecodeError> {
+    if let Some(picture) = super::psd_channels::decode_multichannel(data)? {
+        return Ok(picture);
+    }
     let plan = plan_composite(data, true)?;
     let rgba = if plan.depth == 16 {
         decode_deep_composite(data, &plan)?
@@ -407,6 +409,7 @@ pub(crate) fn decode_psd_composite(data: &[u8]) -> Result<PsdComposite, DecodeEr
         depth: plan.depth,
         lab: plan.lab,
         grayscale: plan.grayscale,
+        inks: 0,
         data: rgba,
     })
 }
@@ -535,7 +538,7 @@ fn lab_to_srgb(l: u8, a: u8, b: u8, alpha: f64) -> [u8; 3] {
 /// CIE L*a*b* (L 0-100) as encoded sRGB in 0-1: D50 Lab to XYZ, then the
 /// Bradford-adapted D50 sRGB matrix and the sRGB curve, as an ICC
 /// colour-managed conversion does.
-fn lab_to_encoded(l: f64, a: f64, b: f64) -> [f64; 3] {
+pub(super) fn lab_to_encoded(l: f64, a: f64, b: f64) -> [f64; 3] {
     const EPSILON: f64 = 216.0 / 24389.0;
     const KAPPA: f64 = 24389.0 / 27.0;
     let fy = (l + 16.0) / 116.0;
@@ -692,7 +695,7 @@ pub(crate) fn decode_psd_composite_rows(
 }
 
 /// Run length that `unpack_bits` writes as one whole block.
-const BLOCK: usize = 16;
+pub(super) const BLOCK: usize = 16;
 
 /// ag-psd's `PackBits` loop for one row of one channel, into
 /// `plane[..width]`. Returns how many pixels it wrote (at most `width`); a
@@ -707,7 +710,7 @@ const BLOCK: usize = 16;
 /// its length; the bytes past it are overwritten by the next run or lie in
 /// `plane`'s slack. Runs near the source's end and longer runs take the
 /// exact path.
-fn unpack_bits(source: &[u8], plane: &mut [u8], width: usize) -> usize {
+pub(super) fn unpack_bits(source: &[u8], plane: &mut [u8], width: usize) -> usize {
     debug_assert!(plane.len() >= width + BLOCK);
     let mut x = 0usize;
     let mut i = 0usize;
@@ -842,7 +845,7 @@ mod tests {
         assert_eq!(lab.data[..4], [255, 255, 255, 255]);
         let duotone = decode_psd_composite(&document(8, 1, 524)).unwrap();
         assert_eq!(duotone.data[4..8], [0, 0, 0, 255]);
-        let multichannel = decode_psd_composite(&document(7, 4, 0)).unwrap();
+        let multichannel = decode_psd_composite(&document(7, 2, 0)).unwrap();
         assert_eq!(multichannel.data[..8], [255, 255, 255, 255, 0, 0, 0, 255]);
     }
 

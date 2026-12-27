@@ -31,6 +31,8 @@ const AUTO_NORMALIZE = [
 	// below — the decoder reports which it produced, so the two formats do
 	// not have to share one compromise.
 	'jxr', 'jxl-float',
+	// One channel of float samples is a measurement: depth, disparity, height.
+	'tiff-float-gray', 'pfm-gray', 'exr-float',
 ];
 
 const GAMMA_MODE = [
@@ -40,6 +42,8 @@ const GAMMA_MODE = [
 	'ora', 'kra', 'psd', 'psb', 'xcf', 'affinity',
 	// Float images conventionally stored in 0..1.
 	'tiff-float', 'pfm', 'hdr',
+	// Colour EXR: 1.0 is white, linear samples.
+	'exr-color',
 ];
 
 async function main() {

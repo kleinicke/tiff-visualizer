@@ -454,7 +454,7 @@ async function decodeTiffSpeculatively(buffer: ArrayBuffer, pageIndex = 0, range
 					if (native) {
 						// Only mono and ordinary RGB are eligible. The viewer already
 						// invalidates decoder extrema that coincide with GDAL_NODATA.
-						if (rangeFormats?.includes(tiffFormatTypeFor(native.sampleFormat, native.bitsPerSample))) {
+						if (rangeFormats?.includes(tiffFormatTypeFor(native.sampleFormat, native.bitsPerSample, native.channels))) {
 							const start = performance.now();
 							const { min, max } = scalarRange(native.data);
 							native.min = min;
@@ -1089,7 +1089,7 @@ function openVolume(buffer: ArrayBuffer, key: string): VolumeDataset {
 	if (key === damagedVolume) {
 		// The damage is behind the first planes: look there before showing them.
 		try {
-			volume.unpack_more(0xffffffff);
+			while (volume.unpack_more(0xffffffff)) { /* above 4 GB, in parts */ }
 		} catch (error) {
 			volume.free();
 			throw error;

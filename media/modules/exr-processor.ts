@@ -12,6 +12,7 @@ import type { TagEntry } from './tiff-tag-utils.js';
 import type { DeferredRenderOptions, RenderOptions, Stats } from './types.js';
 import { incompleteImage, incompleteImageText, reportIncompleteImage } from './incomplete-image.js';
 import { decodeExrLocal } from './main-thread-decode.js';
+import { isColorPicture } from './exr-color.js';
 import { tryParallelExrDecode } from './exr-parallel-decode.js';
 
 type VsCodeApi = { postMessage: (msg: any) => any };
@@ -397,7 +398,7 @@ export class ExrProcessor {
 			...(type === UINT_TYPE ? { floatCarrier: true, typeMin: 0, typeMax: 1 } : {}),
 			isHdr: true,
 			formatLabel: 'EXR',
-			formatType: 'exr-float', // For per-format settings
+			formatType: isColorPicture(displayedChannels) ? 'exr-color' : 'exr-float', // For per-format settings
 			isInitialLoad, // The first load waits for the host's settings
 			channelNames: channelNames || [], // All channel names in file
 			displayedChannels: displayedChannels || [], // Channels actually being displayed

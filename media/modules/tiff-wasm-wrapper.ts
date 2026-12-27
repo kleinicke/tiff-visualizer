@@ -28,7 +28,7 @@ import initTiffWasm, {
     build_histogram_fast, auto_threshold_bin_fast, global_threshold_mask_fast,
     local_threshold_mask_fast, local_auto_threshold_mask_fast, compute_stability_curve_fast,
     tiff_float_strip_plan, tiff_float_strip_plan_page, tiff_strip_metadata, tiff_strip_metadata_page, swap_sample_bytes,
-    decode_exr_channels, decode_hdr_fast, decode_tga_rgba, decode_bmp_rgba, hdr_scanline_plan, expand_hdr_rgbe, hdr_exponent_scales, psd_composite_plan, decode_psd_composite, tiff_preview_header, decode_tiff_preview_range,
+    decode_exr_channels, decode_hdr_fast, decode_tga_rgba, decode_bmp_rgba, hdr_scanline_plan, expand_hdr_rgbe, hdr_exponent_scales, psd_composite_plan, decode_psd_composite, psd_channels, decode_psd_channel, tiff_preview_header, decode_tiff_preview_range,
 } from '../wasm/tiff-wasm.js';
 
 /**
@@ -90,6 +90,8 @@ async function initWasm(): Promise<any> {
                 psd_composite_plan,
                 // The whole composite of colour modes ag-psd refuses (Lab, duotone, multichannel).
                 decode_psd_composite,
+                // One stored channel of a PSD/PSB, such as a saved selection or a spot plate.
+                psd_channels, decode_psd_channel,
                 // Header of a bounded preview whose pixels the strip pool decodes.
                 tiff_preview_header, decode_tiff_preview_range,
             }, () => initSync().memory.buffer.byteLength, reset_instance);

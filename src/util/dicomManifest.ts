@@ -1,4 +1,4 @@
-import type { DatasetManifest, DatasetPlane, DatasetSeries } from '../../shared/dataset';
+import type { DatasetAxis, DatasetManifest, DatasetPlane, DatasetSeries } from '../../shared/dataset';
 
 interface ElementLocation { offset: number; length: number; vr: string; }
 
@@ -40,6 +40,10 @@ export interface DicomImageHeader {
 	rows?: number;
 	columns?: number;
 	frames: number;
+	/** Slices tiled into the image, for a Siemens mosaic. */
+	mosaicSlices?: number;
+	/** Columns and rows of the picture the frames are tiles of, for a whole-slide image small enough to put together. */
+	slideSize?: [number, number];
 	transferSyntax: string;
 	hasPixelData: boolean;
 }
@@ -222,6 +226,18 @@ export function parseDicomImageHeader(data: Uint8Array): DicomImageHeader | null
 	return parseDataset(data, preamble, true) ?? null;
 }
 
+/** Largest whole-slide picture the decoder puts together. */
+const SLIDE_MAX_PIXELS = 25_000_000;
+
+/** `NumberOfImagesInMosaic` of a Siemens CSA header, 0 when it is not there. */
+function csaMosaicSlices(header: Uint8Array): number {
+	const at = ascii(header, 0, header.byteLength).indexOf('NumberOfImagesInMosaic\0');
+	const item = at + 64 + 20;
+	if (at < 0 || item + 16 > header.byteLength) { return 0; }
+	const length = new DataView(header.buffer, header.byteOffset, header.byteLength).getUint32(item + 4, true);
+	return Number(ascii(header, item + 16, Math.min(length, 64)).replace(/\0.*$/, '').trim()) || 0;
+}
+
 /** The header, null for a damaged one, or undefined when `bytes` is a prefix that ends inside it. */
 function parseDataset(bytes: Uint8Array, preamble: DicomPreamble, complete: boolean): DicomImageHeader | null | undefined {
 	const { named, transferSyntax } = preamble;
@@ -287,6 +303,29 @@ function parseDataset(bytes: Uint8Array, preamble: DicomPreamble, complete: bool
 		return match ? Number(match[1]) * 3600 + Number(match[2] || 0) * 60 + Number(match[3] || 0) : undefined;
 	};
 
+	/** As the decoder finds them (`dicom_mosaic.rs`), which then takes frame 1 for the first slice. */
+	const mosaicSlices = (): number | undefined => {
+		if (!text(0x00080008).split('\\').some(part => part.trim() === 'MOSAIC') || (number(0x00280008) ?? 1) > 1) { return undefined; }
+		const csa = tags.get(0x00291010);
+		const slices = ushort(0x0019100a) || (csa ? csaMosaicSlices(bytes.subarray(csa.offset, csa.offset + csa.length)) : 0);
+		const side = Math.ceil(Math.sqrt(slices));
+		return slices > 1 && (ushort(0x00280010) || 1) % side === 0 && (ushort(0x00280011) || 1) % side === 0 ? slices : undefined;
+	};
+
+	/** As the decoder decides (`dicom_slide.rs`), which then takes the frame after the last tile for the picture. */
+	const slideSize = (): [number, number] | undefined => {
+		const ulong = (tag: number): number => {
+			const el = tags.get(tag);
+			return el?.length === 4 ? view.getUint32(el.offset, encoding.little) : 0;
+		};
+		const [columns, rows] = [ulong(0x00480006), ulong(0x00480007)];
+		const [width, height] = [ushort(0x00280011) || 0, ushort(0x00280010) || 0];
+		const frames = number(0x00280008) ?? 1;
+		if (!(frames > 1 && width && height && columns && rows) || (columns <= width && rows <= height) || columns * rows > SLIDE_MAX_PIXELS) { return undefined; }
+		const complete = frames % (Math.ceil(columns / width) * Math.ceil(rows / height)) === 0;
+		return complete || text(0x00209311).trim() === 'TILED_SPARSE' ? [columns, rows] : undefined;
+	};
+
 	const studyUid = text(0x0020000d);
 	const seriesUid = text(0x0020000e);
 	if (!named && !studyUid && !seriesUid && !hasPixelData) { return null; }
@@ -317,6 +356,8 @@ function parseDataset(bytes: Uint8Array, preamble: DicomPreamble, complete: bool
 		rows: ushort(0x00280010),
 		columns: ushort(0x00280011),
 		frames: Math.max(1, Math.trunc(number(0x00280008) || 1)),
+		mosaicSlices: mosaicSlices(),
+		slideSize: slideSize(),
 		transferSyntax,
 		hasPixelData,
 	};
@@ -460,7 +501,7 @@ export function buildDicomManifest(found: DicomFolderImage[], id: string, label:
 	const orderedGroups = [...groups.entries()].sort(([, a], [, b]) =>
 		studies.indexOf(studyKey(a[0].header)) - studies.indexOf(studyKey(b[0].header))
 		|| (a[0].header.seriesNumber ?? Number.MAX_SAFE_INTEGER) - (b[0].header.seriesNumber ?? Number.MAX_SAFE_INTEGER));
-	const series: DatasetSeries[] = orderedGroups.map(([groupId, group], groupIndex) => {
+	const series: DatasetSeries[] = orderedGroups.flatMap(([groupId, group], groupIndex) => {
 		const orientation = group[0].header.orientation;
 		group.sort((a, b) => {
 			const aPosition = slicePosition(a.header, orientation);
@@ -523,7 +564,12 @@ export function buildDicomManifest(found: DicomFolderImage[], id: string, label:
 		});
 		const zSize = Math.max(1, ...planes.map(plane => plane.coordinates.z + 1));
 		const seriesNumber = first.seriesNumber ?? groupIndex + 1;
-		return {
+		const otherAxes: DatasetAxis[] = [
+			...(hasTemporalAxis ? [{ key: 't', label: 'Time', size: temporalValues.length, valueLabels: temporalValues.map(String) }] : []),
+			...(hasEchoAxis ? [{ key: 'echo', label: 'Echo', size: echoValues.length, valueLabels: echoValues.map(String) }] : []),
+			...(repeat ? [{ key: 'repeat', label: repeat.label, size: repeat.size, ...(repeat.valueLabels ? { valueLabels: repeat.valueLabels } : {}) }] : []),
+		];
+		const stored: DatasetSeries = {
 			id: `dicom-series-${safeId(groupId)}`,
 			label: [
 				...(studies.length > 1 ? [studyLabel(first, studies.indexOf(studyKey(first)))] : []),
@@ -534,12 +580,31 @@ export function buildDicomManifest(found: DicomFolderImage[], id: string, label:
 			axes: [
 				...(zSize > 1 || !hasFrameAxis ? [{ key: 'z', label: 'Slice', size: zSize }] : []),
 				...(hasFrameAxis ? [{ key: 'frame', label: 'Frame', size: maxFrames }] : []),
-				...(hasTemporalAxis ? [{ key: 't', label: 'Time', size: temporalValues.length, valueLabels: temporalValues.map(String) }] : []),
-				...(hasEchoAxis ? [{ key: 'echo', label: 'Echo', size: echoValues.length, valueLabels: echoValues.map(String) }] : []),
-				...(repeat ? [{ key: 'repeat', label: repeat.label, size: repeat.size, ...(repeat.valueLabels ? { valueLabels: repeat.valueLabels } : {}) }] : []),
+				...otherAxes,
 			],
 			planes,
 		};
+		// Whole-slide images: every zoom level that can be shown in one picture, the finest first.
+		const levels = group.flatMap(image => image.header.slideSize ? [{ image, size: image.header.slideSize }] : [])
+			.sort((a, b) => b.size[0] * b.size[1] - a.size[0] * a.size[1]);
+		if (levels.length > 0) {
+			return [stored, {
+				id: `${stored.id}-slide`,
+				label: `${stored.label} · whole slide`,
+				axes: [{ key: 'level', label: 'Zoom level', size: levels.length, valueLabels: levels.map(({ size }) => size.join(' × ')) }],
+				planes: levels.map(({ image }, level) => ({ coordinates: { level }, resourceUri: image.resourceUri, format: 'dicom' as const, frameIndex: image.header.frames })),
+			}];
+		}
+		// Siemens mosaics: the slices within them as a series of their own.
+		const slices = first.mosaicSlices;
+		if (!slices || zSize > 1 || hasFrameAxis || group.some(image => image.header.mosaicSlices !== slices)) { return [stored]; }
+		return [stored, {
+			id: `${stored.id}-slices`,
+			label: `${stored.label} · single slices`,
+			axes: [{ key: 'z', label: 'Slice', size: slices }, ...otherAxes],
+			planes: planes.flatMap(plane => Array.from({ length: slices }, (_, z) =>
+				({ ...plane, coordinates: { ...plane.coordinates, z }, frameIndex: z + 1 }))),
+		}];
 	});
 
 	return {

@@ -7,11 +7,28 @@ import { automation, captureViewerMessages } from './viewer-automation';
 /**
  * ag-psd refuses Lab, duotone and multichannel documents outright ("Color
  * mode not supported"), so they did not open at all. Their composite now
- * decodes in Rust, without layers: Lab converted to sRGB, the others shown as
- * their first channel in gray. 16-bit documents keep 16-bit samples.
+ * decodes in Rust, without layers: Lab converted to sRGB, duotone in gray,
+ * multichannel as inks on white. 16-bit documents keep 16-bit samples.
+ *
+ * Stored channels the picture leaves out (saved selections, spot plates) are
+ * offered by the Channel control.
  */
 
 const canvas = 'body > canvas:not(.measure-overlay)';
+
+/** A raw PSD of `width` x 2 whose channel `c` holds `values[c]` everywhere. */
+function psd(mode: number, depth: 8 | 16, values: number[], names: string[], width = 4): { name: string; mimeType: string; buffer: Buffer } {
+  const u16 = (...list: number[]) => { const b = Buffer.alloc(2 * list.length); list.forEach((v, i) => b.writeUInt16BE(v, 2 * i)); return b; };
+  const u32 = (value: number) => { const b = Buffer.alloc(4); b.writeUInt32BE(value); return b; };
+  const block = Buffer.concat(names.map(name => Buffer.concat([u32(name.length + 1), u16(...[...name].map(c => c.charCodeAt(0)), 0)])));
+  const resources = names.length ? Buffer.concat([Buffer.from('8BIM'), u16(1045, 0), u32(block.length), block]) : Buffer.alloc(0);
+  const planes = values.map(value => depth === 16 ? u16(...Array<number>(width * 2).fill(value)) : Buffer.alloc(width * 2, value));
+  return {
+    name: 'channels.psd', mimeType: 'image/vnd.adobe.photoshop',
+    buffer: Buffer.concat([Buffer.from('8BPS'), u16(1), Buffer.alloc(6), u16(values.length), u32(2), u32(width), u16(depth, mode),
+      u32(0), u32(resources.length), resources, u32(0), u16(0), ...planes]),
+  };
+}
 
 async function pixel(page: import('@playwright/test').Page, x: number, y: number): Promise<number[]> {
   return page.locator(canvas).evaluate((element: HTMLCanvasElement, [px, py]) => {
@@ -59,4 +76,39 @@ test('a 16-bit Lab PSD opens as 16-bit sRGB samples', async ({ page }) => {
   expect(Math.abs(g / 257 - 91)).toBeLessThanOrEqual(2);
   expect(Math.abs(b / 257 - 247)).toBeLessThanOrEqual(2);
   expect(a).toBe(65535);
+});
+
+test('a saved selection and a spot plate can be viewed on their own', async ({ page }) => {
+  await captureViewerMessages(page);
+  await page.goto('/');
+  await page.locator('#web-file-input').setInputFiles(psd(3, 16, [1000, 20000, 40000, 65535, 300], ['Hair', 'PANTONE 185 C']));
+  await expect(page.locator('body')).toHaveClass(/ready/);
+  const values = async () => (await automation(page, 'pixel', { x: 1, y: 1 })).values;
+  await expect.poll(values).toEqual([1000, 20000, 40000, 65535]);
+
+  const control = page.locator('[data-nav-key="layered:Channel"] select');
+  expect(await control.locator('option').allTextContents()).toEqual(['Picture', 'Red', 'Green', 'Blue', 'Hair', 'PANTONE 185 C']);
+  await control.selectOption({ label: 'PANTONE 185 C' });
+  await expect.poll(values).toEqual([300]);
+  const inspect = await automation(page, 'inspect');
+  expect([inspect.channels, inspect.sourceNumericType, inspect.typeMax]).toEqual([1, 'uint16', 65535]);
+  await control.selectOption({ label: 'Hair' });
+  await expect.poll(async () => (await pixel(page, 1, 1)).slice(0, 3)).toEqual([255, 255, 255]);
+  await control.selectOption({ label: 'Picture' });
+  await expect.poll(values).toEqual([1000, 20000, 40000, 65535]);
+
+  // A document whose picture shows every channel has no control.
+  await page.locator('#web-file-input').setInputFiles({ ...psd(3, 8, [10, 20, 30], []), name: 'plain.psd' });
+  await expect.poll(async () => (await pixel(page, 1, 1)).slice(0, 3)).toEqual([10, 20, 30]);
+  await expect(control).toBeHidden();
+});
+
+test('a multichannel PSD shows its inks on white', async ({ page }) => {
+  await page.goto('/');
+  // Full cyan, no magenta, half yellow; stored 0 is full ink.
+  await page.locator('#web-file-input').setInputFiles(psd(7, 8, [0, 255, 128], ['Cyan', 'Magenta', 'Yellow']));
+  await expect(page.locator('body')).toHaveClass(/ready/);
+  await expect.poll(async () => (await pixel(page, 1, 1)).slice(0, 3)).toEqual([0, 255, 128]);
+  await page.locator('[data-nav-key="layered:Channel"] select').selectOption({ label: 'Yellow' });
+  await expect.poll(async () => (await pixel(page, 1, 1)).slice(0, 3)).toEqual([128, 128, 128]);
 });

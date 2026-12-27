@@ -218,6 +218,68 @@ function testRepeatedPositions(buildDicomManifest, findDatasetPlane) {
 	console.log('✅ Repeated slice positions, tolerant grouping, series labels and skipped files');
 }
 
+/** Mosaics: how many slices a header states, and a series for them beside the stored images. */
+function testMosaics({ parseDicomImageHeader, buildDicomManifest }, findDatasetPlane) {
+	const element = (tag, vr, value) => {
+		const long = vr === 'OB' || vr === 'OW';
+		const head = Buffer.alloc(long ? 12 : 8);
+		head.writeUInt16LE(tag >>> 16, 0);
+		head.writeUInt16LE(tag & 0xffff, 2);
+		head.write(vr, 4, 'latin1');
+		if (long) { head.writeUInt32LE(value.length, 8); } else { head.writeUInt16LE(value.length, 6); }
+		return Buffer.concat([head, value]);
+	};
+	const us = value => Buffer.from(new Uint16Array([value]).buffer);
+	const words = (...values) => Buffer.from(new Uint32Array(values).buffer);
+	const csa = Buffer.concat([Buffer.from('SV10'), Buffer.alloc(12), Buffer.from('NumberOfImagesInMosaic'.padEnd(64, '\0')),
+		words(1, 0, 10, 6, 77), words(8, 8, 77, 8), Buffer.from('30     \0')]);
+	const slicesOf = (type, ...elements) => parseDicomImageHeader(Buffer.concat([
+		Buffer.alloc(128), Buffer.from('DICM'), element(0x00020010, 'UI', Buffer.from('1.2.840.10008.1.2.1\0')),
+		element(0x00080008, 'CS', Buffer.from(type)), ...elements.filter(([tag]) => tag < 0x00280000).map(args => element(...args)),
+		element(0x00280010, 'US', us(384)), element(0x00280011, 'US', us(384)),
+		...elements.filter(([tag]) => tag > 0x00280000).map(args => element(...args)), element(0x7fe00010, 'OW', Buffer.alloc(2)),
+	])).mosaicSlices;
+	const type = 'ORIGINAL\\PRIMARY\\M\\MOSAIC ';
+	assert.strictEqual(slicesOf(type, [0x0019100a, 'US', us(36)]), 36);
+	assert.strictEqual(slicesOf(type, [0x00291010, 'OB', csa]), 30);
+	assert.strictEqual(slicesOf(type), undefined);
+	assert.strictEqual(slicesOf(type, [0x0019100a, 'US', us(26 * 26)]), undefined, '384 is no multiple of 26');
+	assert.strictEqual(slicesOf('ORIGINAL\\PRIMARY\\M ', [0x0019100a, 'US', us(36)]), undefined);
+
+	const manifest = buildDicomManifest([1, 2, 3].map(volume => ({
+		resourceUri: `v${volume}`, path: `v${volume}`,
+		header: { studyUid: 's', seriesUid: 'a', sopUid: `i${volume}`, seriesNumber: 1, rows: 384, columns: 384, frames: 1, hasPixelData: true,
+			acquisitionNumber: volume, position: [0, 0, 0], orientation: [1, 0, 0, 0, 1, 0], transferSyntax: '1.2.840.10008.1.2.1', mosaicSlices: 36 },
+	})), 'x', 'x');
+	assert.deepStrictEqual(manifest.series.map(series => series.label), ['Series 1', 'Series 1 · single slices']);
+	assert.strictEqual(manifest.series[0].planes.length, 3);
+	assert.deepStrictEqual(manifest.series[1].axes.map(axis => [axis.label, axis.size]), [['Slice', 36], ['Volume', 3]]);
+	const { plane } = findDatasetPlane(manifest, 1, { z: 5, repeat: 2 });
+	assert.deepStrictEqual([plane.resourceUri, plane.frameIndex], ['v3', 6]);
+	console.log('✅ Siemens mosaics offer their single slices');
+
+	const ul = value => words(value);
+	const slide = (columns, rows, frames, organization) => parseDicomImageHeader(Buffer.concat([
+		Buffer.alloc(128), Buffer.from('DICM'), element(0x00020010, 'UI', Buffer.from('1.2.840.10008.1.2.1\0')),
+		element(0x00209311, 'CS', Buffer.from(organization)), element(0x00280008, 'IS', Buffer.from(String(frames).padStart(6))),
+		element(0x00280010, 'US', us(256)), element(0x00280011, 'US', us(256)),
+		element(0x00480006, 'UL', ul(columns)), element(0x00480007, 'UL', ul(rows)), element(0x7fe00010, 'OW', Buffer.alloc(2)),
+	]));
+	assert.deepStrictEqual(slide(1000, 700, 12, 'TILED_FULL').slideSize, [1000, 700]);
+	assert.strictEqual(slide(1000, 700, 11, 'TILED_FULL').slideSize, undefined);
+	assert.deepStrictEqual(slide(1000, 700, 11, 'TILED_SPARSE').slideSize, [1000, 700]);
+	assert.strictEqual(slide(60000, 50000, 46060, 'TILED_FULL').slideSize, undefined);
+	const levels = [[60000, 50000, 46060], [1000, 700, 12], [4000, 2800, 176]].map(([columns, rows, frames], index) => ({
+		resourceUri: `l${index}`, path: `l${index}`,
+		header: { ...slide(columns, rows, frames, 'TILED_FULL'), seriesUid: 'a', sopUid: `i${index}`, seriesNumber: 3 },
+	}));
+	const pyramid = buildDicomManifest(levels, 'x', 'x').series;
+	assert.deepStrictEqual(pyramid.map(series => series.label), ['Series 3', 'Series 3 · whole slide']);
+	assert.deepStrictEqual(pyramid[1].axes, [{ key: 'level', label: 'Zoom level', size: 2, valueLabels: ['4000 × 2800', '1000 × 700'] }]);
+	assert.deepStrictEqual(pyramid[1].planes.map(plane => [plane.resourceUri, plane.frameIndex]), [['l2', 176], ['l1', 12]]);
+	console.log('✅ Zoom levels of a whole-slide image are offered as pictures');
+}
+
 async function main() {
 	const { parseDicomImageHeader, scanDicomFolder, buildDicomManifest } = loadDicomDatasetModule();
 	const manifestModule = compileTs(path.join(__dirname, '..', 'src', 'util', 'dicomManifest.ts'));
@@ -226,6 +288,7 @@ async function main() {
 	await testHeaderPrefix(manifestModule);
 	testTransferSyntaxParity(manifestModule);
 	testRepeatedPositions(buildDicomManifest, findDatasetPlane);
+	testMosaics(manifestModule, findDatasetPlane);
 	const synthetic = fs.readFileSync(path.join(__dirname, '..', 'test-samples', 'scientific', 'synthetic-ct.dcm'));
 	const header = parseDicomImageHeader(synthetic);
 	assert.ok(header?.hasPixelData);

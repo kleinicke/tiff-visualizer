@@ -4601,6 +4601,16 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				}
 				break;
 
+			case 'setAutoRange': {
+				const processor = activeProcessor();
+				if (!processor?.setAutoRange) { break; }
+				processor.setAutoRange(String(message.label || ''));
+				await updateImageWithNewSettings();
+				updateColorBar();
+				if (histogramOverlay.isVisible) { updateHistogramData(); }
+				break;
+			}
+
 			case 'updateLoadStartTime':
 				extensionLoadStartTime = message.timestamp;
 				break;
@@ -4710,11 +4720,14 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				// The step started here, not at the host's original open: time it from
 				// switchToNewImage instead of reporting the time since the file opened.
 				extensionLoadStartTime = 0;
-				switchToNewImage(message.uri, message.resourceUri, {
-					formatHint: message.formatHint,
-					pageIndex: message.pageIndex,
-					frameIndex: message.frameIndex,
-				});
+				{
+					const step = () => switchToNewImage(message.uri, message.resourceUri, {
+						formatHint: message.formatHint,
+						pageIndex: message.pageIndex,
+						frameIndex: message.frameIndex,
+					});
+					if (dicomProcessor.keepRangeChoice) { dicomProcessor.keepRangeChoice(step); } else { step(); }
+				}
 				break;
 
 			case 'toggleHistogram':
@@ -5024,7 +5037,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			tags = exrProcessor._lastAllTags || [];
 			data = r.data;
 		} else if (layeredPreviewProcessor._lastRaw) {
-			const r = layeredPreviewProcessor._lastRaw;
+			const r = layeredPreviewProcessor.shownRaw!;
 			const doc = r.document;
 			width = r.width; height = r.height; channels = r.channels;
 			formatLabel = r.formatLabel;
@@ -5036,6 +5049,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				'Preview': `${doc.previewKind} (${layeredPreviewProcessor.previewMode})`,
 				'Preview Fidelity': doc.previewIsAuthoritative ? 'authoritative embedded preview' : 'reconstructed or heuristic',
 			};
+			if (layeredPreviewProcessor.selectedChannel >= 0) {
+				fileFields['Shown Channel'] = layeredPreviewProcessor.channelNames[layeredPreviewProcessor.selectedChannel];
+			}
 			if (doc.warnings.length) { fileFields['Compatibility Notes'] = doc.warnings.join(' · '); }
 			for (const [key, value] of Object.entries(layeredPreviewProcessor.metadata)) {
 				fileFields[key.replace(/([a-z])([A-Z])/g, '$1 $2')] = String(value);
@@ -6456,9 +6472,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				finally { button.disabled = false; }
 				if (!changed) { return; }
 				updateLayeredPreviewOverlay();
-				await updateImageWithNewSettings();
-				if (!layerManager.active) { syncBaseLayer(); }
-				updateMetadataData();
+				await showChangedLayeredSamples();
 			});
 		});
 		const layersButton = overlay.querySelector<HTMLButtonElement>('button[data-layer-action]');
@@ -6470,7 +6484,45 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		layeredPreviewOverlay = overlay;
 	}
 
+	/** Photoshop: the picture, or one of the stored channels such as a selection or a spot plate. */
+	function updateLayeredChannelOverlay(loading = false) {
+		const names = layeredPreviewProcessor._lastRaw && !layerManager.active ? layeredPreviewProcessor.channelNames : [];
+		renderNavOverlay({
+			owner: 'layered',
+			title: 'Photoshop',
+			controls: names.length ? controlsFromSelectors('layered', [{
+				name: 'Channel',
+				size: names.length + 1,
+				value: layeredPreviewProcessor.selectedChannel + 1,
+				labels: ['Picture', ...names],
+			}], (_selector, index) => { void selectLayeredChannel(index - 1); }) : [],
+			loading,
+		});
+	}
+
+	async function selectLayeredChannel(index: number): Promise<void> {
+		const generation = navigation.generation;
+		const selection = layeredPreviewProcessor.selectChannel(index);
+		updateLayeredChannelOverlay(true);
+		let changed = false;
+		try { changed = await selection; }
+		catch (error) { console.warn('[LayeredPreview] The channel could not be read:', error); }
+		if (generation !== navigation.generation) { return; }
+		updateLayeredChannelOverlay();
+		if (changed) { await showChangedLayeredSamples(); }
+	}
+
+	/** Another picture of the open document took over: its layers composed, or one channel. */
+	async function showChangedLayeredSamples(): Promise<void> {
+		invalidateMeasurementForNewImage();
+		await updateImageWithNewSettings();
+		if (!layerManager.active) { syncBaseLayer(); }
+		updateMetadataData();
+	}
+
 	function updateLayeredPreviewOverlay() {
+		// The controls of other formats are not this function's to hide.
+		if (currentLoadFormat === 'Layered Document' || navOwner === 'layered') { updateLayeredChannelOverlay(); }
 		if (!layeredPreviewOverlay) { return; }
 		const raw = layeredPreviewProcessor._lastRaw;
 		if (!raw || layerManager.active) {
@@ -6896,7 +6948,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	 * out on every navigation; NetCDF lost its overlay outright the same way.
 	 * A non-owner's request to hide is ignored.
 	 */
-	type NavOwner = 'plane' | 'dataset' | 'netcdf' | 'tiff';
+	type NavOwner = 'plane' | 'dataset' | 'netcdf' | 'tiff' | 'layered';
 	let navOwner: NavOwner | null = null;
 	/** The OME plane last asked for that the file does not hold; '' for none. */
 	let omeMissingPlane = '';
@@ -7763,10 +7815,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	}
 
 	function registerDicomDataset() {
-		if (!datasetManifest && Number(dicomProcessor.metadata.frames || 1) > 1) {
+		// The slices of a mosaic are offered as frames, though the file stores one.
+		const frames = dicomProcessor.metadata.frameLayout?.frames?.length || Number(dicomProcessor.metadata.frames || 1);
+		if (!datasetManifest && frames > 1) {
 			vscode.postMessage({
 				type: 'registerDicomFrames',
-				frames: Number(dicomProcessor.metadata.frames),
+				frames,
 				frameLabels: Array.isArray(dicomProcessor.metadata.frameLabels) ? dicomProcessor.metadata.frameLabels : undefined,
 				frameLayout: dicomProcessor.metadata.frameLayout,
 			});

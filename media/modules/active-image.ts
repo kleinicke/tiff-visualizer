@@ -131,6 +131,8 @@ export interface ActiveImageProcessor {
   captureDecoded?: () => DecodedSnapshot | null;
   config?: unknown;
   _lastRenderUsedWebGL?: boolean;
+  /** Picks one of the ranges the file suggests for Auto mode (auto-ranges.ts). */
+  setAutoRange?: (label: string) => void;
   renderWithSettings(options: DeferredRenderOptions): ImageData | null | Promise<ImageData | null>;
 }
 
