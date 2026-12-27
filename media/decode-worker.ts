@@ -43,6 +43,7 @@ import { MIN_PARALLEL_TIFF_PIXELS, MIN_PARALLEL_TIFF_STRIPS, shouldUseParallelTi
 import { chooseOpenLevel, parsePageDirectory } from './modules/tiff-pages.js';
 import { inspectTiffRoot } from './modules/scene/tiff-subifd.js';
 import { externalCodecName } from './modules/external-codec.js';
+import { isTensorFormat } from './modules/format-registry.js';
 import { requireSampleCount } from './modules/sample-count.js';
 import { DecoderUnavailableError, decodeFailure, failureMessage } from './modules/decode-failure.js';
 
@@ -930,7 +931,7 @@ async function decodeFormat(format: string, buffer: ArrayBuffer, options: Record
 				if (!numpyDataset || numpyDataset.key !== options.sourceCacheKey) {
 					numpyDataset?.decoder.free();
 					numpyDataset = null;
-					if (options.volumeFormat) {
+					if (options.volumeFormat && !isTensorFormat(options.volumeFormat)) {
 						const volume = openVolume(buffer, options.sourceCacheKey);
 						numpyDataset = { key: options.sourceCacheKey, decoder: volume };
 						unpackBetweenRequests(numpyDataset, volume);
@@ -1002,7 +1003,7 @@ async function decodeFormat(format: string, buffer: ArrayBuffer, options: Record
 			return decodeRangedWithWasm(decode_npy_ranged, 'npy', buffer, options, 'worker');
 		case 'volume-ranged':
 			await requireWasm('volume');
-			return decodeRangedWithWasm(decode_volume_ranged, 'volume', buffer, options, 'worker');
+			return decodeRangedWithWasm(isTensorFormat(options.volumeFormat) ? decode_npy_ranged : decode_volume_ranged, 'volume', buffer, options, 'worker');
 		case 'nd2-ranged':
 			await requireWasm('ND2');
 			return decodeRangedWithWasm(decode_nd2_ranged, 'nd2', buffer, options, 'worker');

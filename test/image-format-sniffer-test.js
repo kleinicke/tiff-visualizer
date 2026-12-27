@@ -79,6 +79,11 @@ async function main() {
 	assert.equal(hint(at(64, [0, 'ObjectType = Image\n'])), 'mha');
 	assert.equal(hint(at(64, [0, 'ObjectType = Tube\n'])), undefined);
 	assert.equal(hint(at(1024, [208, 'MAP DA'])), 'mrc');
+	assert.equal(hint(at(64, [0, [64, 1]], [8, '{"image":{"dtype"'])), 'safetensors');
+	assert.equal(hint(at(64, [8, '{"image":{"dtype"'], [4, [1]])), undefined, 'a header of 4 GB');
+	const member = name => at(96, [0, 'PK\x03\x04'], [26, [name.length]], [30, name]);
+	assert.equal(hint(member('checkpoint/data.pkl')), 'pt');
+	assert.equal(hint(member('checkpoint/other.pkl')), undefined);
 	assert.equal(hint(at(64, [0, [8, 0, 5, 0]], [4, 'CS'])), 'dicom', 'DICOM without a preamble, explicit VR');
 	assert.equal(hint(at(64, [0, [8, 0, 0, 0, 4, 0, 0, 0, 80, 0, 0, 0, 8, 0, 8, 0]])), 'dicom', 'and implicit VR');
 	assert.equal(hint(at(64, [0, [8, 0, 5, 0, 7, 0, 9, 0]])), undefined, 'raw 16-bit samples 8, 5, 7, 9');
