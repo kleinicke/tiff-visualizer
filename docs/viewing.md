@@ -115,8 +115,10 @@ readback and no scheduled work.
 
 `I` (also `Ctrl` + `M` on Windows and Linux), or **Toggle Metadata Panel**.
 
-Three collapsible sections:
+Collapsible sections:
 
+- **Contents** — what else the file holds, for FITS, HDF5, NetCDF, DICOM, CZI,
+  ND2 and LIF; see [below](#contents-of-a-file).
 - **File** — path, size, format label, dimensions, bit depth, channels.
 - **Statistics** — min, max, mean and standard deviation of the current image.
 - **Tags** — every tag found in the file, grouped as TIFF, GeoKeys, Exif and
@@ -137,6 +139,42 @@ The filter box above the sections narrows every section at once. It matches
 names, tag numbers such as `(0028,0030)` or `0028,0030`, VRs and values; the
 sequences and items that contain a match stay visible around it. `Escape`
 clears the filter. Hover a row to copy that one tag.
+
+A value that is an XML or JSON document, such as the OME-XML in a TIFF, has a
+**Read** button that opens it as a tree.
+
+### Contents of a file
+
+Scientific files often hold tables, texts and links beside their pictures. The
+**Contents** section lists them all, with their size and attributes, and says
+why something cannot be shown. Click an entry:
+
+- An **image** is shown in the viewer. The one on screen is highlighted.
+- A **text** opens in a window. XML and JSON are shown as a tree with a filter,
+  or indented with **Text**. A DICOM report reads as a report, and the settings
+  of CZI, ND2 and LIF files are there in full.
+- A **table** opens in the same window. Only the rows on screen are read, so a
+  table with millions of rows opens as fast as a short one. **Go to row** and the
+  arrow keys move through it.
+- A **curve**, such as a spectrum, opens as one. Any column of numbers of a
+  table can be drawn too: press **∿** in its header, or choose it under **Curve
+  of** and what it is drawn **over**. Click the curve to go to its row.
+- A document inside a **DICOM** file, such as a PDF, is saved as a file.
+- A **link** to another place in the file goes there. A link to another file
+  opens it: VS Code looks for it at its path and beside the open file, and
+  the list says **not found** when it is in neither place. The website asks
+  you to choose the file. Links to network folders and web addresses are not
+  followed.
+
+A file without an image, such as a FITS catalog or a DICOM report, opens the
+same way: the list replaces the error message.
+
+**Rows in the image.** Rows of a table that lists objects are marked with rings:
+a FITS catalog on opening, any other table with **Mark in the image**. Click a
+ring to go to its row, or a row to see where it is. The positions come from
+columns such as `X_IMAGE` and `Y_IMAGE`, or in FITS from `RA` and `DEC` through
+the image's world coordinates. Choose other columns, and whether pixels count
+from 0 or 1, beside the switch.
 
 A value too long for its row ends in "…". Click the row (or focus it and press
 `Enter`) to open the whole value below it, wrapped and selectable; click again

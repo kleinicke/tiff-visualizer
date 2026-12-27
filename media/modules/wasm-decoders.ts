@@ -517,6 +517,20 @@ export function decodeRangedWithWasm(
 	return assembleDecoded<Float32Array | Uint8Array | Uint16Array>(result, format, context, startedAt);
 }
 
+/** A file's list of contents, a text, rows, a column or an embedded file (`formats/contents.rs`), from the parts of it that were read. */
+export function readContentsWithWasm(
+	readContents: (blob: Uint8Array, offsets: Float64Array, lengths: Uint32Array, fileSize: number, requestJson: string) => any,
+	buffer: ArrayBuffer,
+	options: Record<string, any>,
+) {
+	const { rangedOffsets, rangedLengths, fileSize, ...request } = options;
+	const answer = readContents(new Uint8Array(buffer), new Float64Array(rangedOffsets), new Uint32Array(rangedLengths), Number(fileSize), JSON.stringify(request));
+	try {
+		const json: string = answer.json;
+		return { contents: json ? JSON.parse(json) : null, numbers: answer.take_numbers() as Float64Array, bytes: answer.take_bytes() as Uint8Array };
+	} finally { answer.free(); }
+}
+
 /**
  * One region of a CZI plane from only the subblocks it needs (ranged access,
  * see `media/modules/czi-source.ts`). `blob` holds the planned byte ranges in
@@ -816,6 +830,17 @@ export function decodeNumpySelectedWithWasm(
     const startedAt = performance.now();
     return assembleDecoded<Float32Array | Uint8Array | Uint16Array>(
         decode(JSON.stringify(options)), options.volumeFormat ? 'volume' : 'npy', context, startedAt);
+}
+
+/** Keep exact line art and area-averaged display tiles in byte form. */
+export function decodeFaxDisplay(
+    decoder: { decode_fax_display(page: number, x: number, y: number, width: number, height: number, reduction: number): Uint8Array },
+    pageIndex: number, rect: { x: number, y: number, width: number, height: number }, reduction: number,
+) {
+    const data = decoder.decode_fax_display(pageIndex, rect.x, rect.y, rect.width, rect.height, reduction);
+    const width = Math.ceil(rect.width / reduction), height = Math.ceil(rect.height / reduction);
+    if (data.length !== width * height) { throw new Error('Unexpected fax tile dimensions'); }
+    return { width, height, channels: 1, bitsPerSample: 8, sampleFormat: 1, data };
 }
 
 /** Copy the owned samples out once and release the small WASM result too. */

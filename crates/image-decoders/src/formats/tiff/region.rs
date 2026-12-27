@@ -127,6 +127,33 @@ impl TiffRegionSource {
         page_index: u32,
         region: TiffRegion,
     ) -> Result<TiffRegionResult, DecodeError> {
+        self.with_plan(page_index, |plan, data| plan.decode(data, region))
+    }
+
+    /// One byte per display pixel. The source rectangle must start on the
+    /// display grid. Each result dimension rounds up after division by
+    /// `reduction`. Values are exact at 1:1 and area averages otherwise.
+    ///
+    /// # Errors
+    /// The page is not a supported fax scan, the rectangle or reduction
+    /// is invalid, or a block cannot be decoded.
+    pub fn decode_fax_display(
+        &mut self,
+        page_index: u32,
+        region: TiffRegion,
+        reduction: u32,
+    ) -> Result<Vec<u8>, DecodeError> {
+        self.with_plan(page_index, |plan, data| match plan {
+            PagePlan::Fax(fax) => fax.display_tile(data, region, reduction),
+            PagePlan::Raster(_) => Err(DecodeError::new("Region decode: expected a fax page")),
+        })
+    }
+
+    fn with_plan<T>(
+        &mut self,
+        page_index: u32,
+        read: impl FnOnce(&PagePlan, &[u8]) -> Result<T, DecodeError>,
+    ) -> Result<T, DecodeError> {
         let plan = match &mut self.cached {
             Some((index, plan)) if *index == page_index => plan,
             cache => {
@@ -135,7 +162,7 @@ impl TiffRegionSource {
                     .1
             }
         };
-        plan.decode(&self.data, region)
+        read(plan, &self.data)
     }
 }
 

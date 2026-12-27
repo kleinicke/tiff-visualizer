@@ -106,6 +106,7 @@ import { LayerManager } from './modules/layer-manager.js';
 import { importedBlendMode } from './modules/document-blend-modes.js';
 import type { LayerInput } from './modules/layer-manager.js';
 import { LayersPanel } from './modules/layers-panel.js';
+import { ContentsSlot } from './modules/contents/contents-slot.js';
 import { PROJECTION_METHODS, PROJECTION_NAMES, readProjection, type PlaneProjection } from './modules/plane-projection.js';
 import { SeriesOverviewPanel } from './modules/series-overview.js';
 import { SlidePhotosPanel } from './modules/slide-photos.js';
@@ -471,7 +472,36 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	}, message => vscode.postMessage(message));
 	installShortcutListKey();
 	installPanelKeys(message => vscode.postMessage(message));
-	const metadataPanel = new MetadataPanel(settingsManager, vscode);
+	const fileContents = new ContentsSlot({
+		source: () => layerManager.active ? undefined
+			: { src: imageSource(), kind: resolveFormat(currentResource(), settingsManager.settings.formatHint)?.kind },
+		postMessage: message => vscode.postMessage(message),
+		show: ({ variableName, indices = {} }) => {
+			if (variableName !== undefined) { netcdfSelection = { variableName, indices: {} }; reloadNetCdfSelection(); }
+			else { for (const [axis, index] of Object.entries(indices)) { selectPlane(axis, index); } }
+		},
+		shown: () => !hasLoadedImage || container.classList.contains('error') ? null
+			: currentLoadFormat === 'NetCDF' ? { variableName: shownNetCdfSelection().variableName }
+				: { indices: planeNavProcessor?.metadata?.selectedIndices ?? {} },
+		getImageElement: () => imageElement,
+		getImageSize,
+		rowsReversed: () => activeProcessor()?.rowsReversed === true,
+		getInsets: () => hostInsets(),
+		centerOn: (x, y) => zoomController.centerOn(x, y),
+		onChange: () => updateMetadataData(),
+	});
+	/** Source of a file without a picture that opened the Metadata panel, which closes again with it. */
+	let listedInsteadOfImage = '';
+	/** Name what a file that has no picture does hold. */
+	async function listContentsInstead(errorEl: Element | null): Promise<void> {
+		const src = imageSource();
+		const note = await fileContents.explainFailure().catch((): null => null);
+		if (!note || src !== imageSource() || !container.classList.contains('error')) { return; }
+		if (errorEl) { errorEl.textContent = note.startsWith('There is no image') ? note : `${errorEl.textContent} ${note}`; }
+		if (!metadataPanel.getVisibility()) { metadataPanel.show(true); listedInsteadOfImage = src; }
+		updateMetadataData();
+	}
+	const metadataPanel = new MetadataPanel(settingsManager, vscode, (title, text) => fileContents.read(title, text));
 	const debayerPanel = new DebayerPanel(settings => { void handleDebayerSettingsChanged(settings); });
 	cameraRawProcessor.onDebayerSettings = settings => {
 		settingsManager.settings.debayer = settings;
@@ -1225,6 +1255,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		imageNotes.scheduleRedraw();
 		patientSides.scheduleRedraw();
 		imageCells?.redraw();
+		fileContents.redraw();
 		mouseHandler.refreshAtPointer();
 		// Zooming past a pyramid level's resolution is exactly when the finer
 		// level becomes worth its decode; nothing else in the session changes
@@ -1408,6 +1439,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	/** Keep cells with their file: a different file starts without them, stepping Z or T does not. */
 	function syncCellsResource(): void {
 		imageCells?.setResource(currentResource());
+		fileContents.pictureChanged();
 	}
 
 	/** Apply `tiffVisualizer.cells.autoOpenPanel`: append the Cells section to the Channels panel and show it once per file, for the images the setting selects. */
@@ -2826,6 +2858,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				: describeLoadError(message);
 			void explainUnreadableFile(errorEl, navigation.generation);
 		}
+		void listContentsInstead(errorEl);
 		// Any file no decoder knows can still be samples without a header.
 		const { resourceUri = '', formatHint } = settingsManager.settings;
 		const unknown = !extensionOf(resourceUri) || [undefined, RAW_DATA].includes(resolveFormat(resourceUri, formatHint)?.label);
@@ -4919,6 +4952,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 			case 'toggleMetadata':
 				metadataPanel.toggle();
+				listedInsteadOfImage = '';
 				updateMetadataData();
 				break;
 
@@ -4980,6 +5014,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 			case 'cellSource':
 				imageCells?.onHostFile(message);
+				break;
+
+			case 'linkedFiles':
+				fileContents.onLinkedFiles(message.resource, message.found);
 				break;
 
 			case 'configuredCellSources':
@@ -5382,16 +5420,24 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		return { formatLabel, fileFields, tags, stats };
 	}
 
+	/** The header of a DICOM file without a picture, such as a report; other formats list theirs with the contents. */
+	function headerWithoutImage(): MetadataInfo | null {
+		if (!dicomProcessor.metadataTags || resolveFormat(currentResource(), settingsManager.settings.formatHint)?.kind !== 'dicom') { return null; }
+		const { tags, note } = dicomProcessor.metadataTags(() => updateMetadataData(), imageSource());
+		return tags.length || note ? { formatLabel: 'DICOM', fileFields: note ? { Header: note } : {}, tags, stats: null } : null;
+	}
+
 	/**
 	 * Refresh the Metadata panel, if visible, from the currently active image.
 	 * Cheap no-op when the panel is closed.
 	 */
 	function updateMetadataData() {
-		if (!canvas || !hasLoadedImage || !metadataPanel.getVisibility()) {
+		const failed = container.classList.contains('error');
+		if (!failed && (!canvas || !hasLoadedImage) || !metadataPanel.getVisibility()) {
 			return;
 		}
 		try {
-			metadataPanel.render(gatherActiveMetadataInfo());
+			metadataPanel.render(failed ? headerWithoutImage() : gatherActiveMetadataInfo(), fileContents.model());
 		} catch (error) {
 			console.warn('[MetadataPanel] Failed to gather metadata:', error);
 		}
@@ -7835,7 +7881,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		const generated = provider.hasGeneratedPreview;
 		const strips = generated && full.blockWidth === full.width;
 		const streamBlocks = provider.isRangedSource || provider.streamsBlocks || (generated
-			&& (strips || !base.lineArt) && full.blockWidth * full.blockHeight <= 8_000_000);
+			&& full.blockWidth * full.blockHeight <= 8_000_000);
 		// Multiple visible columns share one strip decode. Preserve centre-first
 		// row order, including when a pan uncovers just one more column.
 		const requests = strips && streamBlocks
@@ -7883,13 +7929,15 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 					const sourceRect = { x: rect.x * factor, y: rect.y * factor,
 						width: Math.min(rect.width * factor, source.width - rect.x * factor),
 						height: Math.min(rect.height * factor, source.height - rect.y * factor) };
-					const original = await provider.renderRegion(source.index, sourceRect, requestController.signal);
-					rendered = original && !requestController.signal.aborted
-						? resizeDetailForDisplay(original, rect.width, rect.height) : null;
+					// The fax decoder averages runs on the display grid before
+					// transferring pixels, just like its initial overview.
+					const tile = await provider.renderRegion(source.index, sourceRect, requestController.signal, base.lineArt ? factor : undefined);
+					rendered = !tile || requestController.signal.aborted ? null
+						: base.lineArt ? tile : resizeDetailForDisplay(tile, rect.width, rect.height);
 				} else {
 					rendered = provider.isRangedSource
 						? await provider.renderRegionCanvas(wanted.index, rect, requestController.signal)
-						: await provider.renderRegion(wanted.index, rect, requestController.signal);
+						: await provider.renderRegion(wanted.index, rect, requestController.signal, base.lineArt ? 1 : undefined);
 				}
 				// A block remains useful after a pan because its scene position is
 				// absolute. A different image, however, must never receive it.
@@ -8325,6 +8373,11 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		settingsManager.settings.resourceUri = resourceUri;
 		settingsManager.settings.src = uri;
 		settingsManager.settings.formatHint = options.formatHint;
+		fileContents.leave(imageSource());
+		if (listedInsteadOfImage && listedInsteadOfImage !== imageSource()) {
+			listedInsteadOfImage = '';
+			metadataPanel.hide(true);
+		}
 		settingsManager.settings.remoteTiffUrl = remoteTiffUrlFor(resourceUri, options.formatHint);
 		if (!planeChange) {
 			// Let the incoming image claim (or clear) the navigation controls,

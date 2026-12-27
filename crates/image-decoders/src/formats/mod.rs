@@ -3,6 +3,8 @@ pub(crate) mod bmp;
 #[cfg(feature = "camera-raw")]
 pub(crate) mod camera_raw;
 pub(crate) mod compression;
+#[cfg(feature = "contents")]
+pub(crate) mod contents;
 #[cfg(feature = "czi")]
 pub(crate) mod czi;
 #[cfg(feature = "dicom")]

@@ -61,6 +61,7 @@ heavy-codecs = [
     "codec-lzma",
     "codec-webp",
     "codec-hdf5",
+    "contents",
     "zarr",
 ]
 codec-jpeg2000 = ["dep:hayro-jpeg2000"]
@@ -74,6 +75,8 @@ codec-webp = ["dep:image-webp"]
 # NetCDF-4, which is HDF5 underneath. About 400 KiB gzipped, so it rides in the
 # codec module; a classic CDF file never loads it.
 codec-hdf5 = ["netcdf", "dep:hdf5-pure", "dep:flate2", "dep:ruzstd"]
+# What a file holds besides its picture: tables, texts, curves and links.
+contents = ["codec-hdf5", "fits", "dicom", "czi", "lif", "nd2"]
 # Zarr folders. They use the chunk filters of HDF5, so they ride along with it.
 zarr = ["codec-hdf5", "npy"]
 

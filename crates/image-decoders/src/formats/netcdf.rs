@@ -180,6 +180,12 @@ impl Scaling {
         self.scale == 1.0 && self.offset == 0.0
     }
 
+    /// Whether values of `var_type` come out with the digits of a float32.
+    #[cfg(feature = "contents")]
+    fn is_single(&self, var_type: u32) -> bool {
+        self.single || (var_type == 5 && self.is_identity())
+    }
+
     #[inline]
     #[allow(clippy::cast_possible_truncation)] // see `single`
     fn apply(&self, value: f64) -> f64 {
@@ -1315,16 +1321,10 @@ pub(crate) fn decode_netcdf_sparse(
     decode_classic(&file, options_json)
 }
 
-#[allow(
-    clippy::cast_precision_loss,
-    reason = "offsets and mesh indices are far below 2^53"
-)]
-fn decode_classic(
-    file: &SparseFile<'_>,
-    options_json: &str,
-) -> Result<ScientificParsed, DecodeError> {
+/// The header of a classic file, of which as much is asked for as it takes.
+fn read_sparse_header(file: &SparseFile<'_>) -> Result<Header, DecodeError> {
     let data = file.head();
-    let header = match read_header(data, file.size()) {
+    match read_header(data, file.size()) {
         // The header is longer than what was read of it.
         Err(_)
             if data.starts_with(b"CDF")
@@ -1334,12 +1334,24 @@ fn decode_classic(
             let want = (data.len() as u64 * 4)
                 .max(HEAD_BYTES as u64)
                 .min(file.size());
-            return Err(DecodeError::new(format!(
+            Err(DecodeError::new(format!(
                 "{NEED_RANGE_MARKER}0:{want}] NetCDF: header not read yet"
-            )));
+            )))
         }
-        other => other?,
-    };
+        other => other,
+    }
+}
+
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "offsets and mesh indices are far below 2^53"
+)]
+fn decode_classic(
+    file: &SparseFile<'_>,
+    options_json: &str,
+) -> Result<ScientificParsed, DecodeError> {
+    let data = file.head();
+    let header = read_sparse_header(file)?;
     let storage = if data.len() as u64 == file.size() {
         Storage::Classic {
             data,
@@ -1566,6 +1578,30 @@ fn decode_netcdf4(file: Hdf5File, options_json: &str) -> Result<ScientificParsed
         options_json,
     )
 }
+
+/// What the file holds, for the list of its contents.
+#[cfg(feature = "contents")]
+pub(super) fn netcdf_contents(
+    blob: Vec<u8>,
+    pieces: Vec<(u64, usize, usize)>,
+    size: u64,
+    request: &super::contents::Request,
+) -> Result<super::contents::ContentsAnswer, DecodeError> {
+    if !blob.starts_with(b"CDF") {
+        return netcdf4::contents::answer(Hdf5File::Sparse { blob, pieces, size }, request);
+    }
+    classic_contents::answer(&blob, &pieces, size, request)
+}
+
+/// Whether a file that starts with `head` is NetCDF or HDF5.
+#[cfg(feature = "contents")]
+pub(super) fn is_netcdf(head: &[u8]) -> bool {
+    head.starts_with(b"CDF") || hdf5_offset(head).is_some()
+}
+
+#[cfg(feature = "contents")]
+#[path = "netcdf_contents.rs"]
+mod classic_contents;
 
 #[cfg(not(feature = "codec-hdf5"))]
 fn decode_netcdf4(_file: Hdf5File, _options_json: &str) -> Result<ScientificParsed, DecodeError> {

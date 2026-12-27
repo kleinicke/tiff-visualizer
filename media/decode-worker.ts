@@ -35,10 +35,10 @@ import initCodecWasm, {
 	decode_czi_fast as codec_decode_czi_fast, decode_dicom_fast as codec_decode_dicom_fast, decode_dicom_ranged as codec_decode_dicom_ranged,
 	decode_exr_channels as codec_decode_exr_channels, decode_jpeg2000_fast, Jpeg2000Source, decode_jpeg_lossless_fast, decode_jpegxr_fast,
 	decode_netcdf_fast as codec_decode_netcdf_fast, decode_netcdf_ranged as codec_decode_netcdf_ranged, decode_tiff as codec_decode_tiff,
-	decode_tiff_page as codec_decode_tiff_page, ZarrDataset, decode_tiff_preview as codec_decode_tiff_preview,
+	decode_tiff_page as codec_decode_tiff_page, ZarrDataset, read_contents_ranged, decode_tiff_preview as codec_decode_tiff_preview,
 	tiff_page_count as codec_tiff_page_count, tiff_preview_reduction as codec_tiff_preview_reduction,
 } from './wasm/codec-wasm.js';
-import { takeTiffRegion, decodeHdrWithWasm, decodeRgbaRasterWithWasm, decodeSgiWithWasm, decodeCziWithWasm, decodeCziRegionWithWasm, decodeRangedWithWasm, decodeLifWithWasm, decodeNd2WithWasm, decodeSdtWithWasm, decodeDicomWithWasm, decodeExrWithWasm, exrChannelGroup, exrChannelLabel, parseExrChannelMetadata, decodeFitsWithWasm, decodeCodedJpegWithWasm, decodeJpeg2000WithWasm, decodeJpeg2000RegionWithWasm, decodeJpegxrWithWasm, decodeJxlWithWasm, decodeNetcdfWithWasm, decodeNpyWithWasm, decodeNumpySelectedWithWasm, decodePfmWithWasm, decodePpmWithWasm, decodeCziTileWithWasm, decodeZarrRegionWithWasm } from './modules/wasm-decoders.js';
+import { decodeFaxDisplay, takeTiffRegion, decodeHdrWithWasm, decodeRgbaRasterWithWasm, decodeSgiWithWasm, decodeCziWithWasm, decodeCziRegionWithWasm, decodeRangedWithWasm, decodeLifWithWasm, decodeNd2WithWasm, decodeSdtWithWasm, decodeDicomWithWasm, decodeExrWithWasm, exrChannelGroup, exrChannelLabel, parseExrChannelMetadata, decodeFitsWithWasm, decodeCodedJpegWithWasm, decodeJpeg2000WithWasm, decodeJpeg2000RegionWithWasm, decodeJpegxrWithWasm, decodeJxlWithWasm, decodeNetcdfWithWasm, decodeNpyWithWasm, decodeNumpySelectedWithWasm, decodePfmWithWasm, decodePpmWithWasm, decodeCziTileWithWasm, decodeZarrRegionWithWasm, readContentsWithWasm } from './modules/wasm-decoders.js';
 import { MIN_PARALLEL_TIFF_PIXELS, MIN_PARALLEL_TIFF_STRIPS, shouldUseParallelTiffPlan } from './modules/tiff-parallel-policy.js';
 import { chooseOpenLevel, parsePageDirectory } from './modules/tiff-pages.js';
 import { inspectTiffRoot } from './modules/scene/tiff-subifd.js';
@@ -392,6 +392,9 @@ async function decodeTiffRegion(buffer: ArrayBuffer, options: Record<string, any
 			};
 		}
 		decoder = tiffRegionDecoder.decoder;
+	}
+	if (decoder && options.faxReduction) {
+		return decodeFaxDisplay(decoder, Number(options.pageIndex || 0), rect, options.faxReduction);
 	}
 	const region = decoder
 		? decoder.decode(
@@ -841,6 +844,7 @@ async function decodeWithCodecModule(format: string, buffer: ArrayBuffer, option
 		case 'jxr': return decodeJpegxrWithWasm(decode_jpegxr_fast, buffer, 'worker');
 		case 'jp2': return options.jp2Scene ? decodeJp2Scene(buffer, options) : decodeJpeg2000WithWasm(decode_jpeg2000_fast, buffer, 'worker', options);
 		case 'zarr': return decodeZarr(buffer, options);
+		case 'contents-ranged': return readContentsWithWasm(read_contents_ranged, buffer, options);
 		case 'jpeg-lossless': return decodeCodedJpegWithWasm(decode_jpeg_lossless_fast, buffer, 'worker');
 		default: throw new Error(`${format} has no codec-module decoder`);
 	}
@@ -858,8 +862,8 @@ async function decodeAnyCodec(id: number, format: string, source: ArrayBuffer, o
 	const cacheKey = String(options?.sourceCacheKey || '');
 	let missing: unknown;
 	const ranged = format.endsWith('-ranged');
-	if (format === 'zarr' && suppliesCodec) {
-		missing = new Error('Zarr needs the codec module');
+	if ((format === 'zarr' || format === 'contents-ranged') && suppliesCodec) {
+		missing = new Error(`${format} needs the codec module`);
 	} else if (ranged && suppliesCodec && isHdf5(source)) {
 		missing = new Error('HDF5 needs the codec module');
 	} else if (!cacheKey || codecSourceKey !== cacheKey) {

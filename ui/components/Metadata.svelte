@@ -24,7 +24,7 @@
       .map(name => ({ name, tags: groups.get(name)! }));
   });
   const needle = $derived(query.trim().toLowerCase());
-  const wide = $derived(($model.info?.tags ?? []).some(tag => tag.id));
+  const wide = $derived(!!$model.contents || ($model.info?.tags ?? []).some(tag => tag.id));
   const matches = (text: string) => !needle || text.toLowerCase().includes(needle);
   const fileRows = $derived(Object.entries($model.info?.fileFields ?? {}).filter(([name, value]) => matches(`${name} ${value}`)));
   const fileTags = $derived(fileRows.map(([name, value]): TagEntry => ({ tag: null, name, group: 'File', value })));
@@ -35,6 +35,8 @@
     return count;
   }
   const groupCounts = $derived(groups.map(group => groupMatches(group.tags)));
+  const contents = $derived($model.contents);
+  const contentsCount = $derived(needle && contents ? groupMatches(contents.rows) : 0);
   const defaultOpen = (name: string) => name === 'TIFF' || name.startsWith('DICOM') || name === 'Variable attributes' || name === 'FITS header';
   const groupTitle = (name: string) => name.startsWith('DICOM') ? name.slice(6) : /(?:attributes|header)$/.test(name) ? name : `${name} Tags`;
   async function copy() {
@@ -55,7 +57,7 @@
     <button class="metadata-panel-button" title="Copy all metadata and statistics as JSON" onclick={copy}>{copyLabel}</button>
     <button class="metadata-panel-close" title="Close metadata panel" aria-label="Close metadata panel" onclick={$model.close}>×</button>
   </div>
-  {#if $model.info}
+  {#if $model.info || contents}
     <div class="metadata-panel-search-row">
       <input
         class="metadata-panel-search"
@@ -69,11 +71,21 @@
     </div>
   {/if}
   <div class="metadata-panel-body">
+    {#if contents && (!needle || contentsCount > 0)}
+      <details class="metadata-panel-section" class:metadata-contents={$model.visible} open>
+        <summary>Contents{contents.count ? ` (${needle ? `${contentsCount.toLocaleString()} of ` : ''}${contents.count.toLocaleString()})` : ''}</summary>
+        <div class="metadata-panel-section-content">
+          {#if contents.status}<div role="status">{contents.status}</div>{/if}
+          {#if contents.rows.length}<TagTree tags={contents.rows} {query} active={contents.active} read={$model.read} />{/if}
+          {#if contents.note}<div class="metadata-panel-empty">{contents.note}</div>{/if}
+        </div>
+      </details>
+    {/if}
     {#if $model.info}
       {@const info = $model.info}
-      {#if fileRows.length || !needle}
+      {#if fileRows.length}
         <details class="metadata-panel-section" open><summary>File ({info.formatLabel})</summary><div class="metadata-panel-section-content">
-          <TagTree tags={fileTags} />
+          <TagTree tags={fileTags} read={$model.read} />
         </div></details>
       {/if}
       {#if info.stats && !needle}
@@ -90,13 +102,18 @@
         {#if !needle || groupCounts[index] > 0}
           <details class="metadata-panel-section" open={needle ? true : defaultOpen(group.name)}>
             <summary>{groupTitle(group.name)} ({needle ? `${groupCounts[index].toLocaleString()} of ` : ''}{group.tags.length.toLocaleString()})</summary>
-            <div class="metadata-panel-section-content"><TagTree tags={group.tags} {query} /></div>
+            <div class="metadata-panel-section-content"><TagTree tags={group.tags} {query} read={$model.read} /></div>
           </details>
         {/if}
       {/each}
-      {#if needle && !fileRows.length && groupCounts.every(count => count === 0)}
+      {#if needle && !fileRows.length && !contentsCount && groupCounts.every(count => count === 0)}
         <div class="metadata-panel-empty">Nothing matches “{query.trim()}”.</div>
       {/if}
-    {:else}<div class="metadata-panel-empty">No metadata available for this image.</div>{/if}
+    {:else if !contents}<div class="metadata-panel-empty">No metadata available for this image.</div>{/if}
   </div>
 </div>
+
+<style>
+  /* The panel and a text or table open over a file without a picture; its message makes room. */
+  :global(body:has(.metadata-contents) .image-load-error) { padding-right: min(500px, 38vw); transform: translateY(-24vh); }
+</style>

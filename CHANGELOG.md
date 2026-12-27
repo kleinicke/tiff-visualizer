@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- See everything a file holds, not only its picture: **Contents** in the Metadata panel (`I`) lists the images, tables, texts and links of FITS, HDF5, NetCDF, DICOM, CZI, ND2 and LIF files, and says what cannot be shown.
+- Open tables of any length: only the rows on screen are read. Draw a column as a curve; spectra open as one.
+- See the rows of a FITS catalog as rings in the image, by pixel or by sky position. Click a ring to find its row, or a row to find its object. Tables in other files can be marked too.
+- Read XML and JSON metadata as a tree or as indented text, such as the OME-XML of a TIFF or the settings of a microscope, and DICOM reports as text. Documents stored in DICOM files, such as a PDF, can be saved.
+- Open the files that an HDF5 file links to with a click. The list says when one is missing.
+- Files without an image, such as a FITS catalog or a DICOM report, show what they hold instead of an error message.
 - Open the raw photos of cameras (`.dng`, `.cr2`, `.cr3`, `.nef`, `.arw`, `.raf`, `.rw2`, `.orf` and others). The JPEG the camera stored shows first, for which only a part of the file is read. **View** in the plane control loads the sensor values: the readout, histogram and measurements then use the stored numbers, and the graphics card calculates the colors with the camera's white balance and color matrix. In VS Code on a Mac, the photo as macOS develops it can be chosen as well.
 
 ## 1.12.0

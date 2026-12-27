@@ -2,6 +2,9 @@ import * as vscode from 'vscode';
 import { readZarrDocuments } from '../../media/modules/zarr-folder';
 import { zarrFolder } from './zarrFolder';
 import { Utils } from 'vscode-uri';
+import { linkedFileCandidates, readLinkedPaths } from '../../shared/linked-files';
+import { isImageFileName } from '../../media/modules/format-registry';
+import { locateLinkedFile } from '../util/linkedFiles';
 import { answerCellRequest, configuredSources, imageSampleName, specFor } from '../cells/cellFiles';
 import { ImagePreview } from './imagePreview';
 import { PreviewState } from '../mediaPreview';
@@ -58,6 +61,8 @@ export class MessageRouter {
 		this.handlers.set('positionCopied', new PositionCopiedMessageHandler());
 		this.handlers.set('rawLayoutsChanged', new RawLayoutsMessageHandler());
 		this.handlers.set('readZarrDocuments', new ZarrDocumentsMessageHandler());
+		this.handlers.set('findLinkedFiles', new FindLinkedFilesMessageHandler());
+		this.handlers.set('openLinkedFile', new OpenLinkedFileMessageHandler());
 		this.handlers.set('showMessage', new ShowMessageMessageHandler());
 		this.handlers.set('measureSaveText', new MeasureSaveTextMessageHandler());
 		this.handlers.set('measureSaveBinary', new MeasureSaveBinaryMessageHandler());
@@ -592,6 +597,36 @@ class ConfiguredCellsMessageHandler implements MessageHandler {
 				console.error('[Cells] could not read the configured cell files', error);
 			}
 		})();
+	}
+}
+
+/** Whether the files that the shown one links to are there, for the list in the Metadata panel. */
+class FindLinkedFilesMessageHandler implements MessageHandler {
+	handle(message: any, preview: ImagePreview): void {
+		const image = preview.getCurrentImage();
+		void (async () => {
+			const paths = readLinkedPaths(message.paths);
+			const found = await Promise.all(paths.map(async path => [path, !!await locateLinkedFile(image, path)] as const));
+			await preview.getWebview().postMessage({ type: 'linkedFiles', resource: message.resource, found: Object.fromEntries(found) });
+		})();
+	}
+}
+
+/** Open a file that the shown one links to: an image in this viewer, anything else as VS Code would. */
+class OpenLinkedFileMessageHandler implements MessageHandler {
+	handle(message: any, preview: ImagePreview): void {
+		const path = typeof message.path === 'string' ? message.path : '';
+		void (async () => {
+			const uri = await locateLinkedFile(preview.getCurrentImage(), path);
+			if (!uri) {
+				void vscode.window.showWarningMessage(linkedFileCandidates(path).length
+					? `The linked file “${path}” was not found, neither at that path nor beside this file.`
+					: `The link “${path}” is not to a file on this computer, so it is not opened.`);
+				return;
+			}
+			if (isImageFileName(uri.path)) { await vscode.commands.executeCommand('vscode.openWith', uri, 'tiffVisualizer.previewEditor'); }
+			else { await vscode.commands.executeCommand('vscode.open', uri); }
+		})().catch(error => { void vscode.window.showErrorMessage(`Could not open “${path}”: ${error}`); });
 	}
 }
 

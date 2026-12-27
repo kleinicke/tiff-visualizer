@@ -30,6 +30,13 @@ use hdf5_pure::{
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
+#[cfg(feature = "contents")]
+#[path = "netcdf4_contents.rs"]
+pub(super) mod contents;
+#[cfg(feature = "contents")]
+#[path = "hdf5_links.rs"]
+mod links;
+
 /// The least a missing piece of metadata is read by, since what follows is
 /// usually needed next. Up to 16 times that for files that scatter it.
 const METADATA_BLOCK: u64 = 64 * 1024;
@@ -109,6 +116,26 @@ impl Blocks {
             done += (next - at) as usize;
         }
         complete
+    }
+
+    /// [`Blocks::copy`] of a piece of metadata, which asks for what lies
+    /// around a gap as well: it is usually needed next.
+    fn copy_metadata(&self, offset: u64, buf: &mut [u8]) -> bool {
+        let block = METADATA_BLOCK << (self.pieces.len() / 8).min(4);
+        self.copy(offset, buf, |start, end| {
+            self.note(start / block * block, end.next_multiple_of(block));
+        })
+    }
+
+    /// `length` bytes of metadata at `offset`; None when the file ends before
+    /// or some of them are missing, which is then noted.
+    #[cfg(feature = "contents")]
+    fn metadata(&self, offset: u64, length: usize) -> Option<Vec<u8>> {
+        if offset.checked_add(length as u64)? > self.size {
+            return None;
+        }
+        let mut buf = vec![0; length];
+        self.copy_metadata(offset, &mut buf).then_some(buf)
     }
 
     fn note(&self, start: u64, end: u64) {
@@ -195,12 +222,7 @@ impl ByteSource for Shared {
                 available: self.0.size,
             });
         }
-        let block = METADATA_BLOCK << (self.0.pieces.len() / 8).min(4);
-        let complete = self.0.copy(offset, buf, |start, end| {
-            self.0
-                .note(start / block * block, end.next_multiple_of(block));
-        });
-        if complete {
+        if self.0.copy_metadata(offset, buf) {
             Ok(())
         } else {
             Err(FormatError::Source("bytes not read yet".into()))
@@ -219,6 +241,7 @@ fn is_internal_attribute(name: &str) -> bool {
 /// How a dataset stores its samples, and the NetCDF type they are read as.
 #[derive(Clone, Copy)]
 struct Kind {
+    /// 0 for bytes read as they are stored.
     var_type: u32,
     /// Bytes per stored sample.
     size: usize,
@@ -943,6 +966,7 @@ impl Stored {
         let shape: Vec<usize> = count.iter().map(|&n| n as usize).collect();
         // Chunks that were never written hold the fill value.
         let fill = match self.kind.var_type {
+            0 => vec![0; size],
             5 | 6 => encode(
                 self.kind.var_type,
                 self.dataset

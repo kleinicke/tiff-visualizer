@@ -176,6 +176,8 @@ export interface ActiveImageProcessor {
   viewSwitches?: ViewSwitch[];
   /** Height of a pixel relative to its width on screen, where it is not 1. */
   pixelAspect?: number;
+  /** Whether it shows its rows in reverse of the stored order. */
+  rowsReversed?: boolean;
 }
 
 /**

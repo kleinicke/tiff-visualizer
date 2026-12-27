@@ -824,6 +824,30 @@ impl TiffRegionDecoder {
             .map(|inner| TiffRegionJs { inner })
             .map_err(js_error)
     }
+
+    /// Return a byte tile without widening line art to floats for display.
+    pub fn decode_fax_display(
+        &mut self,
+        page_index: u32,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        reduction: u32,
+    ) -> Result<Vec<u8>, JsValue> {
+        self.source
+            .decode_fax_display(
+                page_index,
+                core::TiffRegion {
+                    x,
+                    y,
+                    width,
+                    height,
+                },
+                reduction,
+            )
+            .map_err(js_error)
+    }
 }
 
 /// Whether a page can be served a region at a time, without decoding anything.
@@ -2043,6 +2067,47 @@ impl Jpeg2000Source {
         .map(Into::into)
         .map_err(js_error)
     }
+}
+
+/// What a file holds besides its picture (`formats/contents.rs`): the list,
+/// a text, rows of a table, a column or an embedded file.
+///
+/// Present only in the codec module, whose HDF5 reader it needs: opening a
+/// picture asks for none of this.
+#[cfg(feature = "heavy-codecs")]
+#[wasm_bindgen]
+pub struct ContentsAnswer {
+    inner: core::ContentsAnswer,
+}
+
+#[cfg(feature = "heavy-codecs")]
+#[wasm_bindgen]
+impl ContentsAnswer {
+    #[wasm_bindgen(getter)]
+    pub fn json(&self) -> String {
+        self.inner.json.clone()
+    }
+    pub fn take_numbers(&mut self) -> Vec<f64> {
+        std::mem::take(&mut self.inner.numbers)
+    }
+    pub fn take_bytes(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.inner.bytes)
+    }
+}
+
+/// See `core::read_contents_ranged`.
+#[cfg(feature = "heavy-codecs")]
+#[wasm_bindgen]
+pub fn read_contents_ranged(
+    blob: Vec<u8>,
+    offsets: &[f64],
+    lengths: &[u32],
+    file_size: f64,
+    request_json: &str,
+) -> Result<ContentsAnswer, JsValue> {
+    core::read_contents_ranged(blob, offsets, lengths, file_size, request_json)
+        .map(|inner| ContentsAnswer { inner })
+        .map_err(js_error)
 }
 
 /// One share of a JPEG 2000 file's code blocks, entropy-decoded, for a strip

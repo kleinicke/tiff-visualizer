@@ -244,11 +244,11 @@ export class ScientificArrayProcessor extends PfmProcessor {
 	/**
 	 * The file's full tag listing for the Metadata panel, if this format has
 	 * one. The first call for a file starts the read and answers with a note;
-	 * `onReady` runs when the listing (or its failure) arrives.
+	 * `onReady` runs when the listing (or its failure) arrives. `src` names a
+	 * file that has a header but no picture to load.
 	 */
-	metadataTags(onReady: () => void): { tags: TagEntry[], note?: string } {
+	metadataTags(onReady: () => void, src = this._loadedSrc): { tags: TagEntry[], note?: string } {
 		const read = this.config.metadataTags;
-		const src = this._loadedSrc;
 		if (!read || !src) { return { tags: Array.isArray(this.metadata.tags) ? this.metadata.tags : attributeTags(this.metadata.attributes) }; }
 		if (this._metadataTags?.src !== src) {
 			const entry: NonNullable<ScientificArrayProcessor['_metadataTags']> = { src };

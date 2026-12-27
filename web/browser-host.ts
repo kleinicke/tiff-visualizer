@@ -12,7 +12,7 @@ import { sourceNameFromPath } from '../shared/cell-paths';
 import { parseAutomationRequest, type HostToViewerMessage, type ViewerToHostMessage } from '../shared/viewer-protocol';
 import { defaultDisplayMode, defaultDisplaySettings, numpyRangeModes, setDisplayMode, type DisplaySettings } from '../shared/display-settings';
 import { formatNumber, formatRange } from '../shared/number-format';
-import { setSiblingLookup, startSelectedSource, startSelectedTiff, STREAMED_TIFF_MIN_BYTES } from '../media/modules/selected-file.js';
+import { setSiblingLookup, siblingUrl, startSelectedSource, startSelectedTiff, STREAMED_TIFF_MIN_BYTES } from '../media/modules/selected-file.js';
 import { sharedTiffModule } from '../media/modules/shared-tiff-module.js';
 import { countTiffImages } from '../media/modules/ranged-datasets.js';
 import { offeredRanges } from '../media/modules/auto-ranges.js';
@@ -33,6 +33,7 @@ import {
   findDatasetPlane,
   type BrowserDatasetManifest,
 } from './browser-dataset.js';
+import { linkedFileCandidates, readLinkedPaths } from '../shared/linked-files.js';
 import { describeRemoteImageUrlProblem, normalizeRemoteImageUrl } from '../src/util/remoteImageUrl.js';
 import { buildDicomManifest, readDicomImageHeader, skippedFilesNote, type DicomFolderImage } from '../src/util/dicomManifest.js';
 import { normalizeUrlHistory, rememberUrl, UrlHistoryCursor } from '../src/util/urlHistory.js';
@@ -1158,6 +1159,36 @@ async function answerCellBrowse(requestId: number): Promise<void> {
   }
 }
 
+/** An opened file that the shown one names as `path`. */
+const linkedEntry = (path: string): number => {
+  const url = files[fileIndex] && siblingUrl(files[fileIndex].url, path);
+  return url ? files.findIndex(entry => entry.url === url) : -1;
+};
+
+/** Say which linked files are there. The website knows only the files it was given, the IDE also those beside them. */
+async function findLinkedFiles(resource: string, paths: string[]): Promise<void> {
+  const shown = files[fileIndex];
+  const found = await Promise.all(paths.map(async path => {
+    if (linkedEntry(path) >= 0) return [path, true] as const;
+    const url = embeddedIde && shown && linkedFileCandidates(path).length ? siblingUrl(shown.url, path) : undefined;
+    const response = url ? await fetch(url, { headers: { Range: 'bytes=0-0' }, redirect: 'error' }).catch((): null => null) : null;
+    void response?.body?.cancel();
+    return response?.ok ? [path, true] as const : null;
+  }));
+  sendToViewer({ type: 'linkedFiles', resource, found: Object.fromEntries(found.filter(each => each !== null)) });
+}
+
+/** Show a linked file that is open already, or ask for it: a page reads only the files the user picks. */
+function openLinkedFile(path: string): void {
+  const index = linkedEntry(path);
+  if (index >= 0) { switchTo(index); return; }
+  const name = path.split(/[\\/]/).pop() || path;
+  if (embeddedIde) { showToast(`This links to “${path}”. Open it from the Project view.`); return; }
+  showToast(`Choose “${name}” to open the linked file.`);
+  const input = document.getElementById('web-file-input') as HTMLInputElement | null;
+  if (input) { delete input.dataset.mode; input.click(); }
+}
+
 /** What a compare pane needs to open an entry itself, or null when it cannot. */
 function compareSource(entry: BrowserFileEntry): { name: string; file?: File; url?: string } | null {
   if (entry.dataset) return null;
@@ -1757,6 +1788,12 @@ function handleViewerMessage(message: ViewerToHostMessage): void {
     case 'resolveCell':
       // Typed paths need a filesystem; the page reads only files the user picks.
       sendToViewer({ type: 'cellSource', requestId: message.requestId, error: 'On the website, choose the cell file with Browse… instead of typing a path.' });
+      break;
+    case 'findLinkedFiles':
+      void findLinkedFiles(message.resource, readLinkedPaths(message.paths));
+      break;
+    case 'openLinkedFile':
+      openLinkedFile(String(message.path || ''));
       break;
     case 'configuredCells':
       // settings.json cell sources are an extension feature; nothing is configured here.

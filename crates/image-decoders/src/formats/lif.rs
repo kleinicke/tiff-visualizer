@@ -819,16 +819,16 @@ pub(crate) fn decode_lif_impl(
     decode_lif_sparse(&SparseFile::whole(data), options_json)
 }
 
-/// Decode from a file of which only some ranges are present. Reads, in order:
-/// the XML header, each memory block's header (never its payload) and the one
-/// contiguous byte range the selected plane touches. A missing range surfaces
-/// as a `[need-range:OFFSET:LENGTH]` error; supplying it and retrying
-/// converges. With a whole file the result and errors are those of a plain
-/// slice-based decoder.
-pub(crate) fn decode_lif_sparse(
-    data: &SparseFile<'_>,
-    options_json: &str,
-) -> Result<ScientificParsed, DecodeError> {
+/// The XML document a file begins with.
+pub(super) struct LifHeader {
+    pub(super) xml: String,
+    /// UTF-16 units of the text at the start of the file.
+    units: usize,
+    /// Where the pixels of a single-image file (LOF) are.
+    object_block: Option<(u64, u64)>,
+}
+
+pub(super) fn header_xml(data: &SparseFile<'_>) -> Result<LifHeader, DecodeError> {
     if data.size() < 16 {
         return Err(DecodeError::new("Invalid LIF signature"));
     }
@@ -841,13 +841,35 @@ pub(crate) fn decode_lif_sparse(
         return Err(DecodeError::new("LIF header is missing its 0x2A marker"));
     }
     let xml_units = u64_to_usize(u32_le(data, 9)? as u64, "header length")?;
-    let mut header = utf16_at(data, 13, xml_units)?;
+    let mut xml = utf16_at(data, 13, xml_units)?;
     let mut object_block = None;
-    if header == OBJECT_FILE {
-        let (xml, block) = object_file(data)?;
-        header = xml;
+    if xml == OBJECT_FILE {
+        let (document, block) = object_file(data)?;
+        xml = document;
         object_block = Some(block);
     }
+    Ok(LifHeader {
+        xml,
+        units: xml_units,
+        object_block,
+    })
+}
+
+/// Decode from a file of which only some ranges are present. Reads, in order:
+/// the XML header, each memory block's header (never its payload) and the one
+/// contiguous byte range the selected plane touches. A missing range surfaces
+/// as a `[need-range:OFFSET:LENGTH]` error; supplying it and retrying
+/// converges. With a whole file the result and errors are those of a plain
+/// slice-based decoder.
+pub(crate) fn decode_lif_sparse(
+    data: &SparseFile<'_>,
+    options_json: &str,
+) -> Result<ScientificParsed, DecodeError> {
+    let LifHeader {
+        xml: header,
+        units: xml_units,
+        object_block,
+    } = header_xml(data)?;
     let root = parse_xml(&header, "LIF header")?;
 
     // The container version decides the width of every memory block's size

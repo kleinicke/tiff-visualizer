@@ -160,6 +160,38 @@ const dataset = (Dataset) => (w, d) => {
   }
 };
 
+/** What a file holds besides its picture: its list, then a part of every text, table, column and marks in it. */
+const contents = (w, d) => {
+  // Only the module with the codecs lists contents.
+  if (!w.read_contents_ranged) return;
+  const ask = (request) => {
+    let answer;
+    attempt(() => {
+      const read = w.read_contents_ranged(d, Float64Array.of(0), Uint32Array.of(d.length), d.length, JSON.stringify(request));
+      try {
+        answer = read.json && JSON.parse(read.json);
+        return read.take_numbers().length + read.take_bytes().length;
+      } finally { read.free(); }
+    });
+    return answer;
+  };
+  const entries = ask({ op: "list" })?.entries.slice(0, 60) ?? [];
+  const picture = entries.find(({ kind }) => kind === "image")?.id ?? "";
+  for (const { id, kind, table } of entries) {
+    if (kind === "text") ask({ op: "text", id });
+    if (kind === "file") ask({ op: "file", id });
+    if (!table) continue;
+    const { total = 0, columns = [] } = ask({ op: "table", id, first: 0, count: 50 }) ?? {};
+    ask({ op: "table", id, first: Math.max(0, total - 1), count: 2 ** 31 });
+    for (let column = 0; column < Math.min(columns.length, 12); column++) {
+      ask({ op: "column", id, column, first: 0, count: 1000 });
+      ask({ op: "column", id, column, row: 0, first: 0, count: 1 });
+    }
+    ask({ op: "marks", id, picture, x: 1, y: 2, origin: 1, first: 0, count: 1000 });
+    ask({ op: "marks", id, picture, x: 3, y: 4, first: 0, count: 1000 });
+  }
+};
+
 const tiff = (w, d) => {
   attempt(() => w.decode_tiff_fast(d));
   attempt(() => w.tiff_page_directory(d));
@@ -190,6 +222,7 @@ const psd = (w, d) => {
 const lif = (w, d) => {
   attempt(() => w.decode_lif_fast(d, "{}"));
   attempt(() => w.decode_lif_ranged(...start(d), "{}"));
+  contents(w, d);
 };
 const jpeg = (w, d) => {
   attempt(() => w.decode_jpeg_lossless_fast(d));
@@ -217,6 +250,12 @@ const raw = (w, d) => {
 const fits = (w, d) => {
   attempt(() => w.decode_fits_fast(d));
   attempt(() => w.decode_fits_ranged(...start(d), "{}"));
+  contents(w, d);
+};
+const netcdf = (w, d) => {
+  attempt(() => w.decode_netcdf_fast(d, "{}"));
+  attempt(() => w.decode_netcdf_ranged(...start(d), "{}"));
+  contents(w, d);
 };
 /** What reads each extension. An error of the last call is the file's; the others report theirs. */
 const DECODERS = {
@@ -236,20 +275,22 @@ const DECODERS = {
   raw, nii: volume, nrrd: volume, mha: volume, mrc: volume,
   fits, fz: fits,
   gz: (w, d) => attempt(() => w.gunzip(d)),
-  nc: (w, d) => {
-    attempt(() => w.decode_netcdf_fast(d, "{}"));
-    attempt(() => w.decode_netcdf_ranged(...start(d), "{}"));
-  },
+  nc: netcdf, h5: netcdf,
   dcm: (w, d) => {
     attempt(() => w.decode_dicom_fast(d, 0));
     attempt(() => w.dicom_tags(d));
     attempt(() => w.decode_dicom_ranged(...start(d), "{}"));
+    contents(w, d);
   },
-  czi: (w, d) => attempt(() => w.decode_czi_fast(d, "{}")),
+  czi: (w, d) => {
+    attempt(() => w.decode_czi_fast(d, "{}"));
+    contents(w, d);
+  },
   nd2: (w, d) => {
     attempt(() => w.decode_nd2_fast(d, "{}"));
     attempt(() => w.decode_nd2_fast(d, '{"storedRegions":true}'));
     attempt(() => w.decode_nd2_ranged(...start(d), "{}"));
+    contents(w, d);
   },
   lif, lof: lif,
   sdt: (w, d) => attempt(() => w.decode_sdt_fast(d, "{}")),
@@ -265,11 +306,11 @@ const DECODERS = {
 };
 /** Read by the page's own parsers or the browser, or no image at all. */
 const NOT_DECODED_HERE = new Set(["xlef", "xlcf", "xlif", "webp", "avif", "ico", "ora", "kra", "bin", "txt", "md", "json", ""]);
-/** Fixtures of files that are refused on purpose: only a header, or an unsupported version. */
-const REFUSED = new Set(["huge_20000.jxl", "huge_60000.jxl", "before-1.6.pt"]);
+/** Fixtures of files that are refused on purpose: only a header, no picture in them, or an unsupported version. */
+const REFUSED = new Set(["report.dcm", "document.dcm", "table-only.fits", "text-only.h5", "huge_20000.jxl", "huge_60000.jxl", "before-1.6.pt"]);
 /** Extensions only the heavy-codec and JPEG XL modules read; TIFF and DICOM files are given to both. */
 const MODULES = { jxr: ["codec"], jp2: ["codec"], j2k: ["codec"], jls: ["codec"], jpg: ["codec"], jxl: ["jxl"],
-  nc: ["tiff", "codec"], exr: ["tiff", "codec"],
+  nc: ["tiff", "codec"], h5: ["codec"], fits: ["tiff", "codec"], czi: ["tiff", "codec"], nd2: ["tiff", "codec"], lif: ["tiff", "codec"], exr: ["tiff", "codec"],
   tif: ["tiff", "codec"], tiff: ["tiff", "codec"], dcm: ["tiff", "codec"] };
 
 const samples = path.join(root, "test-samples");

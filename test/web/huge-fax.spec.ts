@@ -9,18 +9,19 @@ const TILE = 64;
  * A tiled Modified Huffman TIFF of vertical stripes, 8 white then 8 black.
  * Every tile points at the same bytes, so the file stays tiny.
  */
-function stripedFaxTiff(): Buffer {
-  const row = '10011000101'.repeat(TILE / 16); // codes for "white 8", "black 8"
+function stripedFaxTiff(height = HEIGHT, narrow = false): Buffer {
+  // Modified Huffman codes for white 2, black 2 or white 8, black 8.
+  const row = narrow ? '011111'.repeat(TILE / 4) : '10011000101'.repeat(TILE / 16);
   const bytes = row.padEnd(Math.ceil(row.length / 8) * 8, '0').match(/.{8}/g)!.map(bits => parseInt(bits, 2));
   const tile = Buffer.concat(Array<Buffer>(TILE).fill(Buffer.from(bytes)));
-  const tiles = Math.ceil(WIDTH / TILE) * Math.ceil(HEIGHT / TILE);
+  const tiles = Math.ceil(WIDTH / TILE) * Math.ceil(height / TILE);
 
   const entries = 10;
   const offsetsAt = 8 + 2 + entries * 12 + 4;
   const countsAt = offsetsAt + tiles * 4;
   const dataAt = countsAt + tiles * 4;
   // tag, number of values, value or its position
-  const tags = [[256, 1, WIDTH], [257, 1, HEIGHT], [258, 1, 1], [259, 1, 2], [262, 1, 0], [277, 1, 1],
+  const tags = [[256, 1, WIDTH], [257, 1, height], [258, 1, 1], [259, 1, 2], [262, 1, 0], [277, 1, 1],
     [322, 1, TILE], [323, 1, TILE], [324, tiles, offsetsAt], [325, tiles, countsAt]];
   const head = Buffer.alloc(dataAt);
   head.write('II');
@@ -77,3 +78,68 @@ test('opens a fax scan too large for a canvas as an overview with exact regions'
   expect(changes.slice(1).map((at, i) => at - changes[i])).toEqual(Array(changes.length - 1).fill(8));
   await expect(base).not.toHaveAttribute('data-smoothed', 'true');
 });
+
+test('a tiled fax keeps intermediate detail when full pixels exceed the tile cache', async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto('/');
+  await page.locator('#web-file-input').setInputFiles({
+    name: 'wide-scan.tif', mimeType: 'image/tiff', buffer: stripedFaxTiff(4096),
+  });
+  const scene = page.locator('.pyramid-scene');
+  const tiles = scene.locator('.pyramid-tile');
+  await expect(page.locator('[data-resolution="preview"]')).toHaveText('1/8');
+  // Just above 1/8 a 1280px window covers over 40 MP of the original.
+  // Request the same view cold and again after zooming to full detail.
+  for (const [scale, label, stripe] of [[0.13, '1/4', 2], [0.27, '1/2', 4], [0.55, '1:1', 8], [0.13, '1/4', 2]] as const) {
+    await page.evaluate(value => window.postMessage({ type: 'setScale', scale: value }, '*'), scale);
+    await expect(page.locator('[data-resolution="detail"]')).toHaveText(label, { timeout: 15_000 });
+    await expect(page.locator('.nav-overlay')).not.toHaveClass(/dataset-overlay--loading/, { timeout: 15_000 });
+    await expect(page.locator('[data-resolution="preview"]')).toHaveCount(0);
+    const pixels = await tiles.first().evaluate(firstPixels, 64);
+    expect(pixels.map(value => value >= 128)).toEqual(pixels.map((_, x) => Math.floor(x / stripe) % 2 === 0));
+    const retained = await tiles.evaluateAll(nodes => nodes.reduce((sum, node) => {
+      const tile = node as HTMLCanvasElement;
+      return sum + tile.width * tile.height;
+    }, 0));
+    expect(retained).toBeLessThanOrEqual(32_000_000);
+  }
+});
+
+for (const workers of [true, false]) {
+  test(`reduced fax pixels are averages and the picker reads the original (workers ${workers})`, async ({ page }) => {
+    if (!workers) {
+      await page.addInitScript(() => { window.Worker = class { constructor() { throw new Error('Workers disabled for fallback test'); } } as any; });
+    }
+    await page.goto('/');
+    await page.locator('#web-file-input').setInputFiles({
+      name: 'thin-lines.tif', mimeType: 'image/tiff', buffer: stripedFaxTiff(320, true),
+    });
+    const scene = page.locator('.pyramid-scene');
+    await expect(scene).toBeVisible();
+    await page.evaluate(() => window.postMessage({ type: 'setScale', scale: 0.2 }, '*'));
+    await expect(page.locator('[data-resolution="detail"]')).toHaveText('1/4');
+    await expect(page.locator('.nav-overlay')).not.toHaveClass(/dataset-overlay--loading/);
+    const pixels = await scene.locator('.pyramid-tile').first().evaluate(firstPixels, 16);
+    expect(pixels).toEqual(Array(16).fill(128));
+
+    // Each group of four contains two white source pixels and two black.
+    const box = (await scene.boundingBox())!;
+    const status = page.locator('#web-status-size');
+    for (const x of [560, 562, 564]) {
+      await page.mouse.move(x, box.y + box.height / 2);
+      await expect.poll(async () => {
+        const match = (await status.innerText()).match(/(\d+)x(\d+)\s+([^\s]+)/);
+        const sourceX = (x - box.x) * WIDTH / box.width;
+        return match && Math.abs(Number(match[1]) - sourceX) <= 1
+          && Number(match[3]) === (Number(match[1]) % 4 < 2 ? 255 : 0);
+      }).toBe(true);
+    }
+
+    await page.evaluate(() => window.postMessage({ type: 'setScale', scale: 1 }, '*'));
+    await expect(page.locator('[data-resolution="detail"]')).toHaveText('1:1');
+    await expect(page.locator('.nav-overlay')).not.toHaveClass(/dataset-overlay--loading/);
+    const exact = await scene.locator('.pyramid-tile').first().evaluate(firstPixels, 8);
+    expect(exact).toEqual([255, 255, 0, 0, 255, 255, 0, 0]);
+  });
+}

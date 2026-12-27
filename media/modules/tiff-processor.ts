@@ -7,7 +7,7 @@ import { autoRanges, FIT_PLANE, KEPT_RANGE, type AutoRange } from './auto-ranges
 import { hideMaskedPixels, MASKED_SAMPLES_MAX } from './tiff-mask.js';
 import { NormalizationHelper, ImageRenderer, packFloatRgb24, packRgb24 } from './normalization-helper.js';
 import { resolveNanColor } from './nan-color.js';
-import { takeTiffRegion } from './wasm-decoders.js';
+import { decodeFaxDisplay, takeTiffRegion } from './wasm-decoders.js';
 import { TiffWasmProcessor, getWasmModule, getWasmModuleSync } from './tiff-wasm-wrapper.js';
 import { announceCfaDetection, isDeclaredCfa } from './debayer.js';
 import { largeTiffSource, readParallel, selectedFile, selectedTiffReadStarted, smallTiffSource, takeRemoteHeader, takeSelectedTiff, STREAMED_TIFF_MIN_BYTES } from './selected-file.js';
@@ -64,8 +64,8 @@ interface CachedRegionSamples {
 	channels: number;
 	sampleFormat: number;
 	bitsPerSample?: number;
-	/** Interleaved float carrier used by the local WASM decoder. */
-	data?: Float32Array;
+	/** Interleaved samples. Full-resolution fax tiles use one byte per pixel. */
+	data?: Float32Array | Uint8Array;
 	/** Interleaved stored samples, where the float carrier rounds some of them. */
 	exactData?: TiffExactSamples;
 	/** Native planar arrays returned by geotiff.js for remote COG regions. */
@@ -697,7 +697,7 @@ export class TiffProcessor {
 		const width = Number(region?.width);
 		const height = Number(region?.height);
 		const channels = Number(region?.channels);
-		if (!(data instanceof Float32Array) || !(width > 0) || !(height > 0) || !(channels > 0)) { return; }
+		if (!(data instanceof Float32Array || data instanceof Uint8Array) || !(width > 0) || !(height > 0) || !(channels > 0)) { return; }
 		const sourceRasters = Array.from(region?.sourceRasters || []) as ArrayLike<number>[];
 		const nativePlanes = sourceRasters.length === channels
 			&& sourceRasters.every(plane => ArrayBuffer.isView(plane));
@@ -2381,6 +2381,7 @@ export class TiffProcessor {
 		pageIndex: number,
 		rect: { x: number, y: number, width: number, height: number },
 		signal?: AbortSignal,
+		faxReduction = 0,
 	): Promise<any | null> {
 		if (this._rangedTiff && this._rangedSrc) {
 			const source = this._rangedTiff;
@@ -2410,7 +2411,7 @@ export class TiffProcessor {
 		}
 		const requestedBuffer = this._sourceBuffer;
 		const requestedGeneration = this._regionSourceGeneration;
-		if (requestedBuffer && pageIndex === 0 && this.hasGeneratedPreview && !signal?.aborted) {
+		if (requestedBuffer && !faxReduction && pageIndex === 0 && this.hasGeneratedPreview && !signal?.aborted) {
 			const wasm = getWasmModuleSync() || await getWasmModule();
 			const parallel = await tryParallelTiffDetail(requestedBuffer, wasm, rect, signal);
 			if (signal?.aborted || requestedGeneration !== this._regionSourceGeneration
@@ -2442,7 +2443,7 @@ export class TiffProcessor {
 				const request = async (includeSource: boolean) => this.decodeWorker!.decode(
 					'tiff-region',
 					includeSource ? buffer.slice(0) : new ArrayBuffer(0),
-					{ pageIndex, rect, sourceCacheKey: sourceKey },
+					{ pageIndex, rect, sourceCacheKey: sourceKey, faxReduction },
 				);
 				let response = await request(!this._regionWorkerPrimed);
 				// A worker can have restarted, or its single source cache can have
@@ -2463,6 +2464,12 @@ export class TiffProcessor {
 				const wasm = getWasmModuleSync() || await getWasmModule();
 				if (!wasm || typeof wasm.decode_tiff_region !== 'function') {
 					resolveResult(null);
+					return;
+				}
+				if (faxReduction) {
+					const decoder = new wasm.TiffRegionDecoder(new Uint8Array(buffer));
+					try { resolveResult(decodeFaxDisplay(decoder, pageIndex, rect, faxReduction)); }
+					finally { decoder.free(); }
 					return;
 				}
 				const region = wasm.decode_tiff_region(
@@ -2541,8 +2548,8 @@ export class TiffProcessor {
 	 * that normalized itself would be a different picture of the same data,
 	 * brighter or darker than what surrounds it, which is worse than no patch.
 	 */
-	async renderRegion(pageIndex: number, rect: { x: number, y: number, width: number, height: number }, signal?: AbortSignal): Promise<ImageData | null> {
-		return this._renderRegion(pageIndex, rect, signal, false) as Promise<ImageData | null>;
+	async renderRegion(pageIndex: number, rect: { x: number, y: number, width: number, height: number }, signal?: AbortSignal, faxReduction = 0): Promise<ImageData | null> {
+		return this._renderRegion(pageIndex, rect, signal, false, faxReduction) as Promise<ImageData | null>;
 	}
 
 	async renderRegionCanvas(pageIndex: number, rect: { x: number, y: number, width: number, height: number }, signal?: AbortSignal): Promise<ImageData | HTMLCanvasElement | null> {
@@ -2550,9 +2557,9 @@ export class TiffProcessor {
 	}
 
 	/** The bands of a region that are on display; its other bands stay in the picker's cache. */
-	private _shownBands(region: any): { channels: number, data: Float32Array } {
+	private _shownBands(region: any): { channels: number, data: Float32Array | Uint8Array } {
 		const channels = Number(region.channels);
-		const data = region.data as Float32Array;
+		const data = region.data as Float32Array | Uint8Array;
 		if (!(this.selectableBandCount > 1 && channels > 1)) { return { channels, data }; }
 		const bands = this.displayRgbBands || [Math.min(channels - 1, Math.max(0, this.displayBand))];
 		const shown = new Float32Array(data.length / channels * bands.length);
@@ -2609,6 +2616,7 @@ export class TiffProcessor {
 		rect: { x: number, y: number, width: number, height: number },
 		signal: AbortSignal | undefined,
 		preferCanvas: boolean,
+		faxReduction = 0,
 	): Promise<ImageData | HTMLCanvasElement | null> {
 		if (!this._sourceBuffer && !this._rangedTiff && !this.hasLocalFilePreview) { return null; }
 		try {
@@ -2619,19 +2627,23 @@ export class TiffProcessor {
 			const saved = this._suggestedRange();
 			const spread = !saved?.range && !this._lastStatistics && this.isProgressiveRemoteBase && NormalizationHelper.needsStats(this.settingsManager.settings)
 				? this._spreadRegions(pageIndex, rect, signal) : null;
-			const region = this._retainedRenderRegion(pageIndex, rect)
-				|| await this._decodeRegionRaw(pageIndex, rect, signal);
+			// Reduced fax tiles contain area averages for display only. Never
+			// use them as source samples, even if the coordinates coincide.
+			const region = (faxReduction <= 1 && this._retainedRenderRegion(pageIndex, rect))
+				|| await this._decodeRegionRaw(pageIndex, rect, signal, faxReduction);
 			if (!region || signal?.aborted || generation !== this._regionSourceGeneration) { return null; }
 			const width = Number(region.width);
 			const height = Number(region.height);
 			if (!region.data.length) { return null; }
-			this._cacheRegionSamples(pageIndex, Math.floor(rect.x), Math.floor(rect.y), region);
-			if (!this._regionSampleCache.has(`${pageIndex}:${Math.floor(rect.x)}:${Math.floor(rect.y)}:${width}:${height}`)) {
-				this._regionRenderKeys.delete(`${pageIndex}:${rect.x}:${rect.y}:${rect.width}:${rect.height}`);
-			} else {
-				if (this._regionRenderKeys.size >= 256) { this._regionRenderKeys.clear(); }
-				this._regionRenderKeys.set(`${pageIndex}:${rect.x}:${rect.y}:${rect.width}:${rect.height}`,
-					`${pageIndex}:${Math.floor(rect.x)}:${Math.floor(rect.y)}:${width}:${height}`);
+			if (faxReduction <= 1) {
+				this._cacheRegionSamples(pageIndex, Math.floor(rect.x), Math.floor(rect.y), region);
+				if (!this._regionSampleCache.has(`${pageIndex}:${Math.floor(rect.x)}:${Math.floor(rect.y)}:${width}:${height}`)) {
+					this._regionRenderKeys.delete(`${pageIndex}:${rect.x}:${rect.y}:${rect.width}:${rect.height}`);
+				} else {
+					if (this._regionRenderKeys.size >= 256) { this._regionRenderKeys.clear(); }
+					this._regionRenderKeys.set(`${pageIndex}:${rect.x}:${rect.y}:${rect.width}:${rect.height}`,
+						`${pageIndex}:${Math.floor(rect.x)}:${Math.floor(rect.y)}:${width}:${height}`);
+				}
 			}
 
 			const settings = this.settingsManager.settings;

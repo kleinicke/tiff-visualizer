@@ -731,8 +731,10 @@ exactly carry no second copy.
   dimensions as netCDF-C names them. Only the plane shown is decompressed, and
   from 128 MB on only its chunks are read from the file. The reader ships in
   the separately loaded codec module, so a classic file never downloads it.
-  HDF5 2.0's new chunk layout (version 5), virtual and external datasets, and
-  compound and string variables are not read.
+  Compound datasets, strings, attributes and links are read as tables, texts
+  and entries under [Contents](./viewing.md#contents-of-a-file). HDF5 2.0's new
+  chunk layout (version 5) and the pixels of virtual and external datasets are
+  not read; the files they name are listed as links.
 - **ND2** — Nikon microscopy. Pixels live in one chunk per acquired frame,
   addressed by a flat sequence index; the multi-dimensional shape is
   reconstructed from the experiment loop descriptors, inner loops included, so
@@ -996,8 +998,8 @@ one that looks plausible and is wrong.
 
 ## Not supported
 
-- HDF5 2.0 chunk layouts, virtual or external datasets, and compound or string
-  variables in NetCDF-4 and HDF5 files
+- HDF5 2.0 chunk layouts, and virtual or external datasets, in NetCDF-4 and
+  HDF5 files
 - Legacy (pre-2012) ND2 files, which use a different container entirely, and
   ND2 files written with Nikon's lossy compression
 - Multi-file CZI sets. CZI subblocks decode when uncompressed or compressed
