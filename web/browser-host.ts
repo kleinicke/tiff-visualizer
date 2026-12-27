@@ -182,7 +182,10 @@ let currentDatasetCoordinates: Record<string, number> = {};
 let layersActive = false;
 const loadingLog: string[] = [];
 let loadingLogArmed = false;
-type ControlPopoverKind = 'normalization' | 'gamma' | 'exposure' | 'zoom';
+type ControlPopoverKind = 'normalization' | 'gamma' | 'exposure' | 'zoom' | 'colormap' | 'decodeColormap' | 'export';
+type ExportOption = { format: string; colorBar?: boolean; compatible: boolean; label?: string; description?: string; detail?: string };
+/** What the viewer offered for the export popover. */
+let pendingExportOptions: ExportOption[] = [];
 let activeControlPopover: ControlPopoverKind | null = null;
 
 function baseSettings(): ViewerSettings {
@@ -206,7 +209,9 @@ function baseSettings(): ViewerSettings {
 
 /** The extension's `tiffVisualizer.scrollToZoom` preference, kept in this browser. */
 function readScrollToZoom(): boolean {
-  try { return localStorage.getItem(STORAGE_SCROLL_TO_ZOOM) === 'true'; } catch { return false; }
+  // On the website and in JetBrains plain scrolling zooms until the user turns
+  // it off under More; VS Code keeps its own default (off).
+  try { return localStorage.getItem(STORAGE_SCROLL_TO_ZOOM) !== 'false'; } catch { return true; }
 }
 
 /** The extension's `tiffVisualizer.netcdfNorthUp` preference, on unless turned off here. */
@@ -602,6 +607,39 @@ function openControlPopover(kind: ControlPopoverKind): void {
       sendCurrentSettings('browser-exposure');
       closeControlPopover(true);
     };
+  } else if (kind === 'colormap') {
+    title.textContent = 'Apply colormap';
+    submit = event => {
+      event.preventDefault();
+      const colormap = String(new FormData(event.currentTarget as HTMLFormElement).get('colormap') || 'none');
+      currentSettings.displayColormap = colormap;
+      sendToViewer({ type: 'setDisplayColormap', colormap });
+      closeControlPopover(true);
+    };
+  } else if (kind === 'decodeColormap') {
+    title.textContent = 'Decode colormap to values';
+    submit = event => {
+      event.preventDefault();
+      const data = new FormData(event.currentTarget as HTMLFormElement);
+      const min = Number(data.get('minimum'));
+      const max = Number(data.get('maximum'));
+      if (!Number.isFinite(min) || !Number.isFinite(max) || max <= min) {
+        showToast('The value at the end must be greater than the value at the start.');
+        return;
+      }
+      sendToViewer({ type: 'convertColormapToFloat', colormap: String(data.get('colormap') || 'viridis'), min, max,
+        logarithmic: data.get('logarithmic') === 'on', inverted: data.get('inverted') === 'on' });
+      closeControlPopover(true);
+    };
+  } else if (kind === 'export') {
+    title.textContent = 'Export current view';
+    submit = event => {
+      event.preventDefault();
+      const option = pendingExportOptions[Number(new FormData(event.currentTarget as HTMLFormElement).get('format'))];
+      if (!option?.compatible) { showToast('Choose a format to export.'); return; }
+      sendToViewer({ type: 'exportLayerDocument', format: option.format, colorBar: !!option.colorBar });
+      closeControlPopover(true);
+    };
   } else {
     title.textContent = 'Zoom';
     submit = event => {
@@ -613,6 +651,9 @@ function openControlPopover(kind: ControlPopoverKind): void {
   }
   controlForm = flushSync(() => mount(DisplayForm, { target: content, props: { kind, settings: structuredClone(currentSettings), zoom: currentZoom, isSingleChannelInteger, imageRange, canCenterOnZero, canSkipOutliers: !convertedValues, submit,
     autoRanges: offeredRanges(currentFormatInfo, currentStats), autoRange: currentStats?.label,
+    colormaps: kind === 'colormap' ? DISPLAY_COLORMAPS : COLORMAPS,
+    activeColormap: currentSettings.displayColormap && currentSettings.displayColormap !== 'none' ? currentSettings.displayColormap : 'viridis',
+    exportOptions: pendingExportOptions, exportChoice: preferredExport(pendingExportOptions),
     step: (direction: 'zoomIn' | 'zoomOut') => sendToViewer({ type: direction }) } }));
   popover.hidden = false;
   (content.querySelector('input, select') as HTMLElement | null)?.focus();
@@ -1442,19 +1483,10 @@ function handleFormatInfo(message: Extract<ViewerToHostMessage, { type: 'formatI
   syncStatusBar();
 }
 
-const COLORMAP_CHOICES = COLORMAPS.map(colormap => colormap.value);
-const DISPLAY_COLORMAP_CHOICES = DISPLAY_COLORMAPS.map(colormap => colormap.value);
-
-/** A typed colormap name, or null after saying why it cannot be used. An
- *  unknown name used to be stored as the active colormap and drew nothing. */
-function chooseColormap(answer: string | null, allowNone: boolean): string | null {
-  if (answer === null) return null;
-  const name = answer.trim().toLowerCase();
-  if (!name) return null;
-  const choices = allowNone ? DISPLAY_COLORMAP_CHOICES : COLORMAP_CHOICES;
-  if (choices.includes(name) || (allowNone && name === 'none')) return name;
-  showToast(`"${answer.trim()}" is not a colormap. Choose one of: ${choices.join(', ')}${allowNone ? ', or none' : ''}.`);
-  return null;
+/** A colour bar on screen is part of the view, so the PNG that includes it comes first. */
+function preferredExport(options: ExportOption[]): number {
+  const index = options.findIndex(option => option.format === 'png' && option.compatible && !!option.colorBar === showColorBar);
+  return index >= 0 ? index : Math.max(0, options.findIndex(option => option.compatible));
 }
 
 function executeCommand(command: string): void {
@@ -1520,28 +1552,9 @@ function executeCommand(command: string): void {
     currentSettings.rgbAs24BitGrayscale = !currentSettings.rgbAs24BitGrayscale;
     sendCurrentSettings('browser-rgb24-mode');
   } else if (command === 'tiffVisualizer.applyColormap') {
-    const active = currentSettings.displayColormap && currentSettings.displayColormap !== 'none' ? currentSettings.displayColormap : 'viridis';
-    const colormap = chooseColormap(window.prompt(`Colormap: ${DISPLAY_COLORMAP_CHOICES.join(', ')}, or none to remove it`, active), true);
-    if (colormap) {
-      currentSettings.displayColormap = colormap;
-      sendToViewer({ type: 'setDisplayColormap', colormap });
-    }
+    openControlPopover('colormap');
   } else if (command === 'tiffVisualizer.convertColormapToFloat') {
-    const colormap = chooseColormap(window.prompt(`Colormap used by the image: ${COLORMAP_CHOICES.join(', ')}`, 'viridis'), false);
-    if (!colormap) return;
-    const minimum = window.prompt('Minimum decoded value', '0');
-    if (minimum === null) return;
-    const maximum = window.prompt('Maximum decoded value', '1');
-    if (maximum === null) return;
-    const min = Number(minimum);
-    const max = Number(maximum);
-    if (!Number.isFinite(min) || !Number.isFinite(max) || max <= min) {
-      showToast('The maximum decoded value must be greater than the minimum.');
-      return;
-    }
-    const logarithmic = window.confirm('Use logarithmic value mapping? Select Cancel for linear mapping.');
-    const inverted = window.confirm('Invert the colormap direction? Select Cancel for normal direction.');
-    sendToViewer({ type: 'convertColormapToFloat', colormap, min, max, logarithmic, inverted });
+    openControlPopover('decodeColormap');
   } else if (command === 'tiffVisualizer.toggleScrollToZoom') {
     const enabled = !readScrollToZoom();
     try { localStorage.setItem(STORAGE_SCROLL_TO_ZOOM, String(enabled)); } catch { /* storage unavailable */ }
@@ -1707,12 +1720,16 @@ function handleViewerMessage(message: ViewerToHostMessage): void {
       syncStatusBar();
       break;
     case 'didGetLayerExportCompatibility': {
-      const options = Array.isArray(message.options) ? message.options : [];
-      // This page has no format picker: a color bar on screen is part of the view being exported.
-      const selected = options.find((option: any) => option.format === 'png' && option.compatible && !!option.colorBar === showColorBar)
-        || options.find((option: any) => option.format === 'png' && option.compatible) || options.find((option: any) => option.compatible);
-      if (selected) sendToViewer({ type: 'exportLayerDocument', format: selected.format, colorBar: !!selected.colorBar });
-      else showToast('No compatible export format is available for this view.');
+      const options: ExportOption[] = Array.isArray(message.options) ? message.options : [];
+      const compatible = options.filter(option => option.compatible);
+      if (!compatible.length) { showToast('No compatible export format is available for this view.'); break; }
+      if (compatible.length === 1) {
+        sendToViewer({ type: 'exportLayerDocument', format: compatible[0].format, colorBar: !!compatible[0].colorBar });
+        break;
+      }
+      // Several formats: each says what it keeps, and the one matching the view is chosen first.
+      pendingExportOptions = options;
+      openControlPopover('export');
       break;
     }
     case 'didExportLayerDocument':
@@ -2012,7 +2029,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // Up/Down walk the More menu like any menu; Tab keeps working.
     if (moreMenu && !moreMenu.hidden && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)
       && (document.activeElement === moreButton || moreMenu.contains(document.activeElement))) {
-      const entries = Array.from(moreMenu.querySelectorAll<HTMLElement>('button, a')).filter(entry => !entry.hidden);
+      const entries = Array.from(moreMenu.querySelectorAll<HTMLElement>('button, a')).filter(entry => !entry.hidden && entry.getClientRects().length > 0);
       const current = entries.indexOf(document.activeElement as HTMLElement);
       const next = event.key === 'Home' ? 0 : event.key === 'End' ? entries.length - 1
         : event.key === 'ArrowDown' ? (current + 1) % entries.length : (current <= 0 ? entries.length - 1 : current - 1);

@@ -12,6 +12,7 @@
 - Open FITS files with red, green and blue planes as one color picture. **Color** in the plane control, or `[` and `]`, shows each color alone and switches back.
 - Turn NetCDF maps stored on their side (longitude by latitude, or time last) upright. **North Up** in the right-click menu still switches to the stored rows and columns.
 - Keep the same brightness range while stepping through pages, slices or time points: **Keep Brightness Range Between Planes** in the right-click menu, off by default. **Fit this plane** in the range menu sets a new range.
+- Show the brightness range and the image information of the tab you are in, also after switching between tabs in VS Code. They used to describe the file opened last.
 - Name the real range on images that open nearly black or white, such as 12-bit data in a 16-bit PNG or a mask, with a **Fit range** button that shows them. Nothing changes until it is clicked.
 - Start a manual display range from the range on screen instead of 0 to 1.
 - Click a metadata row to read its whole value, wrapped and selectable, instead of a value cut off with "…". Long DICOM values are read in full when opened.

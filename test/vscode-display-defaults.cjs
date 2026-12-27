@@ -83,6 +83,26 @@ exports.run = async () => {
 			await toggleNorthUp();
 			await values(uri, 100, 29, ([found]) => found === rain, 'upright again');
 		}],
+		['the image information follows the active tab', async () => {
+			const [first, second] = ['imagej_saved_range_uint16.tif', 'masked_float32.tif'].map(file => vscode.Uri.file(path.join(root, 'test-samples', file)));
+			const copied = async size => {
+				let text = '';
+				for (const deadline = Date.now() + 30_000; Date.now() < deadline; await sleep(150)) {
+					// Answers only once its notification is dismissed.
+					void vscode.commands.executeCommand('tiffVisualizer.copyImageInfo');
+					await sleep(300);
+					text = await vscode.env.clipboard.readText();
+					if (text.includes(size)) return;
+				}
+				assert.fail(`expected ${size} in: ${text.slice(0, 200)}`);
+			};
+			await open(first);
+			await copied('64 × 32');
+			await open(second);
+			await copied('256 × 192');
+			await open(first);
+			await copied('64 × 32');
+		}],
 	]) {
 		try {
 			await check();

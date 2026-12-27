@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { PreviewStatusBarEntry as OwnedStatusBarEntry } from '../ownedStatusBarEntry';
+import { focusViewerFirst, PreviewStatusBarEntry as OwnedStatusBarEntry } from '../ownedStatusBarEntry';
 
 
 const selectZoomLevelCommandId = '_tiffVisualizer.selectZoomLevel';
@@ -23,6 +23,7 @@ export class ZoomStatusBarEntry extends OwnedStatusBarEntry {
 				scale
 			}));
 
+			await focusViewerFirst();
 			const pick = await vscode.window.showQuickPick(options, {
 				placeHolder: vscode.l10n.t("Select zoom level")
 			});
