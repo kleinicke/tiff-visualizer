@@ -232,6 +232,7 @@ pub struct PngResult {
     bit_depth: u32,
     color_type: u32,
     data_u16: Vec<u16>,
+    rows_present: u32,
     timing_read_info_ms: f64,
     timing_decode_ms: f64,
     timing_convert_ms: f64,
@@ -1079,6 +1080,11 @@ impl HdrResult {
 }
 
 impl PngResult {
+    /// Rows the file holds; the others are 0.
+    pub fn rows_present(&self) -> u32 {
+        self.rows_present
+    }
+
     pub fn width(&self) -> u32 {
         self.width
     }

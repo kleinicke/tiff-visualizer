@@ -236,6 +236,11 @@ pub struct PngResult {
 
 #[wasm_bindgen]
 impl PngResult {
+    /// Rows the file holds; the others are 0.
+    #[wasm_bindgen(getter)]
+    pub fn rows_present(&self) -> u32 {
+        self.inner.rows_present()
+    }
     #[wasm_bindgen(getter)]
     pub fn width(&self) -> u32 {
         self.inner.width()
@@ -1281,8 +1286,8 @@ pub fn decode_png16_fast(data: &[u8]) -> Result<PngResult, JsValue> {
 /// header, `allocate(width, height, channels, colorType)` returns a
 /// `Uint16Array` of `width * height * channels` samples, which is filled a
 /// band of rows at a time. The image is never held in this heap as a whole,
-/// nor copied out of it afterwards. Returns `false`, without calling
-/// `allocate`, for a PNG this cannot stream; decode that with
+/// nor copied out of it afterwards. Returns how many rows the file holds; the
+/// rest of the array is left alone. `undefined`, without calling `allocate`, is a PNG this cannot stream; decode that with
 /// [`decode_png16_fast`].
 ///
 /// # Errors
@@ -1290,7 +1295,10 @@ pub fn decode_png16_fast(data: &[u8]) -> Result<PngResult, JsValue> {
 /// As [`decode_png16_fast`], or when `allocate` throws or returns no
 /// large enough `Uint16Array`.
 #[wasm_bindgen]
-pub fn decode_png16_into(data: &[u8], allocate: &js_sys::Function) -> Result<bool, JsValue> {
+pub fn decode_png16_into(
+    data: &[u8],
+    allocate: &js_sys::Function,
+) -> Result<Option<usize>, JsValue> {
     prepare();
     let target = PngTarget::<js_sys::Uint16Array>::default();
     core::decode_png16_bands(
@@ -1312,7 +1320,10 @@ pub fn decode_png16_into(data: &[u8], allocate: &js_sys::Function) -> Result<boo
 ///
 /// As [`decode_png16_into`].
 #[wasm_bindgen]
-pub fn decode_png8_into(data: &[u8], allocate: &js_sys::Function) -> Result<bool, JsValue> {
+pub fn decode_png8_into(
+    data: &[u8],
+    allocate: &js_sys::Function,
+) -> Result<Option<usize>, JsValue> {
     prepare();
     let target = PngTarget::<js_sys::Uint8Array>::default();
     core::decode_png8_bands(
@@ -1382,6 +1393,7 @@ pub struct LowBitPngJs {
     pub height: u32,
     pub bit_depth: u32,
     pub color_type: u32,
+    pub rows_present: u32,
     samples: Vec<u8>,
 }
 
@@ -1403,6 +1415,7 @@ pub fn decode_png_low(data: &[u8]) -> Result<LowBitPngJs, JsValue> {
         height: result.height,
         bit_depth: result.bit_depth,
         color_type: result.color_type,
+        rows_present: result.rows_present,
         samples: result.data,
     })
 }
@@ -2971,6 +2984,16 @@ impl RgbaRasterResult {
     #[wasm_bindgen(getter)]
     pub fn has_alpha(&self) -> bool {
         self.inner.has_alpha
+    }
+    /// Rows the file holds, in stored order.
+    #[wasm_bindgen(getter)]
+    pub fn rows_present(&self) -> u32 {
+        self.inner.rows_present
+    }
+    /// The first of them in the raster.
+    #[wasm_bindgen(getter)]
+    pub fn first_row(&self) -> u32 {
+        self.inner.first_row
     }
     /// One-shot move of the RGBA8 raster.
     pub fn take_rgba(&mut self) -> Vec<u8> {

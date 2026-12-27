@@ -145,7 +145,14 @@ pub(crate) mod nrrd;
 pub(crate) mod numpy_combine;
 #[cfg(feature = "npy")]
 pub(crate) mod numpy_dataset;
-#[cfg(any(feature = "netpbm", feature = "pfm", feature = "hdr", feature = "sgi"))]
+#[cfg(any(
+    feature = "netpbm",
+    feature = "pfm",
+    feature = "hdr",
+    feature = "sgi",
+    feature = "png",
+    feature = "tga"
+))]
 pub(crate) mod partial;
 #[cfg(feature = "pfm")]
 pub(crate) mod pfm;
@@ -201,4 +208,9 @@ pub struct RgbaRaster {
     pub is_grey: bool,
     pub run_length: bool,
     pub has_alpha: bool,
+    /// Rows the file holds, in stored order; the others are black or, with
+    /// alpha, transparent.
+    pub rows_present: u32,
+    /// The first of them in `rgba`: not 0 when the bottom row is stored first.
+    pub first_row: u32,
 }

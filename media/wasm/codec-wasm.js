@@ -2766,6 +2766,18 @@ export class LowBitPngJs {
     /**
      * @returns {number}
      */
+    get rows_present() {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.__wbg_get_lowbitpngjs_rows_present(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {number}
+     */
     get width() {
         if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
             throw new Error('Invalid stale object from previous Wasm instance');
@@ -2818,6 +2830,16 @@ export class LowBitPngJs {
         }
         __wbg_call_guard();
         wasm.__wbg_set_lowbitpngjs_height(this.__wbg_ptr, arg0);
+    }
+    /**
+     * @param {number} arg0
+     */
+    set rows_present(arg0) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        __wbg_call_guard();
+        wasm.__wbg_set_lowbitpngjs_rows_present(this.__wbg_ptr, arg0);
     }
     /**
      * @param {number} arg0
@@ -2953,6 +2975,19 @@ export class PngResult {
         let ret;
         __wbg_call_guard();
         ret = wasm.pngresult_height(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * Rows the file holds; the others are 0.
+     * @returns {number}
+     */
+    get rows_present() {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.pngresult_rows_present(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
@@ -4544,6 +4579,19 @@ export class RgbaRasterResult {
 
     }
     /**
+     * The first of them in the raster.
+     * @returns {number}
+     */
+    get first_row() {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbarasterresult_first_row(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
      * @returns {boolean}
      */
     get has_alpha() {
@@ -4589,6 +4637,19 @@ export class RgbaRasterResult {
         let ret;
         __wbg_call_guard();
         ret = wasm.rgbarasterresult_pixel_depth(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * Rows the file holds, in stored order.
+     * @returns {number}
+     */
+    get rows_present() {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.rgbarasterresult_rows_present(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
@@ -7650,8 +7711,8 @@ export function decode_png16_fast(data) {
  * header, `allocate(width, height, channels, colorType)` returns a
  * `Uint16Array` of `width * height * channels` samples, which is filled a
  * band of rows at a time. The image is never held in this heap as a whole,
- * nor copied out of it afterwards. Returns `false`, without calling
- * `allocate`, for a PNG this cannot stream; decode that with
+ * nor copied out of it afterwards. Returns how many rows the file holds; the
+ * rest of the array is left alone. `undefined`, without calling `allocate`, is a PNG this cannot stream; decode that with
  * [`decode_png16_fast`].
  *
  * # Errors
@@ -7660,7 +7721,7 @@ export function decode_png16_fast(data) {
  * large enough `Uint16Array`.
  * @param {Uint8Array | number[]} data
  * @param {Function} allocate
- * @returns {boolean}
+ * @returns {number | undefined}
  */
 export function decode_png16_into(data, allocate) {
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
@@ -7671,7 +7732,7 @@ export function decode_png16_into(data, allocate) {
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
-    return ret[0] !== 0;
+    return ret[0] === Number.MAX_SAFE_INTEGER ? undefined : ret[0];
 }
 
 /**
@@ -7682,7 +7743,7 @@ export function decode_png16_into(data, allocate) {
  * As [`decode_png16_into`].
  * @param {Uint8Array | number[]} data
  * @param {Function} allocate
- * @returns {boolean}
+ * @returns {number | undefined}
  */
 export function decode_png8_into(data, allocate) {
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
@@ -7693,7 +7754,7 @@ export function decode_png8_into(data, allocate) {
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
-    return ret[0] !== 0;
+    return ret[0] === Number.MAX_SAFE_INTEGER ? undefined : ret[0];
 }
 
 /**

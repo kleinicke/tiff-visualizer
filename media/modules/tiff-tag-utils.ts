@@ -294,6 +294,8 @@ export interface PngChunkMetadata {
 	animated?: boolean;
 	/** A browser decode converts the stored samples to sRGB. */
 	colorManaged?: boolean;
+	/** The file goes on to its end chunk; one that does not may lack rows. */
+	complete?: boolean;
 	/** raw TIFF-structured bytes from the eXIf chunk, if present */
 	exifBlob: Uint8Array | null;
 	/** What the other chunks say about the samples, then tEXt/zTXt/iTXt keyword+text pairs */
@@ -417,6 +419,7 @@ export async function parsePngChunks(bytes: Uint8Array): Promise<PngChunkMetadat
 					: new TextDecoder('utf-8').decode(textBytes);
 				result.textEntries.push({ name: keyword, value: text });
 			} else if (type === 'IEND') {
+				result.complete = true;
 				break;
 			}
 		} catch {

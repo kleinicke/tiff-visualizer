@@ -4,6 +4,7 @@ import { decodeTgaLocal } from './main-thread-decode.js';
 import { NormalizationHelper, ImageRenderer, ImageStatsCalculator } from './normalization-helper.js';
 import { resolveNanColor } from './nan-color.js';
 import { DecodeWorkerClient, type DecodeWorkerLike } from './decode-worker-client.js';
+import { extraMetadataFields, reportIncompleteImage, type IncompleteImage } from './incomplete-image.js';
 import type { SettingsManager, ImageSettings } from './settings-manager.js';
 import type { Stats } from './types.js';
 
@@ -46,6 +47,8 @@ export class TgaProcessor {
         originalIsGrey: boolean;
         hasAlpha: boolean;
         originalImageData: ImageData;
+        incomplete?: IncompleteImage;
+        firstRow?: number;
     } | null;
     _pendingRenderData: boolean | null;
     _isInitialLoad: boolean;
@@ -98,8 +101,11 @@ export class TgaProcessor {
                 originalBitDepth,
                 originalIsGrey,
                 hasAlpha,
-                originalImageData: imageData
+                originalImageData: imageData,
+                incomplete: decoded.incomplete,
+                firstRow: decoded.firstRow
             };
+            if (this._isInitialLoad) { reportIncompleteImage(this.vscode, decoded.incomplete); }
 
             const canvas = document.createElement('canvas');
             canvas.width = width;
@@ -130,10 +136,12 @@ export class TgaProcessor {
         }
     }
 
+    metadataFields(): Record<string, string> { return extraMetadataFields({ incomplete: this._lastRaw?.incomplete }); }
+
     _renderToImageData(): ImageData {
         if (!this._lastRaw) return new ImageData(1, 1);
 
-        const { width, height, data, channels, originalImageData } = this._lastRaw;
+        const { width, height, data, channels, originalImageData, incomplete, firstRow = 0 } = this._lastRaw;
         const settings = this.settingsManager.settings;
         const isIdentity = NormalizationHelper.isIdentityTransformation(settings);
         const isGammaMode = settings.normalization?.gammaMode || false;
@@ -146,7 +154,9 @@ export class TgaProcessor {
 
         let stats = this._cachedStatsRgb24 === rgbAs24BitMode ? this._cachedStats : undefined;
         if (!stats && NormalizationHelper.needsStats(settings)) {
-            stats = ImageStatsCalculator.calculateIntegerStats(data, width, height, channels, rgbAs24BitMode);
+            // Missing rows hold zeros that are not samples of the image.
+            const rows = incomplete?.present ?? height, line = width * channels;
+            stats = ImageStatsCalculator.calculateIntegerStats(data.subarray(firstRow * line, (firstRow + rows) * line), width, rows, channels, rgbAs24BitMode);
             this._cachedStatsRgb24 = rgbAs24BitMode;
             this._cachedStats = stats;
             if (this.vscode) {

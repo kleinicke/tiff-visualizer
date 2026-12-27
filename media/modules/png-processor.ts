@@ -9,6 +9,7 @@ import { applyDisplayTransform, displayTransform, type DisplayTransform } from '
 import { jpegTags, readJpegIccProfile } from './jpeg-info.js';
 import { canvasAreaLimit } from './canvas-limits.js';
 import type { ImageLoadResult } from './image-load.js';
+import { extraMetadataFields, reportIncompleteImage, type IncompleteImage } from './incomplete-image.js';
 import { findJpegExifBlob, parsePngChunks, TagEntry } from './tiff-tag-utils.js';
 import { DeferredRenderOptions } from './types.js';
 import { decodeCodedJpegWithWasm, decodeJpegSamplesWithWasm, decodePng16Into, decodePng8Into, decodePngSamples } from './wasm-decoders.js';
@@ -34,6 +35,8 @@ interface RawImageData {
     precision?: number;
     /** How a JPEG the browser cannot draw is coded, for the Metadata panel. */
     coding?: string;
+    /** The file ends before the image does; the missing rows are 0. */
+    incomplete?: IncompleteImage;
     /** Turns rendered samples into sRGB when a colour profile says they are something else. */
     display?: DisplayTransform;
     /** Original ImageData from getImageData for zero-copy fast path */
@@ -168,6 +171,8 @@ export class PngProcessor {
       };
   }
 
+  metadataFields(): Record<string, string> { return extraMetadataFields({ incomplete: this._lastRaw?.incomplete }); }
+
   get rawForMetadata(): RawImageData | null {
       const lazy = this._lazyNativeReadback;
       return this._lastRaw ?? (lazy ? nativePixels(lazy) : null);
@@ -280,7 +285,7 @@ export class PngProcessor {
                 if (exif) this._scheduleEmbeddedExifTags(exif.slice(), loadSignal, true);
                 return this._processWithNativeAPI(src, { isJpeg: true, encodedBytes: arrayBuffer, encodedChannels: process.components === 1 ? 1 : 3, display: jpegDisplay(bytes, process.components) });
             }
-            const { exifBlob, textEntries, hasTransparency, animated, colorManaged } = await parsePngChunks(bytes);
+            const { exifBlob, textEntries, hasTransparency, animated, colorManaged, complete } = await parsePngChunks(bytes);
             loadSignal?.throwIfAborted();
             this._lastAllTags = textEntries.map(({ name, value }): TagEntry => ({ tag: null, name, group: 'PNG', value }));
             if (exifBlob) {
@@ -299,7 +304,10 @@ export class PngProcessor {
             // Not when the browser would convert the samples to sRGB (a stored 1
             // reads back as 13 with gAMA 1.0): the picker, histogram and
             // exports must see what the file stores.
-            const exactEight = bitDepth === 8 && colorManaged === true && !animated;
+            // Nor for a file cut short, whose missing rows the browser draws or
+            // refuses without a word; only it shows part of an interlaced one.
+            const cutShort = !complete && bytes[28] === 0;
+            const exactEight = bitDepth === 8 && (colorManaged === true || cutShort) && !animated;
             if ((bitDepth === 8 || bitDepth === null) && !exactEight) {
                 // The bytes are already resident for IHDR/metadata inspection.
                 // Decode this exact buffer through Chromium instead of making
@@ -346,8 +354,10 @@ export class PngProcessor {
                 channels,
                 bitDepth: pngBitDepth,
                 maxValue: 2 ** pngBitDepth - 1,
-                isRgbaFormat: false
+                isRgbaFormat: false,
+                ...(png.incomplete ? { incomplete: png.incomplete } : {})
             };
+            if (this._isInitialLoad) { reportIncompleteImage(this.vscode, png.incomplete); }
 
             const canvas = document.createElement('canvas');
             canvas.width = width;
@@ -358,7 +368,7 @@ export class PngProcessor {
             // precise decoded samples for the picker, histogram and any later
             // settings render. This avoids a visually pointless img→canvas swap.
             const bootstrapImage = bootstrapImageFor(src);
-            if (bootstrapImage && this.canDisplayNativeForSettings(this.settingsManager.settings)) {
+            if (bootstrapImage && !png.incomplete && this.canDisplayNativeForSettings(this.settingsManager.settings)) {
                 this._postFormatInfo(width, height, channels, pngBitDepth, 'PNG');
                 this._pendingRenderData = false;
                 this._isInitialLoad = false;
@@ -740,7 +750,9 @@ export class PngProcessor {
         }
         let stats: { min: number, max: number } | undefined = this._cachedStats;
         if (!stats && NormalizationHelper.needsStats(settings)) {
-            stats = ImageStatsCalculator.calculateIntegerStats(data as any, width, height, channels, rgbAs24BitMode);
+            // Missing rows hold zeros that are not samples of the image.
+            const rows = this._lastRaw.incomplete?.present ?? height;
+            stats = ImageStatsCalculator.calculateIntegerStats(data.subarray(0, rows * width * channels) as any, width, rows, channels, rgbAs24BitMode);
             this._cachedStats = stats;
             this._cachedStatsRgb24Mode = rgbAs24BitMode;
             if (this.vscode) {

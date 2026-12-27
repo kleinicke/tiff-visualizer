@@ -1,14 +1,55 @@
 import { expect, test } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
+import { crc32, deflateSync } from 'node:zlib';
 
 import { automation, captureViewerMessages, collectProblems } from './viewer-automation';
+
+const SIZE = 64;
+
+/** Samples from 1 up that do not compress, so that a cut takes rows away. */
+function noise(length: number): Buffer {
+  let state = 1;
+  return Buffer.from(Array.from({ length }, () => { state = (state * 48271) % 2147483647; return 1 + state % 255; }));
+}
+
+function png(colorType: 0 | 2 | 3, depth: 8 | 16, key = false): Buffer {
+  const chunk = (type: string, data: Buffer) => {
+    const out = Buffer.alloc(data.length + 12);
+    out.writeUInt32BE(data.length, 0);
+    out.write(type, 4, 'latin1');
+    data.copy(out, 8);
+    out.writeUInt32BE(crc32(out.subarray(4, 8 + data.length)), 8 + data.length);
+    return out;
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(SIZE, 0);
+  header.writeUInt32BE(SIZE, 4);
+  header.set([depth, colorType], 8);
+  const line = SIZE * (colorType === 2 ? 3 : 1) * depth / 8;
+  const samples = noise(line * SIZE);
+  const rows = Buffer.concat(Array.from({ length: SIZE }, (_, y) => Buffer.concat([Buffer.from([0]), samples.subarray(y * line, (y + 1) * line)])));
+  return Buffer.concat([
+    Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'), chunk('IHDR', header),
+    ...(colorType === 3 ? [chunk('PLTE', noise(768))] : []), ...(key ? [chunk('tRNS', Buffer.from([0, 5]))] : []),
+    chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+function tga(descriptor: number): Buffer {
+  const header = Buffer.alloc(18);
+  header[2] = 2;
+  header.writeUInt16LE(SIZE, 12);
+  header.writeUInt16LE(SIZE, 14);
+  header.set([24, descriptor], 16);
+  return Buffer.concat([header, noise(SIZE * SIZE * 3)]);
+}
 
 /**
  * A file cut short shows the part that is there, says how much that is, and
  * leaves the missing part out of the image's range.
  */
-const CASES: { file: string; keep: number; unit: string; bottomUp?: boolean; zeros?: boolean }[] = [
+const CASES: { file: string; bytes?: Buffer; keep: number; unit: string; bottomUp?: boolean; zeros?: boolean }[] = [
   // 63 blocks of 16 rows: the chunks of the second half are missing.
   { file: 'test-samples/exr_zip_pool_f32.exr', keep: 0.5, unit: 'rows' },
   { file: 'test-samples/exr_pool_tiled.exr', keep: 0.6, unit: 'tiles' },
@@ -22,9 +63,17 @@ const CASES: { file: string; keep: number; unit: string; bottomUp?: boolean; zer
   { file: 'test-samples/strip_pool_rgb8.tif', keep: 0.6, unit: 'rows', zeros: true },
   { file: 'test-samples/strip_pool_rgbf32.tif', keep: 0.6, unit: 'rows' },
   { file: 'test-samples/zstd_tiled_f32.tif', keep: 0.6, unit: 'tiles' },
+  // 8 bits, which the browser would decode; 16 bits; a palette; with a tRNS key.
+  { file: 'gray8.png', bytes: png(0, 8), keep: 0.6, unit: 'rows', zeros: true },
+  { file: 'rgb16.png', bytes: png(2, 16), keep: 0.6, unit: 'rows', zeros: true },
+  { file: 'palette.png', bytes: png(3, 8), keep: 0.6, unit: 'rows', zeros: true },
+  { file: 'keyed16.png', bytes: png(0, 16, true), keep: 0.6, unit: 'rows', zeros: true },
+  // A Targa stores its bottom row first, or its top row with this flag.
+  { file: 'bottom.tga', bytes: tga(0), keep: 0.6, unit: 'rows', bottomUp: true, zeros: true },
+  { file: 'top.tga', bytes: tga(0x20), keep: 0.6, unit: 'rows', zeros: true },
 ];
 
-for (const { file, keep, unit, bottomUp, zeros } of CASES) {
+for (const { file, bytes: generated, keep, unit, bottomUp, zeros } of CASES) {
   test(`${path.basename(file)} cut to ${keep * 100}% shows its readable part`, async ({ page }) => {
     test.setTimeout(60_000);
     const problems = collectProblems(page);
@@ -37,7 +86,7 @@ for (const { file, keep, unit, bottomUp, zeros } of CASES) {
       });
     });
     await page.goto('/');
-    const bytes = fs.readFileSync(file);
+    const bytes = generated ?? fs.readFileSync(file);
     await page.locator('#web-file-input').setInputFiles({
       name: path.basename(file), mimeType: 'application/octet-stream', buffer: bytes.subarray(0, Math.floor(bytes.length * keep)),
     });
@@ -54,5 +103,19 @@ for (const { file, keep, unit, bottomUp, zeros } of CASES) {
     expect(notices[0].level).toBe('warning');
     expect(notices[0].message).toMatch(new RegExp(`^Only [\\d,]+ of [\\d,]+ ${unit} could be read\\. The file may be cut off or still being written`));
     expect(problems).toEqual([]);
+  });
+}
+
+for (const [name, bytes, fields] of [
+  ['cut.tga', tga(0).subarray(0, 18 + SIZE * 3 * 20), ['TGA (24-bit)', '64 x 64', 'Only 20 of 64 rows could be read']],
+  ['cut.png', png(2, 16).subarray(0, 4000), ['PNG', '64 x 64', 'rows could be read']],
+  ['whole.webp', fs.readFileSync('test-samples/webp_exif_rotate90.webp'), ['WebP', 'Dimensions']],
+] as [string, Buffer, string[]][]) {
+  test(`the Metadata panel describes ${name}`, async ({ page }) => {
+    await page.goto('/');
+    await page.locator('#web-file-input').setInputFiles({ name, mimeType: 'application/octet-stream', buffer: bytes });
+    await expect(page.locator('body')).toHaveClass(/(^|\s)ready(\s|$)/, { timeout: 30_000 });
+    await page.evaluate(() => window.postMessage({ type: 'toggleMetadata' }, location.origin));
+    for (const field of fields) { await expect(page.locator('.metadata-panel, #metadata-panel').first()).toContainText(field); }
   });
 }
