@@ -28,7 +28,7 @@
 | ORA / KRA / PSD / PSB / XCF / Affinity | Yes | PSD/PSB | No | PSD/PSB | Previews, and layer composition where supported — see [layers](./layers.md) |
 
 File extensions registered by the extension:
-`tif tiff tf2 tf8 btf geotiff svs qptiff scn stk lsm exr pfm phm pf4 npy npz nii nii.gz nrrd mha mrc mrcs ccp4 ppm pgm pbm pnm pam hdr tga icb vda rgb rgba sgi bw jxl jxr wdp hdp
+`tif tiff tf2 tf8 btf geotiff svs qptiff scn stk lsm exr pfm phm pf4 npy npz nii nii.gz mha mrc mrcs ccp4 ppm pgm pbm pnm pam hdr tga icb vda rgb rgba sgi bw jxl jxr wdp hdp
 jp2 jpf jpx j2k j2c jpc jph jhc jls fits fit fts fz ftz fits.gz fit.gz fts.gz dcm dicom nc nc4 cdf czi nd2 lif sdt ora
 kra krz psd psb xcf afphoto afdesign afpub af` open automatically, as do the gzip-compressed
 `tif.gz tiff.gz exr.gz pfm.gz ppm.gz pgm.gz pbm.gz pam.gz npy.gz nc.gz dcm.gz mrc.gz` (up to 1 GiB unpacked) and
@@ -344,7 +344,8 @@ to 1 GiB. Values stored inside each voxel are shown as a colour when the file
 says so (or, in MetaImage, when there are three or four unsigned 8- or 16-bit
 ones) and otherwise get a **Component** control.
 
-- **NRRD** (`.nrrd`): raw, gzip and text encoding, either byte order. Positions
+- **NRRD** (`.nrrd`): VS Code and JetBrains IDEs leave this type to the 3D viewer;
+  open it here through the Explorer's **Visualizer** menu, or in the browser viewer. Raw, gzip and text encoding, either byte order. Positions
   are shown as right, anterior, superior; patient spaces without a unit are in
   millimetres. bzip2 encoding is not supported.
 - **MetaImage** (`.mha`): raw, zlib-compressed and text samples, either byte order.
@@ -518,6 +519,14 @@ exactly carry no second copy.
   of the shown plane (LIF). A large file opens without being read whole, and
   stepping through planes reads only each new plane.
 
+  **Projections.** In CZI, ND2, LIF and FITS files, the right-click menu has
+  **Maximum Projection over Z** (or over T, a detector axis, ...). It shows all
+  planes of the axis as one picture; the axis' slider turns into a list with
+  mean, sum and minimum, and **Single planes** to go back. Values, histogram and
+  measurements are those of the projection, and a channel composite projects
+  every channel. Planes missing from the file are left out and counted in the
+  controls. Mosaics too large to hold whole cannot be projected.
+
 - **CZI** — Zeiss microscopy (ZISRAW). Each plane is stored as its own
   subblock, so the overlay gives one slider per non-spatial axis (Z, C, T, ...)
   and mosaic tiles are assembled into the full frame. Arrow keys step through Z
@@ -542,8 +551,12 @@ exactly carry no second copy.
   `B` control and open on their first image, and blocks that hold several
   detector channels add `C`. Decay curves and other blocks without an image
   are drawn as one row per curve. Uncompressed, ZIP- and LZ4-compressed blocks
-  are supported. Pixels without photons have no mean arrival time (NaN). Mean arrival is an exploratory visualization, not a fitted
-  fluorescence lifetime.
+  are supported. Pixels without photons have no mean arrival time (NaN).
+  Mean arrival is an exploratory visualization, not a fitted fluorescence
+  lifetime. **Decay Curve…** in the right-click menu plots the photons over
+  time of the pixel under the pointer, beside those of the selected ROIs or the
+  whole image, each scaled to its own peak. A click in the plot shows the image
+  at that time, and **Copy** puts the counts on the clipboard as CSV.
 
 See [datasets](./datasets.md) for navigation.
 

@@ -75,7 +75,11 @@ async function main() {
 		const declared = selectorExtensions(packageJson);
 		const registered = new Set(allExtensions());
 
-		const missingFromPackage = [...registered].filter(e => !declared.has(e)).sort();
+		// Left to the 3D viewer, which opens it by default; two defaults would make
+		// VS Code ask. The browser viewer and the Explorer entries still take it.
+		const LEFT_TO_3D_VIEWER = ['nrrd'];
+		const missingFromPackage = [...registered].filter(e => !declared.has(e) && !LEFT_TO_3D_VIEWER.includes(e)).sort();
+		assert.ok(LEFT_TO_3D_VIEWER.every(e => !declared.has(e)));
 		assert.deepStrictEqual(missingFromPackage, [],
 			`the registry decodes these but package.json never opens them: ${missingFromPackage.join(', ')}`);
 

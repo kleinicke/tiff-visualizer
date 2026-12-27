@@ -1,5 +1,6 @@
 import { robustRange } from './modules/robust-range.js';
 import { encodeDepthPlane } from './modules/depth-plane.js';
+import { AxisPlayback, PLAYBACK_RATES } from './modules/axis-playback.js';
 import { NavigationKeys } from './modules/navigation-shortcuts.js';
 import type { ActiveImageProcessor } from './modules/active-image.js';
 import { takeViewerInbox } from '../shared/viewer-inbox';
@@ -87,6 +88,8 @@ import { LayerManager } from './modules/layer-manager.js';
 import { importedBlendMode } from './modules/document-blend-modes.js';
 import type { LayerInput } from './modules/layer-manager.js';
 import { LayersPanel } from './modules/layers-panel.js';
+import { PROJECTION_METHODS, PROJECTION_NAMES, readProjection, type PlaneProjection } from './modules/plane-projection.js';
+import { DecayPanel, type DecaySource } from './modules/decay-panel.js';
 import { loadChannelPlanes, omeChannelAxis, type ChannelAxis } from './modules/channel-axis.js';
 import { OmeAxis, omeCoordinatesToIfd, omeIfdToCoordinates, omeMissingPlaneMessage } from './modules/ome-tiff.js';
 import { installRangeDoubleClickReset, datasetAxisSignature } from './modules/range-controls.js';
@@ -372,6 +375,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				lifProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'lif', formatLabel: 'LIF', formatType: 'lif', cacheSourceInWorker: true, ranged: 'lif', parse: (buffer: ArrayBuffer, options: any) => decoders.decodeLifLocal(buffer, options || {}) }));
 				sdtProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'sdt', formatLabel: 'SDT', formatType: 'sdt', cacheSourceInWorker: true, parse: (buffer: ArrayBuffer, options: any) => decoders.decodeSdtLocal(buffer, options || {}) }));
 				sgiProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'sgi', formatLabel: 'SGI RGB', formatType: 'sgi', parse: (buffer: ArrayBuffer) => decoders.decodeSgiLocal(buffer) }));
+				for (const processor of [cziProcessor, nd2Processor, lifProcessor, fitsProcessor]) { processor!.onProjectionProgress = showProjectionProgress; }
 				scientificProcessors = [sgiProcessor, fitsProcessor, jxrProcessor, jp2Processor, jxlProcessor, dicomProcessor, netcdfProcessor, cziProcessor, nd2Processor, lifProcessor, sdtProcessor];
 
 				planeNavProcessors = [npyProcessor, cziProcessor, nd2Processor, lifProcessor, sdtProcessor, fitsProcessor, jp2Processor, jxrProcessor];
@@ -546,6 +550,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			onStatus: text => { channelStatus = text; channelsPanel.render(); },
 		});
 		if (!loaded) { return false; }
+		// The other channels' projections reported their progress in the overlay.
+		if (planeNavProcessor && planeSelection.projection) { updatePlaneOverlay(planeNavProcessor.metadata, planeLoadPending); }
 		channelStatus = loaded.status;
 		if (loaded.planes.length) {
 			channelPlanes = loaded.planes;
@@ -972,6 +978,31 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		return plane;
 	}
 
+	/** The lifetime histograms behind the shown SDT image, if it has any. */
+	function decaySource(): DecaySource | null {
+		const processor = planeNavProcessor;
+		if (processor !== sdtProcessor || currentLoadFormat !== 'SDT') { return null; }
+		const { selectors, selectedIndices, binWidthNanoseconds, histogramBins } = processor?.metadata || {};
+		const raw = processor?._lastRaw;
+		// Only an image of histograms has the choice of views.
+		if (!raw || !(histogramBins > 1) || !selectors?.some((selector: { name: string }) => selector.name === 'Mode')) { return null; }
+		return {
+			key: `${currentResource()}|${selectedIndices.B}|${selectedIndices.C}`,
+			width: raw.width,
+			height: raw.height,
+			binWidth: Number(binWidthNanoseconds) || 1,
+			shownBin: selectedIndices.Mode === 2 ? selectedIndices.T : null,
+			curve: spans => processor.decayCurve(spans),
+			showBin: bin => {
+				planeSelection.indices = { ...planeSelection.indices, Mode: 2, T: bin };
+				requestPlaneReload();
+			},
+		};
+	}
+	const decayPanel = new DecayPanel({ source: decaySource, selectedRois: () => roiManager.selectedRois() });
+	roiManager.onChange(event => { if (!event.interactive) { decayPanel.selectionChanged(); } });
+	mouseHandler.onPixel = (x, y) => decayPanel.pointAt(x, y);
+
 	const roiOverlay = new RoiOverlay(roiManager, {
 		getImageElement: () => imageElement,
 		getImageSize,
@@ -1076,6 +1107,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		getSource: () => getMeasurementSource(),
 		getScalarPlane: () => getScalarPlane(),
 		getCalibration: () => measureCalibration,
+		getAxes: () => !navOverlay || navOverlay.style.display === 'none' ? [] : navigationModel.controls.filter(control => !control.labels),
 		setCalibration: calibration => {
 			measureCalibration = calibration;
 			roiOverlay.scheduleRedraw();
@@ -1268,6 +1300,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		scalarPlaneCache = null;
 		refreshMeasureCalibration();
 		measurePanel.onImageChanged();
+		decayPanel.refresh();
 		// Channel planes belong to the image, but deinterleaving a 5120² RGB
 		// raster creates three additional full-size Float32Arrays (~300 MiB).
 		// Build them only for a feature that consumes them; opening the Channels
@@ -1921,11 +1954,13 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	let planeNavProcessor: any = null;
 	const isPlaneNavProcessor = (p: unknown) => planeNavProcessors.includes(p);
 
-	let planeSelection: { indices: Record<string, number> } = persistedState?.planeSelection && typeof persistedState.planeSelection === 'object'
-		? { indices: { ...(persistedState.planeSelection.indices || {}) } }
+	let planeSelection: { indices: Record<string, number>, projection?: PlaneProjection } = persistedState?.planeSelection && typeof persistedState.planeSelection === 'object'
+		? { indices: { ...(persistedState.planeSelection.indices || {}) }, projection: readProjection(persistedState.planeSelection.projection) }
 		: { indices: {} };
 	let planeLoadInFlight = false;
 	let planeLoadPending = false;
+	/** The load in flight reads all planes of an axis. */
+	let projectionLoading = false;
 	/** The same for NetCDF's variable and dimension controls. */
 	let netcdfLoadInFlight = false;
 	let netcdfLoadPending = false;
@@ -2761,7 +2796,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	function adoptPlaneNavigation(processor: any) {
 		planeNavProcessor = processor;
 		if (!planeLoadPending) {
-			planeSelection = { indices: { ...(processor.metadata?.selectedIndices || {}) } };
+			planeSelection = { indices: { ...(processor.metadata?.selectedIndices || {}) }, projection: readProjection(processor.metadata?.projection) };
 		}
 		updatePlaneOverlay(processor.metadata || {}, planeLoadPending);
 	}
@@ -5601,6 +5636,18 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				displayItems.push(createMenuItem('Channels…', () => { channelsPanel.reveal('channels'); scheduleSaveState(); }));
 			}
 
+			if (decaySource()) {
+				inspectItems.push(createMenuItem(decayPanel.isVisible() ? 'Close Decay Curve' : 'Decay Curve…', () => decayPanel.toggle()));
+			}
+
+			if (planeSelection.projection) {
+				displayItems.push(createMenuItem('Show Single Planes', () => setProjection(undefined)));
+			} else {
+				for (const axis of planeNavProcessor?.projectionAxes?.() ?? []) {
+					displayItems.push(createMenuItem(`Maximum Projection over ${readSelectors(planeNavProcessor.metadata).find(selector => selector.name === axis)?.label ?? axis}`, () => setProjection({ axis, method: 'max' })));
+				}
+			}
+
 			// Measurement is one entry, not a submenu of eleven: the tools live
 			// inside the panel, so the menu stays as short as it is today.
 			measureItems.push(createMenuItem(
@@ -6420,17 +6467,42 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 	/** CZI / ND2 / LIF. */
 	function planeControlsFromSelectors(metadata: Record<string, any>): NavControlSpec[] {
-		const selectors = readSelectors(metadata).map(selector => ({
+		const { projection } = planeSelection;
+		// The projected axis has no position; its row chooses the projection.
+		const selectors = readSelectors(metadata).filter(selector => selector.name !== projection?.axis).map(selector => ({
 			...selector,
 			// While the composite is on, the C control shows the soloed channel.
 			value: selector.name === 'C' && selectorSolosChannels() && compositeSelectorChannel !== null
 				? compositeSelectorChannel
 				: Number(planeSelection.indices[selector.name] ?? selector.value) || 0,
 		}));
-		return controlsFromSelectors('sel', selectors, (selector, index) => {
+		const controls = controlsFromSelectors('sel', selectors, (selector, index) => {
 			if (selector.name === 'C' && selectorSolosChannels()) { soloFromSelector(index); return; }
 			selectPlane(selector.name, index);
 		});
+		if (projection) {
+			controls.push({
+				key: 'projection',
+				label: readSelectors(metadata).find(selector => selector.name === projection.axis)?.label ?? projection.axis,
+				size: PROJECTION_METHODS.length + 1,
+				value: PROJECTION_METHODS.indexOf(projection.method),
+				labels: [...PROJECTION_METHODS.map(method => `${PROJECTION_NAMES[method]} projection`), 'Single planes'],
+				go: index => { setProjection(index < PROJECTION_METHODS.length ? { axis: projection.axis, method: PROJECTION_METHODS[index] } : undefined); },
+			});
+		}
+		return controls;
+	}
+
+	/** Show an axis as one picture of all its planes, or single planes again. */
+	function setProjection(projection: PlaneProjection | undefined): void {
+		planeSelection = { ...planeSelection, projection };
+		requestPlaneReload();
+	}
+
+	/** Reading a whole stack takes a while; say how far it is. */
+	function showProjectionProgress(done: number, total: number): void {
+		if (!planeNavProcessor || !planeSelection.projection) { return; }
+		updatePlaneOverlay({ ...planeNavProcessor.metadata, notice: `Reading plane ${done + 1} of ${total}…` }, true);
 	}
 
 	/** Step the shown plane to `index` on one axis of the open file. */
@@ -6692,6 +6764,15 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	/** True while a pointer is held on a control, so re-renders leave it alone. */
 	let navControlHeld = false;
 
+	const axisPlayback = new AxisPlayback({
+		axis: key => navOverlay?.style.display === 'none' ? undefined : navigationModel.controls.find(control => control.key === key),
+		loading: () => !!navOverlay?.classList.contains('dataset-overlay--loading'),
+		changed: () => {
+			navigationModel = { ...navigationModel, playing: axisPlayback.playing, rate: axisPlayback.rate };
+			navigationView.update(navigationModel);
+		},
+	});
+
   function createNavOverlay() {
     const toggle = () => {
       if (navOverlay?.classList.contains('dataset-overlay--readonly')) return;
@@ -6699,6 +6780,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
       applyNavOverlayCollapsedState();
     };
     navigationModel = { title: '', controls: [], hints: [], note: '', loading: false,
+      playing: null, rate: axisPlayback.rate, rates: PLAYBACK_RATES,
+      play: key => {
+        // A film usually says how fast it was recorded.
+        const recorded = currentLoadFormat === 'DICOM' ? Number(dicomProcessor.metadata?.frameRate) : 0;
+        axisPlayback.toggle(key, recorded > 0 ? recorded : undefined);
+      }, setRate: rate => axisPlayback.setRate(rate),
       ready: node => { navOverlay = node; }, toggle,
       held: () => navControlHeld, hold: () => { navControlHeld = true; },
     };
@@ -6808,7 +6895,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// Publish the requested position immediately so repeated keys advance
 		// from it, even while the decoder is busy with an older plane.
 		if (planeNavProcessor) { updatePlaneOverlay(planeNavProcessor.metadata, true); }
-		if (planeLoadInFlight) { planeLoadPending = true; return; }
+		// A projection reads a whole stack: a newer request replaces it at once.
+		if (planeLoadInFlight && !projectionLoading) { planeLoadPending = true; return; }
+		projectionLoading = !!planeSelection.projection;
 		planeLoadInFlight = true;
 		reloadPlaneSelection();
 	}
@@ -6816,6 +6905,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	/** Called when a CZI load settles, to run whatever the user asked for since. */
 	function onPlaneLoadSettled() {
 		planeLoadInFlight = false;
+		projectionLoading = false;
 		if (!planeLoadPending) { return; }
 		planeLoadPending = false;
 		requestPlaneReload();
@@ -6827,7 +6917,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		if (!src || !resourceUri) { planeLoadInFlight = false; return; }
 		navOverlay?.classList.add('dataset-overlay--loading');
 		extensionLoadStartTime = 0;
-		switchToNewImage(src, resourceUri, { planeOptions: { indices: { ...planeSelection.indices } }, planeChange: true });
+		switchToNewImage(src, resourceUri, { planeOptions: { indices: { ...planeSelection.indices }, projection: planeSelection.projection }, planeChange: true });
 	}
 
 
@@ -7639,8 +7729,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		settingsManager.settings.remoteTiffUrl = remoteTiffUrlFor(resourceUri, options.formatHint);
 		if (!planeChange) {
 			// Let the incoming image claim (or clear) the navigation controls,
-			// while they stay on screen until it does.
-			releaseNavOverlay();
+			// while they stay on screen until it does. Another slice of the same
+			// NetCDF variable keeps them.
+			if (!options.netcdfOptions) { releaseNavOverlay(); }
 			tiffProcessor.pageIndex = Math.max(0, Number(options.pageIndex || 0));
 			tiffProcessor.pageCount = 1;
 			updateTiffPageOverlay();

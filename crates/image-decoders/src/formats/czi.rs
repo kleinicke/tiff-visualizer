@@ -2073,6 +2073,7 @@ fn plane_metadata(
     }
     if plane.full.is_empty() {
         notice.push("This plane was not acquired".to_string());
+        fields.push(("frameMissing".to_string(), JsonValue::Bool(true)));
     }
     notice.extend(tiles);
     if !notice.is_empty() {

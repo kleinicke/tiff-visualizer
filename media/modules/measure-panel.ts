@@ -1,5 +1,6 @@
 import { MeasurementResults } from './measure/results';
 import { MeasurementAnalysis } from './measure/analysis';
+import { AxisProfiler, axisProfileCsv, type ProfileAxis } from './measure/axis-profile';
 import Measure from '../../ui/components/Measure.svelte';
 import { mountView } from '../../ui/mount';
 "use strict";
@@ -79,6 +80,8 @@ export interface MeasurePanelHost {
 	getSource: () => MeasurementSource | null;
 	getScalarPlane: () => Float32Array | null;
 	getCalibration: () => Calibration;
+	/** Sliders of the open file that step through its planes. */
+	getAxes: () => readonly ProfileAxis[];
 	setCalibration: (calibration: Calibration) => void;
 	/** Ask the extension host to write a file and open it in an editor tab. */
 	saveTextFile: (fileName: string, content: string, options?: { open?: boolean }) => void;
@@ -104,9 +107,12 @@ export const TOOLS: { id: MeasureTool; label: string; key?: string }[] = [
 	{ id: 'livewire', label: 'Trace edge' },
 ];
 
+const PLOT_PADDING = { left: 46, right: 8, top: 8, bottom: 20 };
+
 export class MeasurePanel {
 	readonly analysis: MeasurementAnalysis;
 	readonly results: MeasurementResults;
+	readonly axisProfiler: AxisProfiler;
 	overlayRoot!: HTMLDivElement;
 	body!: HTMLDivElement;
 	private hint = "";
@@ -142,6 +148,10 @@ export class MeasurePanel {
 			provenance: () => this.provenance(), extraColumns: () => this.extraColumns(),
 			changed: () => { if (['results', 'rois', 'tools'].includes(this.tab)) this.render(); },
 		});
+		this.axisProfiler = new AxisProfiler({
+			getSource: host.getSource, getCalibration: host.getCalibration, getAxes: host.getAxes,
+			changed: () => { if (this.tab === 'tools') this.render(); },
+		});
 		this.view = mountView(Measure, this.snapshot());
 		this.syncHeaderToggles();
 	}
@@ -173,7 +183,10 @@ export class MeasurePanel {
 				canUndo: this.host.manager.canUndo(), canRedo: this.host.manager.canRedo(),
 				calibration: { ...this.host.getCalibration() }, pendingDistance: this.pendingCalibrationDistance,
 				wandTolerance: this.host.overlay.getWandTolerance(), brushRadius: this.host.overlay.getBrushRadius(),
-				hasSource: !!source, reduced: !!source?.fullSize },
+				hasSource: !!source, reduced: !!source?.fullSize,
+				axes: this.visible ? this.axisProfiler.axes().map(({ key, label, size, value }) => ({ key, label, size, value })) : [],
+				measuringAxis: this.axisProfiler.running,
+				axisProfile: this.axisProfiler.result?.fileName === source?.fileName ? this.axisProfiler.result : null },
 			toggleMask: () => { this.showMaskOverlay = !this.showMaskOverlay; this.refreshMaskOverlay(); this.syncHeaderToggles(); },
 			toggleRois: () => { this.host.overlay.setShowRois(!this.host.overlay.getShowRois()); this.syncHeaderToggles(); },
 		};
@@ -190,6 +203,7 @@ export class MeasurePanel {
 	}
 
 	hide(): void {
+		this.axisProfiler.cancel();
 		this.visible = false;
 		this.syncHeaderToggles();
 		this.host.overlay.setActive(false);
@@ -219,6 +233,7 @@ export class MeasurePanel {
 		this.analysis.invalidateImage();
 		this.showMaskOverlay = true;
 		this.host.overlay.invalidateImage();
+		this.axisProfiler.imageChanged();
 		this.scheduleMeasure();
 	}
 
@@ -310,14 +325,15 @@ export class MeasurePanel {
 		canvas: HTMLCanvasElement,
 		distances: Float64Array,
 		series: { values: Float64Array; color: string }[],
-		calibration: Calibration,
-		calibratedLength = distances[distances.length - 1] * calibration.pixelWidth,
+		ends: readonly [first: string, last: string],
+		/** Sample to mark, such as the one on screen. */
+		marked?: number,
 	): void {
 		const ctx = canvas.getContext('2d');
 		if (!ctx || distances.length === 0) { return; }
 		const width = canvas.width;
 		const height = canvas.height;
-		const padding = { left: 46, right: 8, top: 8, bottom: 20 };
+		const padding = PLOT_PADDING;
 
 		let min = Infinity;
 		let max = -Infinity;
@@ -346,9 +362,16 @@ export class MeasurePanel {
 		ctx.fillText(formatNumber(max, 4), padding.left - 4, padding.top + 8);
 		ctx.fillText(formatNumber(min, 4), padding.left - 4, padding.top + plotHeight);
 		ctx.textAlign = 'center';
-		const totalDistance = calibratedLength;
-		ctx.fillText('0', padding.left, height - 6);
-		ctx.fillText(`${formatNumber(totalDistance, 4)} ${calibration.unit}`, padding.left + plotWidth, height - 6);
+		ctx.fillText(ends[0], padding.left, height - 6);
+		ctx.textAlign = 'right';
+		ctx.fillText(ends[1], padding.left + plotWidth, height - 6);
+		if (marked !== undefined) {
+			const x = padding.left + (marked / Math.max(1, distances.length - 1)) * plotWidth;
+			ctx.beginPath();
+			ctx.moveTo(x, padding.top);
+			ctx.lineTo(x, padding.top + plotHeight);
+			ctx.stroke();
+		}
 
 		for (const entry of series) {
 			ctx.strokeStyle = entry.color;
@@ -881,8 +904,33 @@ export class MeasurePanel {
 			series.push({ values: profile.value, color: channels === 1 ? '#ffd400' : colors[channel] });
 		}
 
-		this.drawProfile(canvas, distances, series, calibration,
-			polylineLength(roi.points || [], calibration.pixelWidth, calibration.pixelHeight));
+		const length = polylineLength(roi.points || [], calibration.pixelWidth, calibration.pixelHeight);
+		this.drawProfile(canvas, distances, series, ['0', `${formatNumber(length, 4)} ${calibration.unit}`]);
+	}
+	/** The mean under an ROI along a slider, with the position on screen marked. */
+	paintAxisProfile(canvas: HTMLCanvasElement): void {
+		const result = this.axisProfiler.result;
+		if (!result) return;
+		const colors = ['#ff6b6b', '#5ac85a', '#5a9cff', '#cccccc'];
+		const series = result.mean.map((values, channel) => ({ values, color: result.mean.length === 1 ? '#ffd400' : colors[channel] }));
+		const position = this.axisProfiler.axes().find(axis => axis.key === result.axisKey)?.value;
+		this.drawProfile(canvas, Float64Array.from({ length: result.size }, (_, i) => i), series,
+			['1', `${result.axisLabel} ${result.size}`], position);
+	}
+	/** Show the position a click on the plot points at. */
+	goToAxisProfile(canvas: HTMLCanvasElement, clientX: number): void {
+		const result = this.axisProfiler.result;
+		const axis = this.axisProfiler.axes().find(candidate => candidate.key === result?.axisKey);
+		if (!result || !axis || this.axisProfiler.running || axis.size !== result.size) return;
+		const bounds = canvas.getBoundingClientRect();
+		const x = (clientX - bounds.left) / bounds.width * canvas.width;
+		const fraction = (x - PLOT_PADDING.left) / (canvas.width - PLOT_PADDING.left - PLOT_PADDING.right);
+		const index = Math.round(Math.max(0, Math.min(1, fraction)) * (axis.size - 1));
+		if (axis.available?.(index) !== false) axis.go(index);
+	}
+	exportAxisProfile(): void {
+		const result = this.axisProfiler.result;
+		if (result) this.host.saveTextFile(`${this.baseName()}-along-${result.axisLabel.replace(/[^\w-]+/g, '_')}.csv`, axisProfileCsv(result), { open: true });
 	}
 	resultColumns() {
 		const calibration = this.host.getCalibration();
@@ -1150,6 +1198,7 @@ export interface MeasureModel {
     tool: MeasureTool; selected: Roi[]; rois: Roi[]; selectedIds: Set<string>;
     canUndo: boolean; canRedo: boolean; calibration: Calibration; pendingDistance: number;
     wandTolerance: number | null; brushRadius: number; hasSource: boolean; reduced: boolean;
+    axes: Pick<ProfileAxis, 'key' | 'label' | 'size' | 'value'>[]; measuringAxis: boolean; axisProfile: AxisProfiler['result'];
   };
 }
 export interface ThresholdMethodView { label: string; hint: string; value: string; active: boolean; disabled: boolean; spark?: number; computeMask: () => Promise<Uint8Array | null>; apply: () => void }
