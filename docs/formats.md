@@ -172,9 +172,12 @@ scene-referred float JPEG XR keeps its range and normalizes like an EXR rather
 than being flattened to 8-bit. Alpha stored as a separate plane in the
 container is decoded with the colour samples.
 
-JPEG XR's packed pixel formats — 5:6:5, 10:10:10, RGBE, the fixed-point layouts
-— are reported by name rather than guessed at; reading one as if it were plain
-samples would produce a plausible-looking wrong picture.
+The packed and fixed-point pixel formats are expanded to plain samples: 5:5:5
+and 5:6:5 to 8 bits, 10:10:10 to 0..1023, RGBE and the 16- and 32-bit fixed-point
+layouts to float, and black-and-white scans to 0 and 1. CMYK is shown as RGB,
+and files with up to eight measured channels keep them all. Alpha may be a
+separate plane or part of the image. A file that ends early shows the rows it
+holds and says how many; the packed YUV layouts are refused by name.
 
 ### GeoTIFF
 
