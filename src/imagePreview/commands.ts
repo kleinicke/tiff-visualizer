@@ -18,6 +18,7 @@ import { skippedFilesNote } from '../util/dicomManifest';
 import type { DatasetManifest } from '../../shared/dataset';
 import { normalizeRemoteImageUrl } from '../util/remoteImageUrl';
 import { parseUserNumber, userNumberError } from './userNumber';
+import { clearDownloads, pruneDownloads, storeDownload } from './urlDownloads';
 import { normalizeUrlHistory, rememberUrl, UrlHistoryCursor } from '../util/urlHistory';
 import {
 	filenameForDetectedFormat,
@@ -1232,11 +1233,8 @@ export function registerImagePreviewCommands(
 				// Downloads live under the extension's storage, not the user's
 				// workspace: nothing appears in their source tree, and the folder
 				// is the one place to look when clearing them out.
-				const folder = vscode.Uri.joinPath(context.globalStorageUri, 'downloads');
-				await vscode.workspace.fs.createDirectory(folder);
-				const storedName = detected ? filenameForDetectedFormat(name, detected) : name;
-				const uri = vscode.Uri.joinPath(folder, storedName);
-				await vscode.workspace.fs.writeFile(uri, bytes);
+				const uri = await storeDownload(context, parsed.toString(), detected ? filenameForDetectedFormat(name, detected) : name, bytes);
+				void pruneDownloads(context, uri);
 				return uri;
 			});
 
@@ -1250,6 +1248,12 @@ export function registerImagePreviewCommands(
 			vscode.window.showErrorMessage(`Could not open ${name}: ${message}`);
 			logCommand('openImageFromUrl', 'error', message);
 		}
+	}));
+
+	void pruneDownloads(context);
+	disposables.push(vscode.commands.registerCommand('tiffVisualizer.clearDownloadedImages', async () => {
+		logCommand('clearDownloadedImages', 'start');
+		logCommand('clearDownloadedImages', 'success', await clearDownloads(context));
 	}));
 
 	disposables.push(vscode.commands.registerCommand('tiffVisualizer.openDicomFolder', async (resource?: vscode.Uri) => {

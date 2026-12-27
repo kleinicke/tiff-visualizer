@@ -22,6 +22,8 @@
 - Step through Z and time in a channel composite without a grey flash of one channel in between, in OME-TIFF files too.
 - Show the objective, exposure, wavelengths and acquisition date of CZI files in the Metadata panel, and open CZI files with complex samples as their magnitude.
 - Step through the time bins of compressed SDT files without decompressing them again each time.
+- Keep images opened from a URL apart when they have the same name, and delete the downloaded copies after 30 days or beyond 1 GB. **Clear Downloaded Images…** deletes them at once.
+- Recover after a damaged file: a crashed decoder is replaced, and the memory a broken header made it reserve is given back instead of being kept until the tab closes.
 - Open NRRD (`.nrrd`), MetaImage (`.mha`) and MRC (`.mrc`, `.mrcs`, `.ccp4`) volumes, compressed ones too, with sliders for slices, time points and vector components. The voxel size reaches the scale bar and Measure, and the Metadata panel lists orientation and header fields.
 - Look at NIfTI, NRRD, MetaImage and MRC volumes in coronal and sagittal slices with the new **View** control. Slices far apart are drawn with their real proportions.
 - Play slices, frames and time points as a film with the play button beside their slider, in every format that has one. DICOM films start at their recorded speed.
@@ -41,6 +43,7 @@
 - Show the names of ND2 stage positions in their selector, and the depth, time or delay of the current plane beside the sliders of ND2, LIF, CZI and SDT files.
 - Open `.geotiff` files as TIFFs in VS Code, the browser viewer and JetBrains IDEs.
 - Open JPEG 2000 files above 50 megapixels, such as satellite bands and orthophotos, several times sooner: a reduced picture first, with full detail loaded where you zoom in.
+- Show map coordinates for georeferenced JPEG 2000 files, and take their pixel size for Measure and the scale bar.
 - Open JPEG XL images and JPEG XL-compressed TIFFs written by libjxl 0.12 or older that strictly conforming decoders reject, such as some lossless float32 depth maps.
 - Step through the frames of JPEG XL animations and multi-page files, and look at the depth, thermal, mask and other extra channels of a JPEG XL file with the new **Frame** and **Channel** controls.
 - Open JPEG XL files that are cut short, showing what is there; files with more than four extra channels; CMYK files; and integers of 17 to 24 bits with their stored values.
