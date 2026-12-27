@@ -2173,6 +2173,18 @@ impl SdtViews {
             .map(Into::into)
             .map_err(js_error)
     }
+
+    /// Photon counts per time bin, summed over rows of pixels (`y, x, length`).
+    pub fn curve(
+        &mut self,
+        data: &[u8],
+        options_json: &str,
+        spans: &[u32],
+    ) -> Result<Vec<f64>, JsValue> {
+        self.inner
+            .curve(data, options_json, spans)
+            .map_err(js_error)
+    }
 }
 
 // --- Parallel decoding, one strip or tile ROW per unit of work -------------

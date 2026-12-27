@@ -88,6 +88,7 @@ import { importedBlendMode } from './modules/document-blend-modes.js';
 import type { LayerInput } from './modules/layer-manager.js';
 import { LayersPanel } from './modules/layers-panel.js';
 import { PROJECTION_METHODS, PROJECTION_NAMES, readProjection, type PlaneProjection } from './modules/plane-projection.js';
+import { DecayPanel, type DecaySource } from './modules/decay-panel.js';
 import { loadChannelPlanes, omeChannelAxis, type ChannelAxis } from './modules/channel-axis.js';
 import { OmeAxis, omeCoordinatesToIfd, omeIfdToCoordinates, omeMissingPlaneMessage } from './modules/ome-tiff.js';
 import { installRangeDoubleClickReset, datasetAxisSignature } from './modules/range-controls.js';
@@ -954,6 +955,31 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		return plane;
 	}
 
+	/** The lifetime histograms behind the shown SDT image, if it has any. */
+	function decaySource(): DecaySource | null {
+		const processor = planeNavProcessor;
+		if (processor !== sdtProcessor || currentLoadFormat !== 'SDT') { return null; }
+		const { selectors, selectedIndices, binWidthNanoseconds, histogramBins } = processor?.metadata || {};
+		const raw = processor?._lastRaw;
+		// Only an image of histograms has the choice of views.
+		if (!raw || !(histogramBins > 1) || !selectors?.some((selector: { name: string }) => selector.name === 'Mode')) { return null; }
+		return {
+			key: `${currentResource()}|${selectedIndices.B}|${selectedIndices.C}`,
+			width: raw.width,
+			height: raw.height,
+			binWidth: Number(binWidthNanoseconds) || 1,
+			shownBin: selectedIndices.Mode === 2 ? selectedIndices.T : null,
+			curve: spans => processor.decayCurve(spans),
+			showBin: bin => {
+				planeSelection.indices = { ...planeSelection.indices, Mode: 2, T: bin };
+				requestPlaneReload();
+			},
+		};
+	}
+	const decayPanel = new DecayPanel({ source: decaySource, selectedRois: () => roiManager.selectedRois() });
+	roiManager.onChange(event => { if (!event.interactive) { decayPanel.selectionChanged(); } });
+	mouseHandler.onPixel = (x, y) => decayPanel.pointAt(x, y);
+
 	const roiOverlay = new RoiOverlay(roiManager, {
 		getImageElement: () => imageElement,
 		getSource: () => getMeasurementSource(),
@@ -1249,6 +1275,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		scalarPlaneCache = null;
 		refreshMeasureCalibration();
 		measurePanel.onImageChanged();
+		decayPanel.refresh();
 		// Channel planes belong to the image, but deinterleaving a 5120² RGB
 		// raster creates three additional full-size Float32Arrays (~300 MiB).
 		// Build them only for a feature that consumes them; opening the Channels
@@ -5589,6 +5616,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			if (hasCompositableChannels()) {
 				// Opens the panel at the Channels section, or unfolds it when the panel is already open.
 				displayItems.push(createMenuItem('Channels…', () => { channelsPanel.reveal('channels'); scheduleSaveState(); }));
+			}
+
+			if (decaySource()) {
+				inspectItems.push(createMenuItem(decayPanel.isVisible() ? 'Close Decay Curve' : 'Decay Curve…', () => decayPanel.toggle()));
 			}
 
 			if (planeSelection.projection) {

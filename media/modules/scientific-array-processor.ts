@@ -217,6 +217,12 @@ export class ScientificArrayProcessor extends PfmProcessor {
 		return this._lastRaw && this.config.workerFormat !== 'sdt' ? projectableAxes(this.metadata) : [];
 	}
 
+	/** SDT: photon counts per time bin at the shown block and channel, summed over rows of pixels (`y, x, length`). */
+	async decayCurve(curveSpans: Uint32Array): Promise<Float64Array> {
+		const decoded = await this.decodeAgain({ indices: this.metadata.selectedIndices, curveSpans });
+		return (decoded as unknown as { curve: Float64Array }).curve;
+	}
+
 	/** `shown` with its siblings along the projected axis, or `shown` itself without a projection. */
 	protected async _project(src: string, shown: ScientificDecodedImage, projection?: PlaneProjection): Promise<ScientificDecodedImage> {
 		if (!projection) { return shown; }

@@ -540,8 +540,12 @@ exactly carry no second copy.
   `B` control and open on their first image, and blocks that hold several
   detector channels add `C`. Decay curves and other blocks without an image
   are drawn as one row per curve. Uncompressed, ZIP- and LZ4-compressed blocks
-  are supported. Pixels without photons have no mean arrival time (NaN). Mean arrival is an exploratory visualization, not a fitted
-  fluorescence lifetime.
+  are supported. Pixels without photons have no mean arrival time (NaN).
+  Mean arrival is an exploratory visualization, not a fitted fluorescence
+  lifetime. **Decay Curve…** in the right-click menu plots the photons over
+  time of the pixel under the pointer, beside those of the selected ROIs or the
+  whole image, each scaled to its own peak. A click in the plot shows the image
+  at that time, and **Copy** puts the counts on the clipboard as CSV.
 
 See [datasets](./datasets.md) for navigation.
 
