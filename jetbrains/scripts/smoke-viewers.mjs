@@ -201,6 +201,8 @@ try {
         if (pixels.length !== window.__exportPixels.length || pixels.some((v, i) => v !== window.__exportPixels[i])) throw new Error('PNG export pixels differ from displayed image');
       }, bytes.toString('base64'));
       await page.evaluate(() => { window.__previousCanvas = document.querySelector('body > canvas:not(.measure-overlay)'); });
+      // PNGs share one gamma, so undo the one set above before opening the exported PNG.
+      await page.evaluate(() => window.scientificImageHost.adjust('gamma', [2.2, 2.2]));
       await page.locator('#web-file-input').setInputFiles(exported);
       // Opaque PNGs can remain a native image until the first pixel read.
       // Verify the replacement itself, including the deferred readback path.
