@@ -893,10 +893,7 @@ pub fn decode_jpeg_fast(data: &[u8]) -> Result<JpegResult, DecodeError> {
 /// and three would disagree with every other tag in the file. Passing the
 /// dataset's own SamplesPerPixel keeps the decode honest to the container.
 #[cfg(feature = "jpeg")]
-pub(crate) fn decode_jpeg_with_channels(
-    data: &[u8],
-    channels: u32,
-) -> Result<JpegResult, DecodeError> {
+pub fn decode_jpeg_with_channels(data: &[u8], channels: u32) -> Result<JpegResult, DecodeError> {
     let colorspace = match channels {
         1 => zune_jpeg::zune_core::colorspace::ColorSpace::Luma,
         3 => zune_jpeg::zune_core::colorspace::ColorSpace::RGB,

@@ -15,7 +15,7 @@ const wasmModule = name => compiled[name] ??= new WebAssembly.Module(fs.readFile
 const TIMEOUT_MS = 20_000;
 
 const BUNDLES = { png: 'pngDecodeWorker', layered: 'layeredDecodeWorker', other: 'decodeWorker' };
-const bundleOf = format => format.startsWith('png') ? 'png' : ['psd', 'psb', 'xcf', 'kra', 'ora'].includes(format) ? 'layered' : 'other';
+const bundleOf = format => format.startsWith('png') || format === 'jpeg' ? 'png' : ['psd', 'psb', 'xcf', 'kra', 'ora'].includes(format) ? 'layered' : 'other';
 
 export class DecodeWorker {
 	#workers = new Map();

@@ -35,7 +35,9 @@
 export type DecodeTiming = { name: string, durationMs: number };
 
 import type { CziTile } from './czi-tiles.js';
+import { exifOrientation, orientSamples } from './exif-orientation.js';
 import { requireSampleCount } from './sample-count.js';
+import { findJpegExifBlob } from './tiff-tag-utils.js';
 
 /** Where the decode ran, used only for the human-readable `decodedWith` tag. */
 export type DecodeContext = 'worker' | 'main';
@@ -327,6 +329,29 @@ export function decodeCodedJpegWithWasm(
 	const startedAt = performance.now();
 	const result = decodeJpegLosslessFast(new Uint8Array(buffer));
 	return assembleDecoded<Uint8Array | Uint16Array>(result, 'jpeg-lossless', context, startedAt, false);
+}
+
+/**
+ * The samples a browser-drawn JPEG stores, before any colour profile, turned
+ * upright as the browser shows them. `channels` is 1 or 3.
+ */
+export function decodeJpegSamplesWithWasm(
+	decodeJpegSamples: (bytes: Uint8Array, channels: number) => any,
+	buffer: ArrayBuffer,
+	channels: number,
+	context: DecodeContext,
+) {
+	const startedAt = performance.now();
+	const bytes = new Uint8Array(buffer);
+	const result = decodeJpegSamples(bytes, channels);
+	try {
+		const samples: Uint8Array = result.take_data_as_u8();
+		return {
+			...orientSamples(samples, result.width, result.height, channels, exifOrientation(findJpegExifBlob(bytes))),
+			decodedWith: tag('jpeg', context),
+			decodeTimings: [{ name: 'decode-jpeg-rust', durationMs: performance.now() - startedAt }],
+		};
+	} finally { result.free(); }
 }
 
 export function decodeJpegxrWithWasm(

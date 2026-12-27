@@ -4,6 +4,7 @@ import { afterGpuWork } from './webgl-sync.js';
 import { NormalizationHelper } from './normalization-helper.js';
 import { PerfTrace } from './perf-trace.js';
 import { getColormapLut } from './colormaps.js';
+import type { DisplayTransform } from './icc-display.js';
 
 /** Concrete typed-array types actually passed in as pixel data by callers. */
 type TypedPixelData = Uint8Array | Uint16Array | Float32Array;
@@ -20,6 +21,8 @@ interface PixelEncoding {
 	 * shader's arithmetic: a display colormap set on a colour image.
 	 */
 	exactColorTable?: { color: Uint8Array | Uint8ClampedArray; bits: 8 | 16 };
+	/** The file's colour profile, applied to the rendered bytes except a colormap's. */
+	displayTransform?: DisplayTransform;
 }
 
 export interface CanRenderParams extends PixelEncoding {
@@ -168,6 +171,9 @@ export class WebGL2FloatRenderer {
 	/** R8UI, 256 texels per row: output byte per sample value (see `exactColorTable`). */
 	tableTexture: WebGLTexture | null;
 	tableSource: Uint8Array | Uint8ClampedArray | null;
+	/** RGBA32F, 256 texels: `DisplayTransform.curves`. */
+	profileTexture: WebGLTexture | null;
+	profileSource: Float32Array | null;
 	vao: WebGLVertexArrayObject | null;
 	textureData: TypedPixelData | null;
 	textureFormat: TextureFormat;
@@ -202,6 +208,8 @@ export class WebGL2FloatRenderer {
 		this.colormapTexture = null;
 		this.tableTexture = null;
 		this.tableSource = null;
+		this.profileTexture = null;
+		this.profileSource = null;
 		this.vao = null;
 		this.textureData = null;
 		this.textureFormat = '';
@@ -288,6 +296,7 @@ export class WebGL2FloatRenderer {
 			this._uploadTextureIfNeeded(params.data, params.width, params.height, textureFormat);
 			this._uploadColormapIfNeeded(params.settings?.displayColormap || 'none');
 			this._uploadTableIfNeeded(params.exactColorTable);
+			this._uploadProfileIfNeeded(params.displayTransform);
 			this._draw(params);
 			PerfTrace.mark('render-webgl');
 			if (this.pendingUploadCheck) { this._scheduleUploadCheck(params); }
@@ -341,6 +350,7 @@ export class WebGL2FloatRenderer {
 			if (this.dummyUintTexture) { gl.deleteTexture(this.dummyUintTexture); }
 			if (this.colormapTexture) { gl.deleteTexture(this.colormapTexture); }
 			if (this.tableTexture) { gl.deleteTexture(this.tableTexture); }
+			if (this.profileTexture) { gl.deleteTexture(this.profileTexture); }
 			if (this.program) { gl.deleteProgram(this.program); }
 			if (this.premultiplyProgram) { gl.deleteProgram(this.premultiplyProgram); }
 			if (this.vao) { gl.deleteVertexArray(this.vao); }
@@ -357,6 +367,8 @@ export class WebGL2FloatRenderer {
 		this.colormapTexture = null;
 		this.tableTexture = null;
 		this.tableSource = null;
+		this.profileTexture = null;
+		this.profileSource = null;
 		this.vao = null;
 		this.textureData = null;
 		this.textureFormat = '';
@@ -625,6 +637,19 @@ export class WebGL2FloatRenderer {
 		this.tableSource = table.color;
 	}
 
+	_uploadProfileIfNeeded(transform: DisplayTransform | undefined): void {
+		if (!transform || this.profileSource === transform.curves) { return; }
+		const gl = this.gl as WebGL2RenderingContext;
+		this.profileTexture ??= gl.createTexture();
+		gl.activeTexture(gl.TEXTURE4);
+		gl.bindTexture(gl.TEXTURE_2D, this.profileTexture);
+		gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+		gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 256, 1, 0, gl.RGBA, gl.FLOAT, transform.curves);
+		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+		this.profileSource = transform.curves;
+	}
+
 	_uploadColormapIfNeeded(colormapName: string): void {
 		if (!colormapName || colormapName === 'none') {
 			this.colormapName = 'none';
@@ -712,6 +737,14 @@ export class WebGL2FloatRenderer {
 		gl.activeTexture(gl.TEXTURE3);
 		gl.bindTexture(gl.TEXTURE_2D, this.tableTexture);
 		gl.uniform1i(gl.getUniformLocation(program, 'u_table'), 3);
+		// A sampler must not share a unit with one of another type, used or not.
+		gl.uniform1i(gl.getUniformLocation(program, 'u_profileCurves'), 4);
+		gl.activeTexture(gl.TEXTURE4);
+		gl.bindTexture(gl.TEXTURE_2D, params.displayTransform ? this.profileTexture : this.dummyFloatTexture);
+		gl.uniform1i(gl.getUniformLocation(program, 'u_useProfile'), params.displayTransform ? 1 : 0);
+		if (params.displayTransform) {
+			gl.uniformMatrix3fv(gl.getUniformLocation(program, 'u_profileMatrix'), false, params.displayTransform.matrix);
+		}
 		gl.uniform1f(gl.getUniformLocation(program, 'u_min'), displayMin);
 		gl.uniform1f(gl.getUniformLocation(program, 'u_invRange'), range > 0 ? 1.0 / range : 0.0);
 		gl.uniform1f(gl.getUniformLocation(program, 'u_gammaExponent'), gammaExponent);
@@ -843,6 +876,10 @@ uniform bool u_hasNodata;
 // A display-only inversion paints u_pivot - v (see white-is-zero.ts).
 uniform bool u_mirror;
 uniform float u_pivot;
+// Tone curves and matrix of the file's colour profile; see icc-display.ts.
+uniform bool u_useProfile;
+uniform sampler2D u_profileCurves;
+uniform mat3 u_profileMatrix;
 // Three-channel data stored three texels wide per pixel (see the upload).
 uniform bool u_packedRgb;
 uniform bool u_rgbe;
@@ -905,7 +942,7 @@ float applyGamma(float value) {
 	}
 	return normalized;
 }
-void main() {
+void shade() {
 	vec2 texCoord = u_flipY ? vec2(v_texCoord.x, 1.0 - v_texCoord.y) : v_texCoord;
 	if (u_renderMode == 2 || u_renderMode == 4) {
 		vec3 sampleRgb = u_renderMode == 2
@@ -979,6 +1016,17 @@ void main() {
 	// Hardware conversion may round intermediate values differently.
 	float byteValue = floor(normalized * 255.0 + 0.5);
 	outColor = vec4(vec3(byteValue / 255.0), 1.0);
+}
+void main() {
+	shade();
+	bool scalar = u_renderMode == 2 || u_renderMode == 4 || (u_useColormap && u_renderMode < 2);
+	if (!u_useProfile || scalar) { return; }
+	ivec3 k = ivec3(floor(outColor.rgb * 255.0 + 0.5));
+	vec3 linear = clamp(u_profileMatrix * vec3(
+		texelFetch(u_profileCurves, ivec2(k.r, 0), 0).r,
+		texelFetch(u_profileCurves, ivec2(k.g, 0), 0).g,
+		texelFetch(u_profileCurves, ivec2(k.b, 0), 0).b), 0.0, 1.0);
+	outColor.rgb = mix(12.92 * linear, 1.055 * pow(linear, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, linear));
 }`);
 	}
 
