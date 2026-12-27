@@ -754,6 +754,7 @@ mod tests {
             y_shrink_factor: 1,
             x_resolution_shrink_factor: 1,
             y_resolution_shrink_factor: 1,
+            region: None,
         };
 
         assert_eq!(size_data.image_width(), 1280);

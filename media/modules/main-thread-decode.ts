@@ -161,7 +161,7 @@ export async function decodeJp2Local(buffer: ArrayBuffer, options: Record<string
 	const { initCodecDecoder } = await import('./codec-wasm-wrapper.js');
 	const { decodeJpeg2000BlocksParallel } = await import('./strip-parallel-decode.js');
 	const startedAt = performance.now();
-	const parallel = await decodeJpeg2000BlocksParallel(buffer, jpeg2000View(options));
+	const parallel = await decodeJpeg2000BlocksParallel(buffer, { view: jpeg2000View(options) });
 	if (parallel) {
 		const { decoded } = parallel;
 		decoded.decodeTimings = [

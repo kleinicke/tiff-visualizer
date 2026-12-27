@@ -1267,12 +1267,18 @@ export function minParallelJpeg2000Bytes(): number {
  * decodes in one call. What the decoder itself refuses is thrown, because the
  * one call would only refuse it again.
  */
-export async function decodeJpeg2000BlocksParallel(buffer: ArrayBuffer, view?: number, dicom?: { header: Uint8Array; frameIndex: number }): Promise<{
+export async function decodeJpeg2000BlocksParallel(buffer: ArrayBuffer, options: {
+	view?: number;
+	/** Halvings of the picture. */
+	reduction?: number;
+	dicom?: { header: Uint8Array; frameIndex: number };
+} = {}): Promise<{
 	decoded: any;
 	workers: number;
 	slowestWorkerMs: number;
 	finishMs: number;
 } | null> {
+	const { view, reduction, dicom } = options;
 	if (buffer.byteLength < minParallelJpeg2000Bytes()) { return null; }
 	try {
 		const { codecWasmModule } = await import('./codec-wasm-wrapper.js');
@@ -1285,7 +1291,7 @@ export async function decodeJpeg2000BlocksParallel(buffer: ArrayBuffer, view?: n
 		// Every worker reads the whole codestream; each gets its own copy.
 		shares = await Promise.all(Array.from({ length: parts }, (_, part) => {
 			const blob = buffer.slice(0);
-			return codecPool.run({ kind: 'jp2-blocks', blob, part, parts, view }, [blob], part);
+			return codecPool.run({ kind: 'jp2-blocks', blob, part, parts, view, reduction }, [blob], part);
 		}));
 	} catch (error) {
 		if (isJpeg2000Refusal(error)) { throw error; }
@@ -1307,7 +1313,7 @@ export async function decodeJpeg2000BlocksParallel(buffer: ArrayBuffer, view?: n
 		// The shares move on to the finishing worker without a copy here.
 		const blob = buffer.slice(0);
 		const shareBuffers = shares.map(share => share.coefficients.buffer);
-		finished = await codecPool.run({ kind: 'jp2-finish', blob, parts: shareBuffers, view, dicom }, [blob, ...shareBuffers], 0);
+		finished = await codecPool.run({ kind: 'jp2-finish', blob, parts: shareBuffers, view, reduction, dicom }, [blob, ...shareBuffers], 0);
 	} catch (error) {
 		if (isJpeg2000Refusal(error)) { throw error; }
 		console.warn('[StripPool] JPEG 2000 finish failed, decoding in one call:', error);

@@ -3,6 +3,8 @@
 //! channel.
 
 use jxl::api::JxlBitDepth;
+use std::borrow::Cow;
+use std::io::Read;
 
 /// A bare JPEG XL codestream starts with these two bytes.
 const CODESTREAM_SIGNATURE: [u8; 2] = [0xff, 0x0a];
@@ -26,6 +28,31 @@ pub(crate) struct Boxes<'a> {
     codestream: &'a [u8],
     /// Holds what it takes to restore the JPEG file it was made from.
     pub from_jpeg: bool,
+    /// The first Exif box, and whether it is compressed.
+    exif: Option<(&'a [u8], bool)>,
+}
+
+/// More than any camera writes; a damaged or hostile box may unpack to far more.
+const MAX_EXIF_BYTES: u64 = 16 << 20;
+
+impl Boxes<'_> {
+    /// The Exif data from its TIFF header on.
+    pub(crate) fn exif(&self) -> Option<Vec<u8>> {
+        let (content, compressed) = self.exif?;
+        let content = if compressed {
+            let mut unpacked = Vec::new();
+            let stream = brotli_decompressor::Decompressor::new(content, 4096);
+            // What comes before damage is still worth reading.
+            let _ = stream.take(MAX_EXIF_BYTES).read_to_end(&mut unpacked);
+            Cow::Owned(unpacked)
+        } else {
+            Cow::Borrowed(content)
+        };
+        // The box starts with how far behind these four bytes the header is.
+        let (skip, rest) = content.split_first_chunk::<4>()?;
+        let start = usize::try_from(u32::from_be_bytes(*skip)).ok()?;
+        rest.get(start..).map(<[u8]>::to_vec)
+    }
 }
 
 pub(crate) fn read_boxes(data: &[u8]) -> Boxes<'_> {
@@ -63,6 +90,11 @@ pub(crate) fn read_boxes(data: &[u8]) -> Boxes<'_> {
                 boxes.codestream = &content[4..];
             }
             b"jbrd" => boxes.from_jpeg = true,
+            b"Exif" if boxes.exif.is_none() => boxes.exif = Some((content, false)),
+            // A compressed box starts with the kind it had.
+            b"brob" if boxes.exif.is_none() && content.starts_with(b"Exif") => {
+                boxes.exif = Some((&content[4..], true));
+            }
             _ => {}
         }
         rest = &rest[size..];

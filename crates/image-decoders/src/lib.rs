@@ -2563,12 +2563,41 @@ pub fn decode_jpegxr_fast(data: &[u8]) -> Result<DecodedArray, DecodeError> {
 /// Sentinel-2 band is 12 bits stored in 16, and normalizing it against the
 /// storage width would render it at a sixteenth brightness.
 ///
-/// A file with more than four components is shown a part at a time: `view` 0
-/// is components 1 to 3 as colours, `view` n component n, and `None` whichever
-/// suits the file. The metadata's selector lists them. Others ignore `view`.
+/// # Errors
+///
+/// When the file is not JPEG 2000 or cannot be shown.
 #[cfg(feature = "jpeg2000")]
-pub fn decode_jpeg2000_fast(data: &[u8], view: Option<u32>) -> Result<DecodedArray, DecodeError> {
-    Ok(formats::jpeg2000::decode_jpeg2000_impl(data, view)?.into())
+pub fn decode_jpeg2000_fast(
+    data: &[u8],
+    request: Jpeg2000Request,
+) -> Result<DecodedArray, DecodeError> {
+    Ok(formats::jpeg2000::decode_jpeg2000_impl(data, request)?.into())
+}
+
+/// What to decode of a standalone JPEG 2000 file. The default is all of it.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Jpeg2000Request {
+    /// What to show of a file with more than four components: 0 is components
+    /// 1 to 3 as colours, n component n, and `None` whichever suits the file.
+    /// The metadata's selector lists them. Other files ignore it.
+    pub view: Option<u32>,
+    /// How often to halve the picture, by leaving out its finest wavelet
+    /// levels; at most as often as [`jpeg2000_layout`] says.
+    pub reduction: u8,
+    /// Only this x, y, width and height, in pixels of the reduced picture.
+    /// The samples are those of the whole decode.
+    pub region: Option<[u32; 4]>,
+}
+
+/// Width, height, and how often the picture can be halved by
+/// [`Jpeg2000Request::reduction`]; 0 when it can only be decoded whole.
+///
+/// # Errors
+///
+/// As [`decode_jpeg2000_fast`].
+#[cfg(feature = "jpeg2000")]
+pub fn jpeg2000_layout(data: &[u8]) -> Result<(u32, u32, u8), DecodeError> {
+    formats::jpeg2000::jpeg2000_layout_impl(data)
 }
 
 /// One share of a standalone JPEG 2000 file's code blocks, entropy-decoded:
@@ -2589,15 +2618,15 @@ pub fn jpeg2000_code_block_part(
     data: &[u8],
     part: u32,
     parts: u32,
-    view: Option<u32>,
+    request: Jpeg2000Request,
 ) -> Result<Vec<f32>, DecodeError> {
     #[cfg(feature = "jpeg2000")]
     {
-        formats::jpeg2000::jpeg2000_code_block_part_impl(data, part, parts, view)
+        formats::jpeg2000::jpeg2000_code_block_part_impl(data, part, parts, request)
     }
     #[cfg(not(feature = "jpeg2000"))]
     {
-        let _ = (data, part, parts, view);
+        let _ = (data, part, parts, request);
         Err(formats::external_codec::needed(
             "JPEG 2000",
             "A JPEG 2000 file",
@@ -2617,7 +2646,7 @@ pub fn decode_jpeg2000_from_parts(
     data: &[u8],
     coefficients: Vec<f32>,
     part_lengths: &[usize],
-    view: Option<u32>,
+    request: Jpeg2000Request,
 ) -> Result<DecodedArray, DecodeError> {
     #[cfg(feature = "jpeg2000")]
     {
@@ -2625,13 +2654,13 @@ pub fn decode_jpeg2000_from_parts(
             data,
             coefficients,
             part_lengths,
-            view,
+            request,
         )?
         .into())
     }
     #[cfg(not(feature = "jpeg2000"))]
     {
-        let _ = (data, coefficients, part_lengths, view);
+        let _ = (data, coefficients, part_lengths, request);
         Err(formats::external_codec::needed(
             "JPEG 2000",
             "A JPEG 2000 file",
