@@ -139,11 +139,14 @@ async function main() {
 			const data = bits === 8 ? result.take_data_as_u8() : result.take_data_as_u16();
 			assert.ok(data instanceof Carrier);
 			assert.deepStrictEqual(Float32Array.from(data), samples, `${kase.id}: narrowed samples`);
-			const again = decodeWith(module, kase), target = new Carrier(samples.length + 3);
-			again.narrow_integers();
-			if (bits === 8) { again.copy_data_as_u8_into(target); } else { again.copy_data_as_u16_into(target); }
-			assert.deepStrictEqual(target.subarray(0, samples.length), data, `${kase.id}: narrowed samples copied`);
-			again.free();
+			// The JPEG XL module only hands samples over.
+			if (module !== jxlMod) {
+				const again = decodeWith(module, kase), target = new Carrier(samples.length + 3);
+				again.narrow_integers();
+				if (bits === 8) { again.copy_data_as_u8_into(target); } else { again.copy_data_as_u16_into(target); }
+				assert.deepStrictEqual(target.subarray(0, samples.length), data, `${kase.id}: narrowed samples copied`);
+				again.free();
+			}
 			narrowed.add(bits);
 		}
 		result.free();

@@ -141,7 +141,7 @@ export interface Calibration {
 	pixelDepth?: number;
 	unit: string;
 	/** Where these numbers came from, shown in the panel and exported. */
-	origin: 'none' | 'tiff-resolution' | 'ome' | 'dicom' | 'dicom-detector' | 'dicom-scanned' | 'czi' | 'nd2' | 'lif' | 'volume' | 'manual' | 'imported';
+	origin: 'none' | 'tiff-resolution' | 'tiff-metadata' | 'ome' | 'dicom' | 'dicom-detector' | 'dicom-scanned' | 'czi' | 'nd2' | 'lif' | 'volume' | 'manual' | 'imported';
 	/** The file format's name, for a `volume` origin. */
 	format?: string;
 }
@@ -182,6 +182,8 @@ export interface MeasurementSource {
 	typeMin?: number;
 	/** GDAL no-data value: such samples are excluded from statistics. */
 	nodataValue?: number;
+	/** PET: the standardised uptake value (SUV) of a sample is this times it. */
+	uptakeFactor?: number;
 	/**
 	 * Channels the file stores when `channels` is a browser's RGBA expansion
 	 * of grey (1), grey and alpha (2) or RGB (3); see `storedSamples`.

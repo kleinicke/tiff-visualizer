@@ -266,7 +266,10 @@ impl<'a> Source<'a> {
         number(&mut fields, "components", image.num_components() as f64);
 
         let mut color_space = image.color_space_name();
-        if let Some(profile) = image.icc_profile().and_then(icc_description) {
+        if let Some(profile) = image
+            .icc_profile()
+            .and_then(super::scientific_common::icc_description)
+        {
             color_space = format!("{color_space} ({profile})");
         }
         if is_cmyk {
@@ -453,43 +456,4 @@ fn samples(raw: &RawBitmap) -> Vec<f32> {
             .map(|b| i32::from_le_bytes(*b) as f32)
             .collect(),
     }
-}
-
-/// The profile's name out of its description tag.
-fn icc_description(profile: &[u8]) -> Option<String> {
-    let word = |at: usize| -> Option<usize> {
-        let bytes = profile.get(at..at + 4)?;
-        Some(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize)
-    };
-    let count = word(128)?.min(100);
-    let entry = (0..count)
-        .map(|i| 132 + i * 12)
-        .find(|&at| profile.get(at..at + 4) == Some(b"desc"))?;
-    let start = word(entry + 4)?;
-    let name = match profile.get(start..start.checked_add(4)?)? {
-        // Version 2: a length and ASCII.
-        b"desc" => {
-            let length = word(start + 8)?;
-            let from = start + 12;
-            let bytes = profile.get(from..from.checked_add(length)?)?;
-            bytes.iter().map(|b| *b as char).collect::<String>()
-        }
-        // Version 4: records of UTF-16, of which the first will do.
-        b"mluc" => {
-            let length = word(start + 20)?;
-            let from = start.checked_add(word(start + 24)?)?;
-            let bytes = profile.get(from..from.checked_add(length)?)?;
-            let units: Vec<u16> = bytes
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|b| u16::from_be_bytes(*b))
-                .collect();
-            String::from_utf16_lossy(&units)
-        }
-        _ => return None,
-    };
-    let name = name.trim_end_matches('\0').trim();
-    let printable = !name.is_empty() && name.chars().all(|c| !c.is_control());
-    printable.then(|| name.chars().take(100).collect())
 }

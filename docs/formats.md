@@ -28,7 +28,7 @@
 | ORA / KRA / PSD / PSB / XCF / Affinity | Yes | PSD/PSB | No | PSD/PSB | Previews, and layer composition where supported — see [layers](./layers.md) |
 
 File extensions registered by the extension:
-`tif tiff tf2 tf8 btf geotiff exr pfm phm pf4 npy npz nii nii.gz mha mrc mrcs ccp4 ppm pgm pbm pnm pam hdr tga icb vda rgb rgba sgi bw jxl jxr wdp hdp
+`tif tiff tf2 tf8 btf geotiff svs qptiff scn stk lsm exr pfm phm pf4 npy npz nii nii.gz mha mrc mrcs ccp4 ppm pgm pbm pnm pam hdr tga icb vda rgb rgba sgi bw jxl jxr wdp hdp
 jp2 jpf jpx j2k j2c jpc jph jhc jls fits fit fts fz ftz fits.gz fit.gz fts.gz dcm dicom nc nc4 cdf czi nd2 lif sdt ora
 kra krz psd psb xcf afphoto afdesign afpub af` open automatically, as do the gzip-compressed
 `tif.gz tiff.gz exr.gz pfm.gz ppm.gz pgm.gz pbm.gz pam.gz npy.gz nc.gz dcm.gz mrc.gz` (up to 1 GiB unpacked) and
@@ -83,7 +83,12 @@ cannot yet handle. Handles horizontal and floating-point predictors, tiled and
 stripped layouts, both planar configurations, multi-channel data, integer
 samples of 1 to 32 and 64 bits, signed or unsigned, and floating-point samples
 of 16, 32 and 64 bits, in every combination. Big TIFF (`tf8`, `btf`) is
-included. Tiles that a sparse GeoTIFF never wrote read as zeros, and byte counts
+included, and so are the TIFF files of slide scanners and microscopes: Aperio
+`svs`, Akoya `qptiff`, Leica `scn`, MetaMorph `stk` and Zeiss `lsm`. The pixel
+size that Aperio, Leica, Philips, MetaMorph and Zeiss write into their own
+metadata sets the measurement scale. A stack with a directory for its first
+plane only, as ImageJ writes above 4 GB, shows all its planes. Tiles that a
+sparse GeoTIFF never wrote read as zeros, and byte counts
 that a writer left out are worked out from the file.
 
 Gray, RGB and multi-band samples keep their stored values. Palette, YCbCr, CMYK
@@ -136,8 +141,8 @@ tifffile's `subifds` do. Large files that hold several pages or levels are read
 in parts, so only the image on screen is loaded.
 
 Large single-page grayscale TIFFs can open without stored overviews. The
-viewer generates a preview for supported unsigned 8-bit, unsigned 16-bit and
-float32 images when either side exceeds 32,767 pixels or the image exceeds
+viewer generates a preview for signed and unsigned integer and floating-point
+images of 8 to 64 bits when either side exceeds 32,767 pixels or the image exceeds
 268,435,456 pixels. Float32 images also use this path above 130 megapixels.
 This requires upright, black-is-zero data with independently decodable strips
 or tiles of at most 8 million pixels. Contiguous uncompressed strips can be
@@ -446,7 +451,11 @@ exactly carry no second copy.
   Values are the physical ones: Rescale Slope and Intercept, per frame in
   enhanced multi-frame files, a Modality LUT, or the scaling of a dose grid.
   The pixel readout adds the unit the file states, such as `HU`, `Bq/ml` or
-  `Gy`. Pixel Padding stays readable but does not count in the automatic range,
+  `Gy`. For PET images in `Bq/ml` it adds the standardised uptake value (SUV,
+  by body weight), as do the statistics of a selected ROI. The stored values stay
+  as they are. The metadata panel shows the factor and what it was computed
+  from, or what the file leaves out, which is common in anonymised files.
+  Pixel Padding stays readable but does not count in the automatic range,
   the histogram or measurements. Measurements take their scale from Pixel
   Spacing, the 2D regions of an ultrasound image, or the detector or film
   scanner spacing.
@@ -514,6 +523,14 @@ exactly carry no second copy.
   of the shown plane (LIF). A large file opens without being read whole, and
   stepping through planes reads only each new plane.
 
+  **Projections.** In CZI, ND2, LIF and FITS files, the right-click menu has
+  **Maximum Projection over Z** (or over T, a detector axis, ...). It shows all
+  planes of the axis as one picture; the axis' slider turns into a list with
+  mean, sum and minimum, and **Single planes** to go back. Values, histogram and
+  measurements are those of the projection, and a channel composite projects
+  every channel. Planes missing from the file are left out and counted in the
+  controls. Mosaics too large to hold whole cannot be projected.
+
 - **CZI** — Zeiss microscopy (ZISRAW). Each plane is stored as its own
   subblock, so the overlay gives one slider per non-spatial axis (Z, C, T, ...)
   and mosaic tiles are assembled into the full frame. Arrow keys step through Z
@@ -538,8 +555,12 @@ exactly carry no second copy.
   `B` control and open on their first image, and blocks that hold several
   detector channels add `C`. Decay curves and other blocks without an image
   are drawn as one row per curve. Uncompressed, ZIP- and LZ4-compressed blocks
-  are supported. Pixels without photons have no mean arrival time (NaN). Mean arrival is an exploratory visualization, not a fitted
-  fluorescence lifetime.
+  are supported. Pixels without photons have no mean arrival time (NaN).
+  Mean arrival is an exploratory visualization, not a fitted fluorescence
+  lifetime. **Decay Curve…** in the right-click menu plots the photons over
+  time of the pixel under the pointer, beside those of the selected ROIs or the
+  whole image, each scaled to its own peak. A click in the plot shows the image
+  at that time, and **Copy** puts the counts on the clipboard as CSV.
 
 See [datasets](./datasets.md) for navigation.
 
@@ -604,16 +625,27 @@ it needs. A file that uses none of them never pays for any of it.
 
 Decoded by [jxl-rs](https://github.com/libjxl/jxl-rs) at the file's own sample
 type: an 8-bit `.jxl` arrives as 8-bit, a 16-bit one as 16-bit, and a float one
-as float32 with its range intact. Greyscale and RGB are supported, with or
-without alpha; the first frame of an animation is shown.
+as float32 with its range intact. Integers of 17 to 24 bits keep their exact
+values. Animations and multi-page files have a **Frame** control, which plays
+at the file's own speed, and files with more than colour in them, such as a
+depth map, a thermal image or a mask, a **Channel** control. An integer
+picture shows in the colours of its profile, while the readout keeps
+the stored values; PQ and HLG pictures are drawn as they are stored. CMYK files
+are shown as RGB without their profile. Alpha that is premultiplied in an
+integer file is divided out; a float file keeps its stored values and is shown
+on black.
+
+A file that is cut short shows the parts and the sharpness that arrived, with a
+notice. What is missing is 0, or NaN in a float file.
 
 Its decoder is a **separate WebAssembly module** from the one every other
 format shares, downloaded the first time you open a `.jxl` or a TIFF/DICOM
 declaring JPEG XL, and never otherwise
 — it is large enough that carrying it in the main module would slow down every
 TIFF open to no purpose. TIFF compressions 50002 and 52546 and DICOM transfer syntaxes
-`.4.110`, `.4.111`, and `.4.112` retry the complete container through this
-module, preserving page, metadata, sample-type, and Bits Stored handling.
+`.4.110`, `.4.111`, and `.4.112` decode with this module in the same background
+worker, preserving page, metadata, sample-type, and Bits Stored handling. TIFF
+blocks with extra bands, half floats and 9 to 15 bits are read as well.
 
 ### Layered documents
 

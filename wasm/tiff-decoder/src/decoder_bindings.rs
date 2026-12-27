@@ -705,6 +705,14 @@ impl TiffRegionJs {
     pub fn take_data_as_f32(&mut self) -> Vec<f32> {
         std::mem::take(&mut self.inner.data_f32)
     }
+    #[wasm_bindgen(getter)]
+    pub fn has_exact(&self) -> bool {
+        !self.inner.exact.is_empty()
+    }
+    /// The stored samples, as `TiffResult::take_exact_bytes`.
+    pub fn take_exact_bytes(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.inner.exact)
+    }
 }
 
 #[wasm_bindgen]
@@ -2182,6 +2190,18 @@ impl SdtViews {
             .map(Into::into)
             .map_err(js_error)
     }
+
+    /// Photon counts per time bin, summed over rows of pixels (`y, x, length`).
+    pub fn curve(
+        &mut self,
+        data: &[u8],
+        options_json: &str,
+        spans: &[u32],
+    ) -> Result<Vec<f64>, JsValue> {
+        self.inner
+            .curve(data, options_json, spans)
+            .map_err(js_error)
+    }
 }
 
 // --- Parallel decoding, one strip or tile ROW per unit of work -------------
@@ -2696,6 +2716,31 @@ pub fn remote_tiff_index_values(
 #[wasm_bindgen]
 pub fn remote_tiff_page_directory(facts: &[f64]) -> String {
     core::remote_tiff_page_directory(facts)
+}
+
+/// Planes that follow a single directory: how many it says there are, and the
+/// bytes of a strip and of a plane. Empty for an ordinary page.
+#[wasm_bindgen]
+pub fn remote_tiff_stack_planes(
+    header: &[u8],
+    ifd: &[u8],
+    values: &[u8],
+) -> Result<Vec<f64>, JsValue> {
+    let stack = core::remote_tiff_stack_planes(header, ifd, values).map_err(js_error)?;
+    Ok(stack.map_or(Vec::new(), Vec::from))
+}
+
+/// How many planes of that stack the file holds, or 0 when they are not there.
+#[wasm_bindgen]
+pub fn remote_tiff_stack_planes_held(
+    stack: &[f64],
+    offsets: &[f64],
+    counts: &[f64],
+    file_size: f64,
+) -> f64 {
+    stack.try_into().map_or(0.0, |stack| {
+        core::remote_tiff_stack_planes_held(stack, offsets, counts, file_size)
+    })
 }
 
 /// The start of a TIFF holding one page, or a window of its blocks. `window`

@@ -84,6 +84,7 @@ declare module '*/wasm/tiff-wasm.js' {
     export class SdtViews {
         constructor();
         decode(data: Uint8Array, options: string): any;
+        curve(data: Uint8Array, options: string, spans: Uint32Array): Float64Array;
         free(): void;
     }
     export const decode_pfm_fast: any;
@@ -104,6 +105,8 @@ declare module '*/wasm/tiff-wasm.js' {
 	export const remote_tiff_page_directory: any;
 	export const remote_tiff_page_head: any;
 	export const remote_tiff_metadata_file: any;
+	export const remote_tiff_stack_planes: any;
+	export const remote_tiff_stack_planes_held: any;
 	export const remote_tiff_ifd: any;
 	export const remote_tiff_index_values: any;
 	export const decode_tiff_region: any;
@@ -144,12 +147,12 @@ declare module '*/wasm/tiff-wasm.js' {
 
 // The JPEG XL decoder is a SEPARATE wasm-pack module (media/wasm/jxl-wasm.js),
 // built by `npm run build:wasm:jxl`. It is imported statically so esbuild
-// inlines the glue, but its ~2.2 MB payload is only fetched when `init` is
+// inlines the glue, but its ~2.8 MB payload is only fetched when `init` is
 // called for standalone or TIFF/DICOM-embedded JPEG XL.
 declare module '*/wasm/jxl-wasm.js' {
     const initJxlWasm: any;
     export default initJxlWasm;
-    export const decode_jxl_fast: any;
+    export const decode_jxl_plane: any;
     export const decode_dicom_fast: any;
     export const dicom_jpeg2000_frame: any;
     export const decode_dicom_ranged: any;
@@ -181,6 +184,8 @@ declare module '*/wasm/codec-wasm.js' {
 	export const remote_tiff_page_directory: any;
 	export const remote_tiff_page_head: any;
 	export const remote_tiff_metadata_file: any;
+	export const remote_tiff_stack_planes: any;
+	export const remote_tiff_stack_planes_held: any;
 	export const remote_tiff_ifd: any;
 	export const remote_tiff_index_values: any;
     export const decode_dicom_fast: any;

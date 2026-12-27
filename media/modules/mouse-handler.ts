@@ -149,6 +149,9 @@ export class MouseHandler {
 		element.addEventListener('mouseleave', (e) => this._handleMouseLeave(e));
 	}
 
+	/** Told the pixel under the pointer, for a panel that follows it. */
+	onPixel: ((x: number, y: number) => void) | null = null;
+
 	/**
 	 * Handle mouse enter event
 	 * @private
@@ -162,6 +165,7 @@ export class MouseHandler {
 	/** Publish the pixel currently under a viewport-space pointer position. */
 	private _publishAtPointer(e: Pick<MouseEvent, 'clientX' | 'clientY'>): void {
 		if (!this.imageElement) { return; }
+		if (this.onPixel) { const position = this._pixelPosition(e); if (position) { this.onPixel(position.x, position.y); } }
 		if (this._storedValuesOnly) {
 			const position = this._pixelPosition(e);
 			if (!position) {
@@ -473,7 +477,10 @@ export class MouseHandler {
 		const image = this.getActiveImage();
 		const value = image?.readPixel(x, y, naturalWidth, naturalHeight);
 		if (value) {
-			if (!showModified || image.pixelDisplay === 'native') return image.unit ? `${value} ${image.unit}` : value;
+			if (!showModified || image.pixelDisplay === 'native') {
+				const uptake = image.uptakeFactor ? `  SUV ${(Number(value) * image.uptakeFactor).toFixed(2)}` : '';
+				return image.unit ? `${value} ${image.unit}${uptake}` : value;
+			}
 			// TIFF extra samples are not colour values; preserve their labels.
 			const extra = image.pixelDisplay === 'tiff' && /^(\S+) (α|C2):(\S+)$/.exec(value);
 			if (extra) return `${paddedSampleText(this._applyGammaBrightness(Number(extra[1])))} ${extra[2]}:${extra[3]}`;

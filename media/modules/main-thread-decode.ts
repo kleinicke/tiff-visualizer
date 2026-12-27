@@ -99,9 +99,9 @@ export async function decodeNpyLocal(buffer: ArrayBuffer) {
  * JPEG XL. This one does NOT go through `requireWasm`: its decoder is a
  * separate module (see `jxl-wasm-wrapper.ts`), initialized on first use.
  */
-export async function decodeJxlLocal(buffer: ArrayBuffer) {
+export async function decodeJxlLocal(buffer: ArrayBuffer, options: Record<string, any> = {}) {
 	const wasm = await initJxlDecoder();
-	return decodeJxlWithWasm(wasm.decode_jxl_fast, buffer, 'main');
+	return decodeJxlWithWasm(wasm.decode_jxl_plane, buffer, 'main', options);
 }
 
 /**
@@ -227,6 +227,10 @@ export async function decodeLifLocal(buffer: ArrayBuffer, options: Record<string
 
 export async function decodeSdtLocal(buffer: ArrayBuffer, options: Record<string, any> = {}) {
 	const wasm = await requireWasm('SDT');
+	if (options.curveSpans) {
+		const views = new wasm.SdtViews();
+		try { return { curve: views.curve(new Uint8Array(buffer), JSON.stringify({ indices: options.indices }), options.curveSpans) } as any; } finally { views.free(); }
+	}
 	return decodeSdtWithWasm(wasm.decode_sdt_fast, buffer, options, 'main');
 }
 

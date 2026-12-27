@@ -98,6 +98,8 @@ export interface ScientificDecodedImage {
 	 * of rescanning with `ImageStatsCalculator` on the load path.
 	 */
 	stats: Stats;
+	/** ICC profile to show the samples with, when they are not sRGB (JPEG XL). */
+	displayProfile?: Uint8Array;
 	nonFiniteCount: number;
 	validCount: number;
 	decodeTimings?: { name: string, durationMs: number }[];
