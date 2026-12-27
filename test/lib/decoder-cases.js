@@ -1865,8 +1865,9 @@ function listScientificCases() {
 		bytes: cziPatchedFixture(cziPatchTruncateYDimension),
 		options: {},
 		external: false,
-		expectError: true,
-		label: 'CZI truncated subblock',
+		// The rows that are stored are shown, and the overlay says that the
+		// tile is incomplete.
+		label: 'CZI tile with fewer rows than declared',
 	});
 
 	cases.push({
