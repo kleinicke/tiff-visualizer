@@ -109,8 +109,6 @@ function testMessageFlowReplaysOnSameFormatTypeSwitch() {
 		/** @type {any[]} */
 		const sentMessages = [];
 		const preview = {
-			getSizeStatusBarEntry: () => ({ updateFormatInfo: () => {} }),
-			getNormalizationStatusBarEntry: () => ({ updateFormatInfo: () => {} }),
 			getManager: () => ({ appStateManager, settingsManager: { onDidChangeSettings: () => {} } }),
 			setCurrentFormat: () => {},
 			setImageDescription: () => {},

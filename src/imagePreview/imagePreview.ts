@@ -266,6 +266,7 @@ export class ImagePreview extends MediaPreview {
 		}));
 
 		this._register(webviewEditor.onDidChangeViewState(() => {
+			if (webviewEditor.active) { this.describeImageToHost(); }
 			this.updateStatusBar();
 
 			// Also update the global state
@@ -592,11 +593,37 @@ export class ImagePreview extends MediaPreview {
 
 	public setImageDescription(info: Record<string, unknown> | undefined): void {
 		this._imageDescription = info;
+		this.describeImageToHost();
+	}
+
+	/** The range the image is shown with in Auto mode, with its name if it has one. */
+	private _shownRange: { min: number; max: number; label?: string } | undefined;
+
+	/**
+	 * The status bar and the commands describe one image, while every tab has
+	 * its own: tell them about this one when it reports news or becomes active.
+	 */
+	private describeImageToHost(): void {
+		if (!this._webviewEditor.active) { return; }
+		const info = this._imageDescription as Parameters<SizeStatusBarEntry['updateFormatInfo']>[0] | undefined;
+		if (info) {
+			this._sizeStatusBarEntry.updateFormatInfo(info);
+			const { bitsPerSample, sampleFormat } = info;
+			if (bitsPerSample !== undefined && sampleFormat !== undefined) {
+				this._normalizationStatusBarEntry.updateFormatInfo({ ...info, bitsPerSample, sampleFormat });
+			}
+			this._manager.appStateManager.setFormatInfo(info);
+		}
+		if (this._shownRange) {
+			const { min, max, label } = this._shownRange;
+			this._manager.settingsManager.updateImageStats(min, max);
+			this._normalizationStatusBarEntry.updateImageStats(min, max, label);
+		}
 	}
 
 	/** The ranges Auto mode can use for the shown image, the default first; empty when only its minimum and maximum. */
 	public getAutoRanges(): AutoRange[] {
-		return offeredRanges(this._imageDescription, this._normalizationStatusBarEntry.shownRange);
+		return offeredRanges(this._imageDescription, this._shownRange ?? {});
 	}
 
 	public setAutoRange(label: string): void {
@@ -1271,9 +1298,11 @@ export class ImagePreview extends MediaPreview {
 		return this._imageRange;
 	}
 
-	public setImageStats(stats: { min: number; max: number } | null | undefined) {
+	public setImageStats(stats: { min: number; max: number; label?: string } | null | undefined) {
 		this._imageRange = stats && stats.min < stats.max ? { min: stats.min, max: stats.max } : undefined;
 		if (!stats) { return; }
+		this._shownRange = stats;
+		this.describeImageToHost();
 		for (const resolve of this._imageRangeWaiters.splice(0)) { resolve(this._imageRange); }
 	}
 

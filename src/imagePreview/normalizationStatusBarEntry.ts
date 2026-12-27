@@ -128,11 +128,6 @@ export class NormalizationStatusBarEntry extends PreviewStatusBarEntry {
 	/** The label of the range Auto mode shows, when it is not the minimum and maximum. */
 	public get rangeLabel(): string | undefined { return this._rangeLabel; }
 
-	/** The range Auto mode shows the image with. */
-	public get shownRange(): { min?: number; max?: number; label?: string } {
-		return { min: this._imageRealMin, max: this._imageRealMax, label: this._rangeLabel };
-	}
-
 	public updateImageStats(min: number, max: number, label?: string) {
 		this._rangeLabel = label;
 		this._imageRealMin = min;

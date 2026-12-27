@@ -122,9 +122,6 @@ class StatsMessageHandler implements MessageHandler {
 	handle(message: any, preview: ImagePreview): void {
 		preview.setImageStats(message.value);
 		if (!message.value) { return; }
-		// Update stats for any image sending stats (TIFF and non-TIFF float sources)
-		preview.getManager().settingsManager.updateImageStats(message.value.min, message.value.max);
-		preview.getNormalizationStatusBarEntry().updateImageStats(message.value.min, message.value.max, message.value.label);
 		preview.updateStatusBar();
 	}
 }
@@ -198,19 +195,9 @@ class FormatInfoMessageHandler implements MessageHandler {
 	}
 
 	handle(message: any, preview: ImagePreview): void {
-		// Accept format info from any source (TIFF and non-TIFF processors)
-		preview.getSizeStatusBarEntry().updateFormatInfo(message.value);
-
-		// Update normalization status bar with format info
-		if (message.value && message.value.bitsPerSample !== undefined && message.value.sampleFormat !== undefined) {
-			preview.getNormalizationStatusBarEntry().updateFormatInfo(message.value);
-		}
-
-		// Store format info in app state for access by commands
-		preview.getManager().appStateManager.setFormatInfo(message.value);
-
-		// Set the format type for per-format settings
+		// For the status bar and the commands, of any format.
 		preview.setImageDescription(message.value);
+		// Set the format type for per-format settings
 		if (message.value && message.value.formatType) {
 			preview.getManager().appStateManager.setImageFormat(message.value.formatType);
 			// Track the format in this preview instance

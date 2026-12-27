@@ -11,6 +11,7 @@ import { Utils } from 'vscode-uri';
 import { BinarySizeStatusBarEntry } from '../binarySizeStatusBarEntry';
 import { FIT_PLANE } from '../../media/modules/auto-ranges';
 import { sampleBounds } from './normalizationStatusBarEntry';
+import { focusViewerFirst } from '../ownedStatusBarEntry';
 import { formatRange } from '../../shared/number-format';
 import { SizeStatusBarEntry } from './sizeStatusBarEntry';
 import type { ImagePreview } from './imagePreview';
@@ -405,6 +406,7 @@ export function registerImagePreviewCommands(
 
 	disposables.push(vscode.commands.registerCommand('tiffVisualizer.setNormalizationRange', async () => {
 		logCommand('setNormalizationRange', 'start');
+		await focusViewerFirst();
 		const currentConfig = previewManager.getNormalizationConfig();
 		const activePreview = previewManager.activePreview;
 
@@ -655,6 +657,7 @@ export function registerImagePreviewCommands(
 
 	disposables.push(vscode.commands.registerCommand('tiffVisualizer.setGamma', async () => {
 		logCommand('setGamma', 'start');
+		await focusViewerFirst();
 		const currentPreview = previewManager.activePreview;
 		if (!await offerGammaMode('setGamma')) {
 			return;
@@ -696,6 +699,7 @@ export function registerImagePreviewCommands(
 
 	disposables.push(vscode.commands.registerCommand('tiffVisualizer.setBrightness', async () => {
 		logCommand('setBrightness', 'start');
+		await focusViewerFirst();
 		if (!await offerGammaMode('setBrightness')) {
 			return;
 		}
