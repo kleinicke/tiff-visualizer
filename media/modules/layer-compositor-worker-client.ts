@@ -2,7 +2,7 @@
 
 import { sharedTiffModule } from './shared-tiff-module.js';
 
-import type { CompositeRegion, CompositeResult, Layer } from './layer-compositor.js';
+import { resolvePassThroughGroups, type CompositeRegion, type CompositeResult, type Layer } from './layer-compositor.js';
 
 export type LayerCompositorBackend = 'webgpu' | 'gpu' | 'wasm' | 'javascript';
 export type LayerCompositorBackendSelection = 'auto' | LayerCompositorBackend;
@@ -255,7 +255,8 @@ export class LayerCompositorWorkerClient {
 		}
 		const selectedBackend = backend || (this.rustCompositor ? 'wasm' : 'javascript');
 		return new Promise((resolve, reject) => {
-			const request: PendingRequest = { layers, width, height, scale, backend: selectedBackend, resolve, reject };
+			// The worker receives no source blend modes: resolve pass-through groups here.
+			const request: PendingRequest = { layers: resolvePassThroughGroups(layers), width, height, scale, backend: selectedBackend, resolve, reject };
 			if (this.active) {
 				// A settled native render can be hundreds of MB and cannot be
 				// interrupted from inside a synchronous Wasm call. If a newer

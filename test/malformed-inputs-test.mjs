@@ -102,6 +102,10 @@ const FIXTURES = [
   "pfm_gray.pfm",
   "hdr_pool_rgb.hdr",
   "exr_zip_rgba_half_id.exr",
+  // Luminance/chroma blocks are read through the offset table and B44 is
+  // unpacked by the viewer's own code.
+  "exr_luminance_chroma_zip.exr",
+  "exr_luminance_chroma_b44.exr",
   "orientation_tag3.tif",
   "shapes_lzw_tiled.tif",
   "lerc_masked_ref_f32.tif",

@@ -279,6 +279,23 @@ fn fill_rows_scaled<const N: usize>(
 
 /// Decode the first primary/IMAGE FITS HDU with at least two axes.
 pub(crate) fn decode_fits_impl(data: &[u8]) -> Result<ScientificParsed, DecodeError> {
+    decode_fits_with(data, "")
+}
+
+/// [`decode_fits_impl`] at the plane `options_json` selects:
+/// `{"indices":{"Axis 3":k,"Axis 4":j}}` for NAXIS3, NAXIS4 and so on (each
+/// clamped to its axis; absent means 0). A cube reports those axes as
+/// `selectors` in its metadata. Tile-compressed cubes show their first plane.
+pub(crate) fn decode_fits_with(
+    data: &[u8],
+    options_json: &str,
+) -> Result<ScientificParsed, DecodeError> {
+    let options = if options_json.trim().is_empty() {
+        JsonValue::Null
+    } else {
+        super::json_value::parse(options_json)
+            .map_err(|e| DecodeError::new(format!("FITS options: {e}")))?
+    };
     let mut hdu_offset: usize = 0;
     let mut hdu_index: u32 = 0;
     // Collected only to explain a rejection. "No image HDU" leaves the user
@@ -374,7 +391,7 @@ pub(crate) fn decode_fits_impl(data: &[u8]) -> Result<ScientificParsed, DecodeEr
         });
 
         if xtension_upper(&header) == "BINTABLE" && truthy(header.get("ZIMAGE")) {
-            return decode_tiled_hdu(data, data_offset_f, &header, hdu_index);
+            return decode_tiled_hdu(data, data_offset_f, &header, hdu_index, &options);
         }
 
         if is_image
@@ -391,6 +408,8 @@ pub(crate) fn decode_fits_impl(data: &[u8]) -> Result<ScientificParsed, DecodeEr
                 bitpix,
                 hdu_index,
                 compression: None,
+                options: &options,
+                decoded_plane: None,
             };
             return decode_image_hdu(&image);
         }
@@ -457,8 +476,9 @@ fn decode_tiled_hdu(
     data_offset_f: f64,
     header: &Header,
     hdu_index: u32,
+    options: &JsonValue,
 ) -> Result<ScientificParsed, DecodeError> {
-    use super::fits_tiles::{decode_first_plane, ColumnSpec, TiledImage};
+    use super::fits_tiles::{decode_plane, ColumnSpec, TiledImage};
     let missing = |key: &str| DecodeError::new(format!("FITS: compressed image without {key}"));
     let row_bytes = header_usize(header, "NAXIS1").ok_or_else(|| missing("NAXIS1"))?;
     let rows = header_usize(header, "NAXIS2").ok_or_else(|| missing("NAXIS2"))?;
@@ -535,7 +555,9 @@ fn decode_tiled_hdu(
         zzero: header_num(header, "ZZERO"),
         zblank: header_num(header, "ZBLANK").map(|v| v as i64),
     };
-    let plane = decode_first_plane(&image)?;
+    let axes_f: Vec<f64> = axes.iter().map(|&a| a as f64).collect();
+    let selected = selected_plane(&axes_f, options);
+    let plane = decode_plane(&image, &selected)?;
     // The image header this table stands for: its own keywords (BSCALE,
     // BZERO, OBJECT, BUNIT) with the Z-prefixed geometry restored. A
     // quantized float image has already applied its scaling and nulls.
@@ -545,7 +567,6 @@ fn decode_tiled_hdu(
     } else if let Some(blank) = header.get("ZBLANK").cloned() {
         image_header.insert("BLANK".to_string(), blank);
     }
-    let axes_f: Vec<f64> = axes.iter().map(|&a| a as f64).collect();
     decode_image_hdu(&ImageHdu {
         data: &plane.bytes,
         data_offset_f: 0.0,
@@ -554,6 +575,8 @@ fn decode_tiled_hdu(
         bitpix: f64::from(plane.bitpix),
         hdu_index,
         compression: Some(&compression),
+        options,
+        decoded_plane: Some(&selected),
     })
 }
 
@@ -568,6 +591,31 @@ struct ImageHdu<'a> {
     hdu_index: u32,
     /// The tile compression an image was decompressed from.
     compression: Option<&'a str>,
+    /// `{"indices":{"Axis 3":k,...}}`, the cube plane to show.
+    options: &'a JsonValue,
+    /// Set when `data` already holds just that plane (a decompressed tile
+    /// image); otherwise the plane is found at its offset in `data`.
+    decoded_plane: Option<&'a [usize]>,
+}
+
+/// The plane of a cube that `options` selects: one index per axis beyond the
+/// second (FITS names them NAXIS3, NAXIS4, ...), clamped to its size.
+fn selected_plane(axes: &[f64], options: &JsonValue) -> Vec<usize> {
+    axes.iter()
+        .enumerate()
+        .skip(2)
+        .map(|(axis, &size)| {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let size = size.max(1.0) as usize;
+            options
+                .get("indices")
+                .and_then(|indices| indices.get(&format!("Axis {}", axis + 1)))
+                .and_then(JsonValue::as_num)
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .map_or(0, |v| v as usize)
+                .min(size - 1)
+        })
+        .collect()
 }
 
 #[allow(clippy::too_many_lines)]
@@ -580,11 +628,22 @@ fn decode_image_hdu(image: &ImageHdu<'_>) -> Result<ScientificParsed, DecodeErro
         bitpix,
         hdu_index,
         compression,
+        options,
+        decoded_plane,
     } = *image;
     let bytes_per_value_f = bitpix.abs() / 8.0;
     let width_f = axes[0];
     let height_f = axes[1];
     let plane_values = width_f * height_f;
+    // Planes are stored one after another, the first extra axis fastest.
+    let plane = decoded_plane.map_or_else(|| selected_plane(axes, options), <[usize]>::to_vec);
+    let mut plane_number = 0f64;
+    if decoded_plane.is_none() {
+        for (index, &size) in plane.iter().zip(&axes[2..]).rev() {
+            plane_number = plane_number * size.max(1.0) + *index as f64;
+        }
+    }
+    let data_offset_f = data_offset_f + plane_number * plane_values * bytes_per_value_f;
     if data_offset_f + plane_values * bytes_per_value_f > data.len() as f64 {
         return Err(DecodeError::new("Truncated FITS image data"));
     }
@@ -724,7 +783,7 @@ fn decode_image_hdu(image: &ImageHdu<'_>) -> Result<ScientificParsed, DecodeErro
         }
     }
 
-    let first_plane_only = axes.iter().skip(2).any(|&s| s > 1.0);
+    let cube = axes.iter().skip(2).any(|&s| s > 1.0);
 
     let mut fields = JsonValue::obj();
     fields.push(("format".to_string(), JsonValue::Str("FITS".to_string())));
@@ -746,15 +805,37 @@ fn decode_image_hdu(image: &ImageHdu<'_>) -> Result<ScientificParsed, DecodeErro
         .filter(|v| truthy(Some(v)))
         .map(header_value_to_json);
     push_opt(&mut fields, "unit", unit_val);
-    fields.push((
-        "firstPlaneOnly".to_string(),
-        JsonValue::Bool(first_plane_only),
-    ));
+    // Every plane is reachable now; kept for readers of older metadata.
+    fields.push(("firstPlaneOnly".to_string(), JsonValue::Bool(false)));
     if let Some(compression) = compression {
         fields.push((
             "compression".to_string(),
             JsonValue::Str(compression.to_string()),
         ));
+    }
+    if cube {
+        // The plane-navigation contract the other dataset formats share.
+        let mut selectors = Vec::new();
+        let mut selected = JsonValue::obj();
+        for ((axis, &size), &index) in axes.iter().enumerate().skip(2).zip(&plane) {
+            if size <= 1.0 {
+                continue;
+            }
+            let name = format!("Axis {}", axis + 1);
+            let mut selector = JsonValue::obj();
+            selector.push(("name".to_string(), JsonValue::Str(name.clone())));
+            selector.push(("size".to_string(), JsonValue::Num(size)));
+            selector.push(("value".to_string(), JsonValue::Num(index as f64)));
+            if let Some(label) =
+                header_str(header, &format!("CTYPE{}", axis + 1)).filter(|s| !s.is_empty())
+            {
+                selector.push(("axisType".to_string(), JsonValue::Str(label)));
+            }
+            selectors.push(JsonValue::Obj(selector));
+            selected.push((name, JsonValue::Num(index as f64)));
+        }
+        fields.push(("selectors".to_string(), JsonValue::Arr(selectors)));
+        fields.push(("selectedIndices".to_string(), JsonValue::Obj(selected)));
     }
     let metadata_json = to_json_string(&JsonValue::Obj(fields));
 
@@ -883,6 +964,113 @@ mod tests {
             && a.iter()
                 .zip(b)
                 .all(|(x, y)| x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan()))
+    }
+
+    /// A 2x1 float32 image with extra axes `more` (NAXIS3, NAXIS4, ...);
+    /// each plane holds its plane number twice.
+    fn cube(more: &[usize], extra: &[&str]) -> Vec<u8> {
+        let mut f = Vec::new();
+        let mut cards = vec![
+            "SIMPLE  =                    T".to_string(),
+            "BITPIX  =                  -32".to_string(),
+            format!("NAXIS   = {:>20}", 2 + more.len()),
+            "NAXIS1  =                    2".to_string(),
+            "NAXIS2  =                    1".to_string(),
+        ];
+        for (i, n) in more.iter().enumerate() {
+            cards.push(format!("NAXIS{}  = {n:>20}", i + 3));
+        }
+        cards.extend(extra.iter().map(ToString::to_string));
+        for c in cards {
+            f.extend(card(&c));
+        }
+        f.extend(card("END"));
+        f.resize(f.len().div_ceil(2880) * 2880, b' ');
+        let planes: usize = more.iter().product();
+        for plane in 0..planes {
+            for _ in 0..2 {
+                f.extend((plane as f32).to_be_bytes());
+            }
+        }
+        f.resize(f.len().div_ceil(2880) * 2880, 0);
+        f
+    }
+
+    #[test]
+    fn cube_planes_are_selected_by_axis_and_reported_as_selectors() {
+        let file = cube(&[3, 2], &["CTYPE3  = 'FREQ    '"]);
+        let first = decode_fits_impl(&file).unwrap();
+        assert_eq!(first.data, vec![0.0, 0.0]);
+        assert!(first.metadata_json.contains("\"firstPlaneOnly\":false"));
+        assert!(first
+            .metadata_json
+            .contains("{\"name\":\"Axis 3\",\"size\":3,\"value\":0,\"axisType\":\"FREQ\"}"));
+        assert!(first
+            .metadata_json
+            .contains("{\"name\":\"Axis 4\",\"size\":2,\"value\":0}"));
+        // Axis 3 runs fastest: plane (2, 1) is number 1 * 3 + 2.
+        let picked = decode_fits_with(&file, r#"{"indices":{"Axis 3":2,"Axis 4":1}}"#).unwrap();
+        assert_eq!(picked.data, vec![5.0, 5.0]);
+        assert!(picked
+            .metadata_json
+            .contains("\"selectedIndices\":{\"Axis 3\":2,\"Axis 4\":1}"));
+        // Out-of-range indices clamp to the last plane.
+        let clamped = decode_fits_with(&file, r#"{"indices":{"Axis 3":99,"Axis 4":99}}"#).unwrap();
+        assert_eq!(clamped.data, vec![5.0, 5.0]);
+
+        // A radio cube's degenerate Stokes axis gets no selector.
+        let stokes = decode_fits_with(&cube(&[2, 1], &[]), r#"{"indices":{"Axis 3":1}}"#).unwrap();
+        assert_eq!(stokes.data, vec![1.0, 1.0]);
+        assert!(!stokes.metadata_json.contains("Axis 4"));
+
+        // A plain image has no selectors, and a truncated plane is refused.
+        assert!(!decode_fits_impl(&cube(&[], &[]))
+            .unwrap()
+            .metadata_json
+            .contains("selectors"));
+        let mut short = cube(&[3], &[]);
+        short.truncate(2880 + 8 * 2);
+        assert!(decode_fits_impl(&short).is_ok());
+        assert!(decode_fits_with(&short, r#"{"indices":{"Axis 3":2}}"#).is_err());
+    }
+
+    fn plane_options(axis3: usize) -> String {
+        format!("{{\"indices\":{{\"Axis 3\":{axis3}}}}}")
+    }
+
+    #[test]
+    fn compressed_cube_planes_match_the_uncompressed_cube() {
+        // Rice tiles of 16x10x2: planes share tiles, and the last tile layer
+        // along axis 3 holds a single plane.
+        let plain = scientific_sample("synthetic-cube.fits");
+        let rice = scientific_sample("synthetic-cube-rice.fits.fz");
+        for plane in 0..5 {
+            let options = plane_options(plane);
+            let a = decode_fits_with(&plain, &options).unwrap();
+            let b = decode_fits_with(&rice, &options).unwrap();
+            assert_eq!((b.width, b.height), (24, 20));
+            assert!(same_samples(&a.data, &b.data), "plane {plane}");
+            assert!(
+                b.metadata_json.contains("\"selectors\""),
+                "{}",
+                b.metadata_json
+            );
+            assert!(b.metadata_json.contains(&format!("\"Axis 3\":{plane}")));
+        }
+    }
+
+    #[test]
+    fn dithered_cube_planes_match_cfitsio() {
+        // Tiles three planes deep: later planes continue the tile's dither
+        // sequence. The oracle is the same file decompressed by cfitsio.
+        let oracle = scientific_sample("synthetic-cube-dither-decompressed.fits");
+        let packed = scientific_sample("synthetic-cube-dither.fits.fz");
+        for plane in 0..4 {
+            let options = plane_options(plane);
+            let a = decode_fits_with(&oracle, &options).unwrap();
+            let b = decode_fits_with(&packed, &options).unwrap();
+            assert!(same_samples(&a.data, &b.data), "plane {plane}");
+        }
     }
 
     #[test]

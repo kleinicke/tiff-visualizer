@@ -13,6 +13,7 @@ import {
 	roiOutline,
 } from './geometry.js';
 import {
+	channelSamples,
 	isAreaKind,
 	isLineKind,
 	measuredSampleAt,
@@ -91,12 +92,17 @@ export function measureIntensity(
 	let weightedY = 0;
 	let weightSum = 0;
 
+	// measuredSampleAt with its storage lookup hoisted out of the sweep.
+	const { array: samples, stride, offset } = channelSamples(source, channel);
+	const nodata = source.nodataValue;
+	const sourceWidth = source.width;
 	for (let row = 0; row < region.height; row++) {
 		const imageY = region.y + row;
 		for (let col = 0; col < region.width; col++) {
 			if (!region.mask[row * region.width + col]) { continue; }
 			const imageX = region.x + col;
-			const value = measuredSampleAt(source, imageX, imageY, channel);
+			const sample = samples ? Number(samples[(imageY * sourceWidth + imageX) * stride + offset]) : NaN;
+			const value = sample === nodata ? NaN : sample;
 			if (!Number.isFinite(value)) { nonFinite++; continue; }
 
 			values[n] = value;
@@ -135,10 +141,8 @@ export function measureIntensity(
 	const skewness = sigma > 0 ? (m3 / n) / (sigma * sigma * sigma) : 0;
 	const kurtosis = sigma > 0 ? (m4 / n) / (populationVariance * populationVariance) - 3 : 0;
 
-	const sorted = values.slice(0, n).sort();
-	const median = n % 2 === 1
-		? sorted[(n - 1) / 2]
-		: (sorted[n / 2 - 1] + sorted[n / 2]) / 2;
+	// Reorders `values`, which nothing below reads again.
+	const { median, mode } = medianAndMode(values, n, min, max);
 
 	// If any sample is negative, redo the centre of mass with the minimum shifted
 	// to zero so weights stay non-negative and the result stays inside the ROI.
@@ -153,7 +157,8 @@ export function measureIntensity(
 			for (let col = 0; col < region.width; col++) {
 				if (!region.mask[row * region.width + col]) { continue; }
 				const imageX = region.x + col;
-				const value = measuredSampleAt(source, imageX, imageY, channel);
+				const sample = samples ? Number(samples[(imageY * sourceWidth + imageX) * stride + offset]) : NaN;
+				const value = sample === nodata ? NaN : sample;
 				if (!Number.isFinite(value)) { continue; }
 				const weight = value - min;
 				shiftedWeight += weight;
@@ -174,12 +179,109 @@ export function measureIntensity(
 		max,
 		sum,
 		median,
-		mode: estimateMode(sorted, n, min, max),
+		mode,
 		skewness,
 		kurtosis,
 		centerOfMassX: comX,
 		centerOfMassY: comY,
 	};
+}
+
+/** Whole-number samples spanning at most this many values are counted, not sorted. */
+const COUNTING_RANGE = 1 << 20;
+
+/**
+ * Median and mode of the first `n` finite `values`, exactly as sorting them
+ * and reading `estimateMode` would give, signed zeros included, without the
+ * O(n log n) sort: a full-image ROI on a 6000x6000 image spent 4.4 s sorting.
+ * Whole numbers over a modest range are counted; other data selects the median
+ * in linear time and bins the mode, which needs no order. Whole numbers over a
+ * wide range still sort, because their exact mode needs runs.
+ *
+ * `min`/`max` are the running extremes the caller found. Reorders `values`.
+ */
+export function medianAndMode(
+	values: Float64Array,
+	n: number,
+	min: number,
+	max: number,
+): { median: number; mode: number } {
+	if (n === 0) { return { median: NaN, mode: NaN }; }
+	let integral = true;
+	let negatives = 0;
+	let negativeZeros = 0;
+	for (let i = 0; i < n; i++) {
+		const value = values[i];
+		if (integral && !Number.isInteger(value)) { integral = false; }
+		if (value < 0) { negatives++; } else if (value === 0 && 1 / value < 0) { negativeZeros++; }
+	}
+	// Ascending order puts -0 before +0; a zero's sign follows its position.
+	const signed = (value: number, index: number) =>
+		value === 0 && index >= negatives && index < negatives + negativeZeros ? -0 : value === 0 ? 0 : value;
+	const lower = n % 2 === 1 ? (n - 1) / 2 : n / 2 - 1;
+	const upper = n % 2 === 1 ? lower : n / 2;
+	const median = (a: number, b: number) => n % 2 === 1 ? signed(a, lower) : (signed(a, lower) + signed(b, upper)) / 2;
+	const flatMode = (fallback: () => number) =>
+		!Number.isFinite(min) || !Number.isFinite(max) ? NaN : max === min ? min : fallback();
+
+	if (integral && max - min < COUNTING_RANGE) {
+		const counts = new Uint32Array(max - min + 1);
+		for (let i = 0; i < n; i++) { counts[values[i] - min]++; }
+		let lowerValue = NaN;
+		let upperValue = NaN;
+		let best = 0;
+		for (let bin = 0, seen = 0; bin < counts.length; bin++) {
+			const count = counts[bin];
+			if (count === 0) { continue; }
+			if (seen <= lower && lower < seen + count) { lowerValue = min + bin; }
+			if (seen <= upper && upper < seen + count) { upperValue = min + bin; }
+			if (count > counts[best]) { best = bin; }
+			seen += count;
+		}
+		// The last element of the winning run: +0 if the run holds one.
+		const modeValue = min + best;
+		const mode = modeValue === 0 ? (counts[best] > negativeZeros ? 0 : -0) : modeValue;
+		return { median: median(lowerValue, upperValue), mode: flatMode(() => mode) };
+	}
+	if (integral) {
+		const sorted = values.slice(0, n).sort();
+		return { median: median(sorted[lower], sorted[upper]), mode: estimateMode(sorted, n, min, max) };
+	}
+	const upperValue = selectKth(values, n, upper);
+	let lowerValue = upperValue;
+	if (lower !== upper) {
+		// Everything before the selected index is no larger than it.
+		lowerValue = -Infinity;
+		for (let i = 0; i < upper; i++) { if (values[i] > lowerValue) { lowerValue = values[i]; } }
+	}
+	// No fractional sample means estimateMode's binning; that needs no order.
+	return { median: median(lowerValue, upperValue), mode: flatMode(() => binnedMode(values, n, min, max)) };
+}
+
+/** The `k`-th smallest of `values[0..n)` by value, partially reordering them. */
+function selectKth(values: Float64Array, n: number, k: number): number {
+	let lo = 0;
+	let hi = n - 1;
+	let rounds = 0;
+	const limit = 2 * Math.ceil(Math.log2(n + 1)) + 16;
+	while (hi > lo) {
+		if (hi - lo < 32 || ++rounds > limit) {
+			values.subarray(lo, hi + 1).sort();
+			return values[k];
+		}
+		const x = values[lo], y = values[(lo + hi) >>> 1], z = values[hi];
+		const pivot = x < y ? (y < z ? y : x < z ? z : x) : (x < z ? x : y < z ? z : y);
+		// Three-way partition keeps repeated values from degrading the split.
+		let lt = lo, i = lo, gt = hi;
+		while (i <= gt) {
+			const value = values[i];
+			if (value < pivot) { values[i] = values[lt]; values[lt] = value; lt++; i++; }
+			else if (value > pivot) { values[i] = values[gt]; values[gt] = value; gt--; }
+			else { i++; }
+		}
+		if (k < lt) { hi = lt - 1; } else if (k > gt) { lo = gt + 1; } else { return pivot; }
+	}
+	return values[k];
 }
 
 /**
@@ -193,11 +295,16 @@ function estimateMode(sorted: Float64Array, n: number, min: number, max: number)
 	if (max === min) { return min; }
 	const exact = exactIntegerMode(sorted, n);
 	if (exact !== null) { return exact; }
+	return binnedMode(sorted, n, min, max);
+}
+
+/** estimateMode's 256-level binning for fractional data; any order of samples. */
+function binnedMode(samples: Float64Array, n: number, min: number, max: number): number {
 	const bins = 256;
 	const counts = new Int32Array(bins);
 	const scale = bins / (max - min);
 	for (let i = 0; i < n; i++) {
-		let bin = Math.floor((sorted[i] - min) * scale);
+		let bin = Math.floor((samples[i] - min) * scale);
 		if (bin >= bins) { bin = bins - 1; }
 		if (bin < 0) { bin = 0; }
 		counts[bin]++;
@@ -313,6 +420,72 @@ export function sampleBilinear(source: MeasurementSource, x: number, y: number, 
 }
 
 /**
+ * The channel-independent part of an area ROI's row (raster, size, shape
+ * descriptors), computed once and shared by every channel measured.
+ */
+function measureAreaGeometry(
+	roi: Roi,
+	source: MeasurementSource,
+	pixelWidth: number,
+	pixelHeight: number,
+): { region: RoiMask; geometry: Partial<MeasurementRow> } {
+	const region = rasterizeRoi(roi, source.width, source.height);
+	const geometry: Partial<MeasurementRow> = {};
+	geometry.pixelCount = region.count;
+	geometry.area = region.count * pixelWidth * pixelHeight;
+	geometry.bx = region.x * pixelWidth;
+	geometry.by = region.y * pixelHeight;
+	geometry.width = region.width * pixelWidth;
+	geometry.height = region.height * pixelHeight;
+
+	if (region.count === 0) { return { region, geometry }; }
+
+	// Perimeter: analytic for shapes that have one, traced for raster regions.
+	if (roi.kind === 'rect' || roi.kind === 'polygon' || roi.kind === 'freehand') {
+		geometry.perimeter = polygonPerimeter(roiOutline(roi), pixelWidth, pixelHeight);
+	} else if (roi.kind === 'ellipse') {
+		geometry.perimeter = polygonPerimeter(roiOutline(roi), pixelWidth, pixelHeight);
+	} else {
+		geometry.perimeter = maskPerimeter(region, pixelWidth, pixelHeight);
+	}
+
+	const ellipse = fitEllipse(region, pixelWidth, pixelHeight);
+	geometry.major = ellipse.major;
+	geometry.minor = ellipse.minor;
+	geometry.angle = ellipse.angle;
+	geometry.centroidX = ellipse.centroidX * pixelWidth;
+	geometry.centroidY = ellipse.centroidY * pixelHeight;
+
+	// Hull-derived descriptors come from the outline for vector ROIs and from
+	// the traced contour for raster ones, so both see a real boundary.
+	const outline = roi.kind === 'mask' ? roiOutline(roi) : roiOutline(roi);
+	if (outline.length >= 6) {
+		const feret = feretDiameters(outline, pixelWidth, pixelHeight);
+		geometry.feret = feret.feret;
+		geometry.minFeret = feret.minFeret;
+		geometry.feretAngle = feret.feretAngle;
+		geometry.feretX = feret.feretX * pixelWidth;
+		geometry.feretY = feret.feretY * pixelHeight;
+
+		const hull = convexHull(outline);
+		const hullArea = polygonArea(hull, pixelWidth, pixelHeight);
+		geometry.solidity = hullArea > 0 ? (geometry.area as number) / hullArea : NaN;
+	}
+
+	if (geometry.perimeter && geometry.perimeter > 0) {
+		// Clamped at 1: digitisation can push a near-circular region marginally
+		// above it, and reporting circularity > 1 only ever confuses.
+		geometry.circularity = Math.min(1, (4 * Math.PI * (geometry.area as number)) / (geometry.perimeter * geometry.perimeter));
+	}
+	if (geometry.minor && geometry.minor > 0) { geometry.aspectRatio = (geometry.major as number) / geometry.minor; }
+	if (geometry.major && geometry.major > 0) {
+		geometry.roundness = (4 * (geometry.area as number)) / (Math.PI * geometry.major * geometry.major);
+	}
+
+	return { region, geometry };
+}
+
+/**
  * Measure one ROI on one channel, producing a fully populated row.
  *
  * Geometry is calibrated here; intensities deliberately are not, because a
@@ -323,6 +496,8 @@ export function measureRoi(
 	source: MeasurementSource,
 	calibration: Calibration,
 	channel: number,
+	/** Shared across the channels of one ROI so its geometry is computed once. */
+	shared?: { shape?: { region: RoiMask; geometry: Partial<MeasurementRow> } },
 ): MeasurementRow {
 	const pixelWidth = calibration.pixelWidth || 1;
 	const pixelHeight = calibration.pixelHeight || 1;
@@ -408,57 +583,11 @@ export function measureRoi(
 
 	if (!isAreaKind(roi.kind)) { return row; }
 
-	const region = rasterizeRoi(roi, source.width, source.height);
-	row.pixelCount = region.count;
-	row.area = region.count * pixelWidth * pixelHeight;
-	row.bx = region.x * pixelWidth;
-	row.by = region.y * pixelHeight;
-	row.width = region.width * pixelWidth;
-	row.height = region.height * pixelHeight;
-
+	const shape = shared?.shape ?? measureAreaGeometry(roi, source, pixelWidth, pixelHeight);
+	if (shared) { shared.shape = shape; }
+	const { region } = shape;
+	Object.assign(row, shape.geometry);
 	if (region.count === 0) { return row; }
-
-	// Perimeter: analytic for shapes that have one, traced for raster regions.
-	if (roi.kind === 'rect' || roi.kind === 'polygon' || roi.kind === 'freehand') {
-		row.perimeter = polygonPerimeter(roiOutline(roi), pixelWidth, pixelHeight);
-	} else if (roi.kind === 'ellipse') {
-		row.perimeter = polygonPerimeter(roiOutline(roi), pixelWidth, pixelHeight);
-	} else {
-		row.perimeter = maskPerimeter(region, pixelWidth, pixelHeight);
-	}
-
-	const ellipse = fitEllipse(region, pixelWidth, pixelHeight);
-	row.major = ellipse.major;
-	row.minor = ellipse.minor;
-	row.angle = ellipse.angle;
-	row.centroidX = ellipse.centroidX * pixelWidth;
-	row.centroidY = ellipse.centroidY * pixelHeight;
-
-	// Hull-derived descriptors come from the outline for vector ROIs and from
-	// the traced contour for raster ones, so both see a real boundary.
-	const outline = roi.kind === 'mask' ? roiOutline(roi) : roiOutline(roi);
-	if (outline.length >= 6) {
-		const feret = feretDiameters(outline, pixelWidth, pixelHeight);
-		row.feret = feret.feret;
-		row.minFeret = feret.minFeret;
-		row.feretAngle = feret.feretAngle;
-		row.feretX = feret.feretX * pixelWidth;
-		row.feretY = feret.feretY * pixelHeight;
-
-		const hull = convexHull(outline);
-		const hullArea = polygonArea(hull, pixelWidth, pixelHeight);
-		row.solidity = hullArea > 0 ? (row.area as number) / hullArea : NaN;
-	}
-
-	if (row.perimeter && row.perimeter > 0) {
-		// Clamped at 1: digitisation can push a near-circular region marginally
-		// above it, and reporting circularity > 1 only ever confuses.
-		row.circularity = Math.min(1, (4 * Math.PI * (row.area as number)) / (row.perimeter * row.perimeter));
-	}
-	if (row.minor && row.minor > 0) { row.aspectRatio = (row.major as number) / row.minor; }
-	if (row.major && row.major > 0) {
-		row.roundness = (4 * (row.area as number)) / (Math.PI * row.major * row.major);
-	}
 
 	const intensity = measureIntensity(source, region, channel);
 	row.mean = intensity.mean;
@@ -487,8 +616,9 @@ export function measureAll(
 ): MeasurementRow[] {
 	const rows: MeasurementRow[] = [];
 	for (const roi of rois) {
+		const shared = {};
 		for (const channel of channels) {
-			rows.push(measureRoi(roi, source, calibration, channel));
+			rows.push(measureRoi(roi, source, calibration, channel, shared));
 		}
 	}
 	return rows;

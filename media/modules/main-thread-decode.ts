@@ -147,9 +147,9 @@ export async function decodeJp2Local(buffer: ArrayBuffer) {
 	return decodeJpeg2000WithWasm(wasm.decode_jpeg2000_fast, buffer, 'main');
 }
 
-export async function decodeFitsLocal(buffer: ArrayBuffer) {
+export async function decodeFitsLocal(buffer: ArrayBuffer, options: Record<string, any> = {}) {
 	const wasm = await requireWasm('FITS');
-	return decodeFitsWithWasm(wasm.decode_fits_fast, buffer, 'main');
+	return decodeFitsWithWasm(wasm.decode_fits_plane, buffer, options, 'main');
 }
 
 export async function decodeNetcdfLocal(buffer: ArrayBuffer, options: Record<string, any> = {}) {

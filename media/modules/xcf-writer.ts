@@ -1,4 +1,4 @@
-import type { Layer, LayerAdjustment } from './layer-compositor.js';
+import { isPassThroughGroup, type Layer, type LayerAdjustment } from './layer-compositor.js';
 
 export interface XcfWriteResult { data: Uint8Array; warnings: string[]; }
 
@@ -33,7 +33,10 @@ class Writer {
 	finish(): Uint8Array { return this.buffer.slice(0, this.length); }
 }
 
-const XCF_MODE: Record<string, number> = { normal: 0, multiply: 3, screen: 4, overlay: 5, difference: 6, darken: 9, lighten: 10 };
+// GimpLayerMode values. Legacy modes match this compositor exactly; GIMP's
+// legacy 5 is its "old broken Overlay" (a soft light), so Overlay and
+// Exclusion use the GIMP 2.10 modes 23 and 52, which blend the same way.
+const XCF_MODE: Record<string, number> = { normal: 0, multiply: 3, screen: 4, overlay: 23, difference: 6, darken: 9, lighten: 10, exclusion: 52 };
 
 function propU32(writer: Writer, type: number, value: number) { writer.u32(type); writer.u32(4); writer.u32(value); }
 function propOffsets(writer: Writer, x: number, y: number) { writer.u32(15); writer.u32(8); writer.i32(x); writer.i32(y); }
@@ -274,7 +277,8 @@ export function writeLayerStackAsXcf(layers: Layer[], canvasWidth: number, canva
 		propU32(writer, 6, Math.round(Math.max(0, Math.min(1, layer.opacity ?? 1)) * 255));
 		propU32(writer, 8, layer.visible === false ? 0 : 1);
 		propOffsets(writer, isGroup ? 0 : Math.round(layer.offsetX || 0), isGroup ? 0 : Math.round(layer.offsetY || 0));
-		const mode = XCF_MODE[layer.blendMode || 'normal'];
+		// 61: GimpLayerMode PASS_THROUGH, kept for groups imported that way.
+		const mode = isGroup && isPassThroughGroup(layer) && (layer.blendMode || 'normal') === 'normal' ? 61 : XCF_MODE[layer.blendMode || 'normal'];
 		propU32(writer, 7, mode ?? 0);
 		if (mode === undefined && (layer.blendMode || 'normal') !== 'normal') { warnings.push(`“${layer.name || 'Layer'}” blend mode ${layer.blendMode} was exported as normal`); }
 		if (isGroup) { writer.u32(29); writer.u32(0); }

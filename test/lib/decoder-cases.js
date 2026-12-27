@@ -1246,7 +1246,7 @@ function listScientificCases() {
 		});
 	}
 
-	// --- FITS: 3-axis cube (first-plane-only) ------------------------------------
+	// --- FITS: 3-axis cube (plane 0 by default, NAXIS3 as a plane selector) -----
 	{
 		const width = 3, height = 2, depth = 4;
 		const values = Array.from({ length: width * height * depth }, (_, i) => i);
@@ -1258,7 +1258,7 @@ function listScientificCases() {
 			external: false,
 			expectError: false,
 			label: 'FITS 3-axis cube',
-			expectedMeta: { firstPlaneOnly: true, dataLength: width * height },
+			expectedMeta: { firstPlaneOnly: false, dataLength: width * height },
 		});
 	}
 
@@ -1892,11 +1892,46 @@ function listScientificCases() {
 // Public API
 // =============================================================================
 
+/**
+ * EXR "Channels" selector cases: each committed multi-channel or multi-part
+ * fixture decoded at every group its selector lists (0 is the default display), plus an
+ * out-of-range request that clamps to the last group.
+ */
+function listExrCases() {
+	const groups = [
+		['exr_multilayer_aovs.exr', 7],
+		['exr_multipart_aovs.exr', 4],
+		['exr_zip_rgbaz_f32.exr', 2],
+		['exr_named_aovs.exr', 2],
+		['exr_zip_rgba_half_id.exr', 2],
+		['exr_luminance_chroma_zip.exr', 2],
+		['exr_luminance_chroma_b44.exr', 2],
+		['exr_subsampled_mask.exr', 2],
+	];
+	const cases = [];
+	for (const [file, count] of groups) {
+		const bytes = fs.readFileSync(path.join(samplesDir, file));
+		for (const channelGroup of [...Array.from({ length: count }, (_, i) => i), 99]) {
+			if (channelGroup === 99 && file !== 'exr_zip_rgbaz_f32.exr' && file !== 'exr_multipart_aovs.exr') { continue; }
+			cases.push({
+				id: `exr-${slugify(file.replace(/^exr_|\.exr$/g, ''))}-channels-${channelGroup}`,
+				format: 'exr',
+				bytes,
+				options: { channelGroup },
+				external: false,
+				sourceFile: file,
+			});
+		}
+	}
+	return cases;
+}
+
 function listCases() {
 	return [
 		...listPfmNetpbmCases(),
 		...listNpyCases(),
 		...listScientificCases(),
+		...listExrCases(),
 	];
 }
 

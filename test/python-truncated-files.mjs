@@ -2,7 +2,8 @@
 // package as test/web/truncated-files.spec.ts does on the website: the
 // session's inspect call has to answer with the image or with the viewer's
 // load error, promptly (it once waited 15 s and then reported a generic
-// timeout), and the page must not throw.
+// timeout), and the page must not throw. The damaged headers of
+// test/web/damaged-headers.spec.ts follow and must answer with an error.
 //
 //   npm run build:python-viewer && npm run test:python:truncated
 //   IMAGE_VIEWER_PYTHON=/path/to/python FORMAT_FILTER=dcm npm run test:python:truncated
@@ -16,9 +17,23 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const { GOLDEN_PATH } = createRequire(import.meta.url)('./format-matrix-common.cjs');
+const requireTest = createRequire(import.meta.url);
+const { GOLDEN_PATH } = requireTest('./format-matrix-common.cjs');
+const { damagedHeaderFiles } = requireTest('./damaged-header-files.cjs');
 const filter = process.env.FORMAT_FILTER;
 const files = Object.keys(JSON.parse(readFileSync(GOLDEN_PATH, 'utf8'))).filter(file => !filter || file.includes(filter));
+const cases = [];
+for (const file of files) {
+	const bytes = readFileSync(path.join(root, file));
+	for (const fraction of [0.5, 0.05]) {
+		cases.push({ label: `${file} cut to ${fraction * 100}%`, name: path.basename(file),
+			bytes: bytes.subarray(0, Math.max(16, Math.floor(bytes.length * fraction))) });
+	}
+}
+for (const [name, bytes] of Object.entries(damagedHeaderFiles())) {
+	if (!filter || name.includes(filter)) cases.push({ label: `damaged header ${name}`, name, bytes, mustFail: true });
+}
+if (!cases.length) throw new Error('no cases selected');
 
 const python = spawn(process.env.IMAGE_VIEWER_PYTHON || 'python3', [path.join(root, 'packages/python/tests/browser_host.py')], { stdio: ['pipe', 'pipe', 'pipe'] });
 let stderr = '';
@@ -39,18 +54,14 @@ function call(operation, args = {}) {
 const scratch = mkdtempSync(path.join(os.tmpdir(), 'python-truncated-'));
 const browser = await chromium.launch();
 const failures = [];
-let cases = 0;
 try {
-	for (const file of files) {
-		const bytes = readFileSync(path.join(root, file));
-		for (const fraction of [0.5, 0.05]) {
-			cases++;
-			const label = `${file} cut to ${fraction * 100}%`;
+	for (const [index, { label, name, bytes, mustFail }] of cases.entries()) {
+		{
 			// Keep the name: the session routes by extension.
-			const directory = path.join(scratch, `${cases}`);
+			const directory = path.join(scratch, `${index}`);
 			mkdirSync(directory);
-			const short = path.join(directory, path.basename(file));
-			writeFileSync(short, bytes.subarray(0, Math.max(16, Math.floor(bytes.length * fraction))));
+			const short = path.join(directory, name);
+			writeFileSync(short, bytes);
 			const page = await browser.newPage({ viewport: { width: 1000, height: 800 } });
 			const problems = [];
 			page.on('pageerror', error => problems.push(`pageerror: ${error.message}`));
@@ -68,6 +79,7 @@ try {
 					if (inspect.error && Date.now() - asked > 10000) problems.push(`error took ${Date.now() - asked} ms: ${inspect.error}`);
 					outcome = inspect.error ? `error: ${inspect.error}` : `image ${inspect.result.width}x${inspect.result.height}`;
 					if (inspect.error !== undefined && !inspect.error.trim()) problems.push('error without a message');
+					if (mustFail && !inspect.error) problems.push('a damaged header opened as an image');
 				}
 			} catch (error) {
 				problems.push(error instanceof Error ? error.message.split('\n')[0] : String(error));
@@ -84,5 +96,5 @@ try {
 	python.kill();
 	rmSync(scratch, { recursive: true, force: true });
 }
-console.log(`${cases - failures.length}/${cases} truncated files settled through the Python package`);
+console.log(`${cases.length - failures.length}/${cases.length} truncated and damaged files settled through the Python package`);
 if (failures.length) process.exitCode = 1;

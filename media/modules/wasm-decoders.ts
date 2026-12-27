@@ -266,13 +266,18 @@ export function decodeJpeg2000WithWasm(
 	return assembleDecoded<Float32Array>(result, 'jp2', context, startedAt);
 }
 
+/**
+ * FITS: the first image HDU, at the cube plane `options.indices` selects
+ * (`{"Axis 3": k}`) when the module has `decode_fits_plane`.
+ */
 export function decodeFitsWithWasm(
-	decodeFitsFast: (bytes: Uint8Array) => any,
+	decodeFitsPlane: (bytes: Uint8Array, optionsJson: string) => any,
 	buffer: ArrayBuffer,
+	options: Record<string, any>,
 	context: DecodeContext,
 ) {
 	const startedAt = performance.now();
-	const result = decodeFitsFast(new Uint8Array(buffer));
+	const result = decodeFitsPlane(new Uint8Array(buffer), JSON.stringify(options || {}));
 	return assembleDecoded<Float32Array>(result, 'fits', context, startedAt, true, buffer);
 }
 

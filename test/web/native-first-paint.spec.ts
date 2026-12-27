@@ -158,8 +158,9 @@ test('adopting the native first-paint image keeps every readout', async ({ page,
     shownCount += native.shown ? 1 : 0;
     expect([...plain.errors, ...native.errors], name).toEqual([]);
     expect(native.result, name).toEqual(plain.result);
-    if (name === 'gray-trns.png') expect(native.result.pixels[0].values[3]).toBe(0);
-    if (name === 'photo.jpg') expect(native.result.pixels[0].values).toHaveLength(4);
+    // Pixel samples use the stored layout: grey with its tRNS alpha, and RGB for JPEG.
+    if (name === 'gray-trns.png') expect(native.result.pixels[0].values).toEqual([3, 0]);
+    if (name === 'photo.jpg') expect(native.result.pixels[0].values).toHaveLength(3);
   }
   expect(shownCount).toBeGreaterThan(0);
 });
@@ -221,7 +222,7 @@ for (const [depth, bootstrap] of [[8, true], [8, false], [16, true]] as const) {
     const before = (await request(page, 'capture')).result.png;
     const reads = () => page.evaluate(() => (window as any).fullReads);
     expect(await reads()).toBe(0);
-    const values = depth === 16 ? [sample(7, 12)] : [43, 43, 43, 255];
+    const values = [sample(7, 12)];
     const pixel = async () => (await request(page, 'pixel', { x: 7, y: 12 })).result.values;
     expect(await pixel()).toEqual(values);
     expect(await reads()).toBe(depth === 8 ? 1 : 0);
@@ -247,5 +248,5 @@ test('opening an opaque PNG after an auto-normalized array still defers pixel re
   await input.setInputFiles({ name: 'gray.png', mimeType: 'image/png', buffer });
   await expect(page.locator('#web-status-size')).toHaveText('513x257');
   await expect(page.locator('img.scale-to-fit:visible')).toHaveCount(1);
-  expect((await request(page, 'pixel', { x: 7, y: 12 })).result.values).toEqual([43, 43, 43, 255]);
+  expect((await request(page, 'pixel', { x: 7, y: 12 })).result.values).toEqual([43]);
 });

@@ -395,7 +395,11 @@ enum Dither {
 
 /// Decompress the first image plane.
 #[allow(clippy::too_many_lines)]
-pub(crate) fn decode_first_plane(image: &TiledImage<'_>) -> Result<Plane, DecodeError> {
+/// One 2D plane of a tile-compressed image. `plane` holds an index for each
+/// axis beyond the second (missing ones are 0, larger ones are clamped); a
+/// tile spans its ZTILE extent along those axes too, so the plane is a slice
+/// of the tiles at that position.
+pub(crate) fn decode_plane(image: &TiledImage<'_>, plane: &[usize]) -> Result<Plane, DecodeError> {
     let compression = image.compression.trim().to_ascii_uppercase();
     match compression.as_str() {
         "RICE_1" | "RICE_ONE" | "GZIP_1" | "GZIP_2" | "NOCOMPRESS" | "HCOMPRESS_1" | "PLIO_1" => {}
@@ -420,12 +424,34 @@ pub(crate) fn decode_first_plane(image: &TiledImage<'_>) -> Result<Plane, Decode
     let (tile_w, tile_h) = (tile(0), tile(1));
     let tiles_x = width.div_ceil(tile_w);
     let tiles_y = height.div_ceil(tile_h);
-    // A tile spans its ZTILE extent along the higher axes too; the first
-    // plane is the first slice of the tiles at index 0 along those axes.
-    let depth = (2..image.axes.len())
-        .map(tile)
-        .try_fold(1usize, usize::checked_mul)
-        .ok_or_else(|| DecodeError::new("FITS: tile size overflow"))?;
+    // Along each higher axis: the tile holding the plane, the plane's slice
+    // within it, and that tile's extent (smaller at the far edge).
+    let mut tile_offset = 0usize; // tile rows before the plane's tile layer
+    let mut tile_stride = 1usize; // tiles per step along the current axis
+    let mut slice = 0usize; // slices before the plane within a tile
+    let mut slice_stride = 1usize;
+    let mut depth = 1usize;
+    let too_many = || DecodeError::new("FITS: tile size overflow");
+    for (axis, &size) in image.axes.iter().enumerate().skip(2) {
+        let size = size.max(1);
+        let extent = tile(axis);
+        let index = plane.get(axis - 2).copied().unwrap_or(0).min(size - 1);
+        let (t, within) = (index / extent, index % extent);
+        let here = extent.min(size - t * extent);
+        tile_offset = t
+            .checked_mul(tile_stride)
+            .and_then(|n| n.checked_add(tile_offset))
+            .ok_or_else(too_many)?;
+        tile_stride = tile_stride
+            .checked_mul(size.div_ceil(extent))
+            .ok_or_else(too_many)?;
+        slice = within
+            .checked_mul(slice_stride)
+            .and_then(|n| n.checked_add(slice))
+            .ok_or_else(too_many)?;
+        slice_stride = slice_stride.checked_mul(here).ok_or_else(too_many)?;
+        depth = slice_stride;
+    }
     // WebAssembly memory never shrinks, so a header cannot claim more than
     // this however little the (constant, say) tiles compress to.
     const MAX_PLANE_BYTES: usize = 1 << 30;
@@ -442,7 +468,10 @@ pub(crate) fn decode_first_plane(image: &TiledImage<'_>) -> Result<Plane, Decode
     {
         return Err(too_large());
     }
-    if tiles_x * tiles_y > image.rows {
+    let layer_start = tile_offset
+        .checked_mul(tiles_x * tiles_y)
+        .ok_or_else(too_many)?;
+    if layer_start.saturating_add(tiles_x * tiles_y) > image.rows {
         return Err(DecodeError::new("Truncated FITS tile table"));
     }
     let zbitpix = image.zbitpix;
@@ -487,12 +516,14 @@ pub(crate) fn decode_first_plane(image: &TiledImage<'_>) -> Result<Plane, Decode
     let mut bytes = vec![0u8; width * height * out_bytes];
     for ty in 0..tiles_y {
         for tx in 0..tiles_x {
-            let row_index = ty * tiles_x + tx;
+            let row_index = layer_start + ty * tiles_x + tx;
             let row = image.row(row_index)?;
             let w = tile_w.min(width - tx * tile_w);
             let h = tile_h.min(height - ty * tile_h);
             let pixels = w * h * depth;
             let plane = w * h;
+            // The plane's samples start this far into the tile.
+            let skip = slice * plane;
 
             // Integer values of the tile (quantized or integer images), or
             // the stored float bytes (lossless floating-point tiles).
@@ -566,19 +597,20 @@ pub(crate) fn decode_first_plane(image: &TiledImage<'_>) -> Result<Plane, Decode
                 )));
             }
 
-            // Write the tile's first plane into the image, row by row.
+            // Write the tile's slice of the plane into the image, row by row.
             let place = |bytes: &mut [u8], i: usize, value: &[u8]| {
                 let (x, y) = (tx * tile_w + i % w, ty * tile_h + i / w);
                 let at = (y * width + x) * out_bytes;
                 bytes[at..at + out_bytes].copy_from_slice(value);
             };
             if let Some(raw) = stored {
-                let wanted = plane * value_bytes;
+                let wanted = (skip + plane) * value_bytes;
                 if raw.len() < wanted {
                     return Err(DecodeError::new("Truncated FITS tile"));
                 }
                 for i in 0..plane {
-                    let value = &raw[i * value_bytes..(i + 1) * value_bytes];
+                    let at = (skip + i) * value_bytes;
+                    let value = &raw[at..at + value_bytes];
                     if out_bytes == value_bytes {
                         place(&mut bytes, i, value);
                     } else {
@@ -591,11 +623,11 @@ pub(crate) fn decode_first_plane(image: &TiledImage<'_>) -> Result<Plane, Decode
                 continue;
             }
             let ints = ints.unwrap_or_default();
-            if ints.len() < plane {
+            if ints.len() < skip + plane {
                 return Err(DecodeError::new("Truncated FITS tile"));
             }
             if !quantized {
-                for (i, &v) in ints.iter().take(plane).enumerate() {
+                for (i, &v) in ints[skip..].iter().take(plane).enumerate() {
                     let be = v.to_be_bytes();
                     place(&mut bytes, i, &be[8 - value_bytes..]);
                 }
@@ -619,7 +651,23 @@ pub(crate) fn decode_first_plane(image: &TiledImage<'_>) -> Result<Plane, Decode
                     next_rand = (randoms[seed_index] * 500.0) as usize;
                 }
             }
-            for (i, &v) in ints.iter().take(plane).enumerate() {
+            // The dither sequence runs through the whole tile, so earlier
+            // slices still advance it.
+            for (n, &v) in ints.iter().take(skip + plane).enumerate() {
+                if n < skip {
+                    if dither != Dither::None {
+                        next_rand += 1;
+                        if next_rand == 10_000 {
+                            seed_index = (seed_index + 1) % 10_000;
+                            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                            {
+                                next_rand = (randoms[seed_index] * 500.0) as usize;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                let i = n - skip;
                 #[allow(clippy::cast_precision_loss)]
                 let value = if blank == Some(v)
                     || (dither != Dither::None && v == NULL_VALUE && blank.is_none())

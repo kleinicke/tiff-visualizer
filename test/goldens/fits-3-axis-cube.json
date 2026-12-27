@@ -15,7 +15,17 @@
     ],
     "bscale": 1,
     "bzero": 0,
-    "firstPlaneOnly": true
+    "firstPlaneOnly": false,
+    "selectors": [
+      {
+        "name": "Axis 3",
+        "size": 4,
+        "value": 0
+      }
+    ],
+    "selectedIndices": {
+      "Axis 3": 0
+    }
   },
   "numericDomain": {
     "bitsPerSample": 16,
