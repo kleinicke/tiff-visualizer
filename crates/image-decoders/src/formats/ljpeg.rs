@@ -14,6 +14,7 @@ use std::borrow::Cow;
 
 #[cfg(feature = "codec-jpegls")]
 use super::json_value::JsonValue;
+#[cfg(any(feature = "codec-jpegls", feature = "png"))]
 use crate::{DecodeError, DecodedArray};
 
 /// The marker segments before the first scan, as `(marker, body)` pairs.
@@ -57,10 +58,11 @@ fn frame_marker(data: &[u8]) -> Option<u8> {
         .filter(|&marker| marker != 0xda)
 }
 
-fn is_lossless(data: &[u8]) -> bool {
+pub(crate) fn is_lossless(data: &[u8]) -> bool {
     frame_marker(data) == Some(0xc3)
 }
 
+#[cfg(any(feature = "codec-jpegls", feature = "png"))]
 fn is_jpegls(data: &[u8]) -> bool {
     frame_marker(data) == Some(0xf7)
 }
@@ -78,17 +80,6 @@ pub(crate) fn sequential_precision(data: &[u8]) -> Option<u8> {
             _ => None,
         })
         .flatten()
-}
-
-/// Whether a JPEG inside a container holds samples of other than 8 bits, in a
-/// process only the codec module decodes.
-pub(crate) fn needs_codec_module(data: &[u8]) -> bool {
-    match frame_marker(data) {
-        Some(0xc3) => segments(data)
-            .find(|(marker, _)| *marker == 0xc3)
-            .is_some_and(|(_, body)| body.first() != Some(&8)),
-        _ => sequential_precision(data) == Some(12),
-    }
 }
 
 /// Decode such a stream. The container says whether the samples are YCbCr.
@@ -384,7 +375,7 @@ pub(crate) fn decode(data: &[u8]) -> Result<DecodedArray, DecodeError> {
     .with_metadata(&JsonValue::Obj(fields)))
 }
 
-#[cfg(not(feature = "codec-jpegls"))]
+#[cfg(all(not(feature = "codec-jpegls"), feature = "png"))]
 pub(crate) fn decode(data: &[u8]) -> Result<DecodedArray, DecodeError> {
     if is_jpegls(data) {
         return Err(super::external_codec::needed(

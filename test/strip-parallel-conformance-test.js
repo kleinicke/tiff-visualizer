@@ -180,7 +180,7 @@ async function sweep(mod, coreBuild, extraFiles) {
 		try { plan = mod.tiff_float_strip_plan(bytes); } catch { plan = null; }
 		if (entry.knownFloatPattern) assert.ok(plan, file + ': expected a float plan');
 		if (!plan) { continue; }
-		const extended = new Set([34887, 34925, 34712, 33003, 33004, 33005, 34934, 22610]);
+		const extended = new Set([34887, 34925, 50001, 34712, 33003, 33004, 33005, 34934, 22610]);
 		if (coreBuild && extended.has(plan.compression)) { plan.free(); continue; }
 
 		// Ground truth: the ordinary whole-file decode.

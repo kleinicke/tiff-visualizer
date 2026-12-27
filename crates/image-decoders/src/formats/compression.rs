@@ -290,8 +290,9 @@ fn copy_wide(out: &mut [u8], src: usize, dst: usize, len: usize) {
 ///
 /// zune-inflate decodes the whole stream in one pass into a buffer sized from
 /// the block geometry, which is markedly faster than flate2's streaming reader
-/// (a 32 KiB window plus repeated `Vec` growth). Any error retries through
-/// flate2 so that malformed streams fail, or succeed, exactly as before.
+/// (a 32 KiB window plus repeated `Vec` growth). What it does not take goes
+/// through flate2, which stops at `expected_len`: a stream may lack its end, but
+/// a damaged one must not expand without bound. A wrong checksum is final.
 #[cfg(feature = "tiff")]
 pub(crate) fn inflate_zlib(
     block: &[u8],
@@ -300,12 +301,22 @@ pub(crate) fn inflate_zlib(
 ) -> Result<Vec<u8>, DecodeError> {
     use std::io::Read;
 
-    let options = zune_inflate::DeflateOptions::default().set_size_hint(expected_len);
-    if let Ok(out) = zune_inflate::DeflateDecoder::new_with_options(block, options).decode_zlib() {
-        return Ok(out);
+    let options = zune_inflate::DeflateOptions::default()
+        .set_size_hint(expected_len)
+        .set_limit(expected_len.saturating_mul(2).saturating_add(65_536));
+    match zune_inflate::DeflateDecoder::new_with_options(block, options).decode_zlib() {
+        Ok(out) => return Ok(out),
+        Err(error) => {
+            if let zune_inflate::errors::DecodeErrorStatus::MismatchedAdler(..) = error.error {
+                return Err(DecodeError::new(format!(
+                    "{context}: the Deflate data is damaged (wrong checksum)"
+                )));
+            }
+        }
     }
     let mut buf = Vec::with_capacity(expected_len);
     flate2::read::ZlibDecoder::new(block)
+        .take(expected_len as u64)
         .read_to_end(&mut buf)
         .map_err(|e| DecodeError::new(format!("{context}: Deflate decode failed: {e}")))?;
     Ok(buf)
