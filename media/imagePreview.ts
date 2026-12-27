@@ -5102,6 +5102,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			if (currentLoadDecodeInfo?.engine.startsWith('geotiff.js')) {
 				fileFields['Decoder'] = 'geotiff.js (fallback; colors, tags and pages may be incomplete)';
 			}
+			if (tiffProcessor.rawTiffData.mislabeledJpeg) {
+				fileFields['Colors'] = 'YCbCr, as the JPEG data states (the TIFF tag says RGB)';
+			}
 			Object.assign(fileFields, extraMetadataFields({ incomplete: tiffProcessor.rawTiffData.incomplete }));
 			const ome = tiffProcessor.omeMetadata;
 			if (ome) {

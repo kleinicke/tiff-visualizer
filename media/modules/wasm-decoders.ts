@@ -39,7 +39,7 @@ import { exifOrientation, orientSamples } from './exif-orientation.js';
 import { missingRows } from './incomplete-image.js';
 import { requireSampleCount } from './sample-count.js';
 import { findJpegExifBlob } from './tiff-tag-utils.js';
-import { takeTiffExactSamples } from './tiff-format-utils.js';
+import { takePaletteIndices, takeTiffExactSamples } from './tiff-format-utils.js';
 
 /** Where the decode ran, used only for the human-readable `decodedWith` tag. */
 export type DecodeContext = 'worker' | 'main';
@@ -814,6 +814,7 @@ export function takeTiffRegion(region: any) {
 	try {
 		const data = region.take_data_as_f32() as Float32Array;
 		const exactData = takeTiffExactSamples(region);
+		const paletteIndex = takePaletteIndices(region);
 		return {
 			width: Number(region.width),
 			height: Number(region.height),
@@ -823,6 +824,7 @@ export function takeTiffRegion(region: any) {
 			blocksDecoded: Number(region.blocks_decoded),
 			data,
 			...(exactData ? { exactData } : {}),
+			...(paletteIndex ? { paletteIndex } : {}),
 		};
 	} finally { region.free(); }
 }

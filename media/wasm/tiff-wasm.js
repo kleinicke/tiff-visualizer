@@ -5483,6 +5483,21 @@ export class TiffRegionJs {
         return v1;
     }
     /**
+     * See `core::TiffResult::take_palette_index`.
+     * @returns {Uint8Array}
+     */
+    take_palette_index() {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffregionjs_take_palette_index(this.__wbg_ptr);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+    /**
      * @returns {number}
      */
     get width() {
@@ -5747,6 +5762,19 @@ export class TiffResult {
         return ret;
     }
     /**
+     * See `core::TiffResult::mislabeled_jpeg`.
+     * @returns {boolean}
+     */
+    get mislabeled_jpeg() {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffresult_mislabeled_jpeg(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
      * @returns {string}
      */
     get ome_xml() {
@@ -5975,6 +6003,21 @@ export class TiffResult {
         return v1;
     }
     /**
+     * See `core::TiffResult::take_palette_index`.
+     * @returns {Uint8Array}
+     */
+    take_palette_index() {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffresult_take_palette_index(this.__wbg_ptr);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+    /**
      * @returns {number}
      */
     get tile_count() {
@@ -6147,6 +6190,18 @@ export class TiffStripMetadataJs {
             __wbg_call_guard();
             wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
         }
+    }
+    /**
+     * @returns {boolean}
+     */
+    get mislabeled_jpeg() {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.tiffstripmetadatajs_mislabeled_jpeg(this.__wbg_ptr);
+        return ret !== 0;
     }
     /**
      * @returns {string}

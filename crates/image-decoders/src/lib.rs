@@ -132,6 +132,11 @@ pub struct TiffResult {
     // report the exact value. Integer samples move here from `data` in
     // `take_data_as_f32`; float64 samples are kept by the decoder.
     exact: Vec<u8>,
+    // The index of every pixel of a palette page, one byte each or two
+    // little-endian ones. `data` holds their colours.
+    palette_index: Vec<u8>,
+    // The tags call the JPEG data RGB, but it states that it is YCbCr.
+    mislabeled_jpeg: bool,
     // How much of a damaged page could be read; `None` for a sound one.
     incomplete: Option<formats::tiff::partial::Incomplete>,
     // Computed statistics
@@ -1227,6 +1232,19 @@ impl ExrResult {
 }
 
 impl TiffResult {
+    /// Move out the index of every pixel of a palette page: one byte each, or
+    /// two little-endian ones. Empty for other pages.
+    pub fn take_palette_index(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.palette_index)
+    }
+
+    /// Whether the tags call the page's JPEG data RGB while the data states
+    /// that it is `YCbCr`, which it was then decoded as.
+    #[must_use]
+    pub fn mislabeled_jpeg(&self) -> bool {
+        self.mislabeled_jpeg
+    }
+
     /// How much of a damaged or cut page was read, as the JSON that every
     /// format reports it in; empty for a sound page. The rest is NaN or 0 and
     /// does not count for `min_value` and `max_value`.
@@ -1710,6 +1728,8 @@ fn tiff_preview_shell(data: &[u8], source: &PreviewSource) -> Result<TiffResult,
         data: Vec::new(),
         data_f32: Vec::new(),
         exact: Vec::new(),
+        palette_index: Vec::new(),
+        mislabeled_jpeg: meta.mislabeled_jpeg,
         incomplete: None,
         min_value: f64::INFINITY,
         max_value: f64::NEG_INFINITY,
@@ -1898,7 +1918,8 @@ pub fn decode_tiff_preview(data: &[u8]) -> Result<TiffResult, DecodeError> {
             .into_iter()
             .flat_map(|v| (v as u16).to_le_bytes())
             .collect();
-        result.data = formats::tiff::region::palette_colors(indices, &plan).0;
+        (result.data, _, result.palette_index) =
+            formats::tiff::region::palette_colors(indices, &plan);
         let (low, high) = raw_range_u8(&result.data);
         result.min_value = low;
         result.max_value = high;
@@ -3615,6 +3636,8 @@ pub struct TiffStripMetadata {
     pub rows_per_strip: u32,
     pub page_count: u32,
     pub photometric_interpretation: u32,
+    /// See [`TiffResult::mislabeled_jpeg`].
+    pub mislabeled_jpeg: bool,
     pub all_tags_json: String,
     pub ome_xml: String,
     pub geo_json: String,
@@ -3636,6 +3659,7 @@ pub fn tiff_strip_metadata_page(
         rows_per_strip: m.rows_per_strip,
         page_count: m.page_count,
         photometric_interpretation: m.photometric_interpretation,
+        mislabeled_jpeg: m.mislabeled_jpeg,
         all_tags_json: m.all_tags_json,
         ome_xml: m.ome_xml,
         geo_json: m.geo_json,
