@@ -8,6 +8,11 @@
 - See EXR files in ACES and other color spaces in the colors of the screen: **Convert Colors to sRGB** in the right-click menu, off by default. The values stay as stored. In VS Code, both choices also hold for files opened in new tabs until the window is closed.
 - Keep the colors of HDR and other color-tagged PNG files in VS Code when the gamma or brightness changes. They used to jump to the flat stored values.
 - Show the whole DICOM header in the Metadata panel: the File Meta group and the dataset as separate sections, sequences as an expandable tree, and private tags under their Private Creator. A new filter box searches every section by name, tag number or value, and long headers with thousands of elements scroll smoothly.
+- Stop an animated PNG, WebP or AVIF and step through its frames. It still plays on opening; once paused, the pixel readout, histogram, measurements and metadata belong to the frame shown, in 16 bits for a 16-bit PNG.
+- Fix transparent EXR files: glow without alpha and soft edges keep their light instead of turning dark or disappearing.
+- Show a cropped EXR at its place in the full frame, and EXR pixels that are not square in their real shape. **Show Full Frame** and **Show Real Pixel Shape** in the right-click menu switch back. Only the view changes, not the values.
+- Open 32-bit PSD and PSB files as bright as an EXR of the same scene, instead of too dark.
+- Open HDR PNG files (PQ and HLG) on the website in the colors of the screen, as VS Code does, instead of flat and grey. The readout, the histogram and a chosen range keep the stored numbers.
 - Add a blue-white-red colormap for signed data such as differences, and a display range centered on zero to go with it.
 - Add a **Labels** colormap that gives every whole number in a mask or segmentation its own color.
 - Add a display range without outliers, which leaves out the lowest and highest 0.1% of the pixels.

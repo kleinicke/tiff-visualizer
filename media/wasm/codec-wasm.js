@@ -2908,6 +2908,74 @@ export class NumpyDataset {
 }
 if (Symbol.dispose) NumpyDataset.prototype[Symbol.dispose] = NumpyDataset.prototype.free;
 
+/**
+ * The frames of an animated PNG as whole pictures, see [`core::PngAnimation`].
+ */
+export class PngFrames {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        PngFramesFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        __wbg_call_guard();
+        if (this.__wbg_inst === __wbg_instance_id) wasm.__wbg_pngframes_free(ptr, 0);
+
+    }
+    /**
+     * @returns {number}
+     */
+    get count() {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.pngframes_count(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * # Errors
+     * Malformed PNGs and those without an animation.
+     * @param {Uint8Array | number[]} data
+     */
+    constructor(data) {
+        const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.pngframes_new(ptr0, len0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        this.__wbg_ptr = ret[0];
+        Object.defineProperty(this, '__wbg_inst', { value: __wbg_instance_id, writable: true });
+        PngFramesFinalization.register(this, { ptr: ret[0], instance: __wbg_instance_id }, this);
+        return this;
+    }
+    /**
+     * # Errors
+     * An index outside the animation, and files damaged before that frame.
+     * @param {number} index
+     * @returns {PngResult}
+     */
+    read(index) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.pngframes_read(this.__wbg_ptr, index);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return PngResult.__wrap(ret[0]);
+    }
+}
+if (Symbol.dispose) PngFrames.prototype[Symbol.dispose] = PngFrames.prototype.free;
+
 export class PngResult {
     static __wrap(ptr) {
         const obj = Object.create(PngResult.prototype);
@@ -10333,6 +10401,11 @@ const NumpyDatasetFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(({ ptr, instance }) => {
     if (instance === __wbg_instance_id) wasm.__wbg_numpydataset_free(ptr, 1);
+});
+const PngFramesFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(({ ptr, instance }) => {
+    if (instance === __wbg_instance_id) wasm.__wbg_pngframes_free(ptr, 1);
 });
 const PngResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }

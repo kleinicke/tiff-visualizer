@@ -353,9 +353,21 @@ in VS Code until it is closed, and leaves tabs that are already open as they are
 A file that is cut off, damaged in places or still being written shows the
 blocks that are there. The missing ones are NaN, do not count for the range,
 and a message says how many rows or tiles could be read. Integer channels, such
-as object ids, are read out exactly, also above 16,777,216. Pixel coordinates
-start at the top left of the stored data window; the Metadata panel shows both
-windows when they differ, along with every header attribute.
+as object ids, are read out exactly, also above 16,777,216. The Metadata panel
+lists every header attribute.
+
+A file that stores only a part of its frame, such as a crop, opens at that
+part's place in the full frame; the rest is empty and does not count for ranges,
+histograms and measurements. **Show Full Frame** in the right-click menu switches
+to the stored part alone and back. Pixel coordinates start at the top left of
+what is shown. A file whose pixels are wider or taller than square, such as
+anamorphic film, is drawn stretched to its real shape; **Show Real Pixel Shape**
+switches that off. The values never change. Both choices stay for the files
+opened next, in VS Code until it is closed.
+
+The colours of an EXR with alpha already contain it. They are drawn that way, so
+that glow without any alpha and soft edges keep their light. The readout shows
+the stored values.
 
 Color EXR images (R, G and B channels) open in gamma mode: 1.0 is white and the
 linear samples get a gamma of 2.2. Values above 1 are real, not errors; lower the
@@ -824,10 +836,22 @@ An HDR PNG, or an HDR AVIF of 10 or 12 bits, stores brightness on the PQ or HLG
 scale. **Interpret as Light (HDR)** in the right-click menu turns it into the
 light it stands for: 203 nits, the level of white paper, is shown as white,
 exposure brings back what is brighter, and the readout adds the pixel's
-brightness in nits. HLG is shown as on a display with a peak of 1000 nits. An
+brightness in nits. HLG is shown as on a display with a peak of 1000 nits.
+While it is off, the picture is the browser's conversion to the screen's colours,
+and the readout, histogram and ranges keep the stored values of a PNG. An
 AVIF also reads out its stored values while this is on. Ranges and colormaps
 keep working on the stored values. The choice stays for the files opened next, in
 VS Code until it is closed, and leaves tabs that are already open as they are.
+
+Animated PNG, WebP and AVIF files play at their own speed when they open. The
+pause button beside the **Frame** slider stops them at the frame on screen; the
+slider and the arrow keys then show any other frame. Readout, histogram,
+measurements and metadata belong to that frame, and a 16-bit PNG keeps its 16
+bits. While the animation plays they stay at one frame, which a note names.
+Changing brightness, range or colormap also stops at the frame on screen; played
+again, every frame is drawn with that setting. Browsers without the
+`ImageDecoder` interface can step through an animated PNG but show WebP and AVIF
+as they always did.
 
 Icon and cursor files hold the same picture in several sizes. The largest opens,
 and the **Picture** control shows the others.
@@ -918,7 +942,8 @@ the PSD reader cannot parse, open as their composite only: Lab converted to
 sRGB (without the embedded profile), duotone in gray, and multichannel as its
 inks printed on white: the document's spot colours, or cyan, magenta, yellow
 and black where it names none. A multichannel document with one or two plain
-channels shows the first one in gray. 16-bit documents keep 16-bit samples.
+channels shows the first one in gray. 16-bit documents keep 16-bit samples, and
+32-bit colour documents hold light and open as bright as a colour EXR.
 
 A PSD or PSB with saved selections, spot plates or more channels than its
 picture shows has a **Channel** control that shows each stored channel on its

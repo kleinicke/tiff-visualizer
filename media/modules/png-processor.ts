@@ -1,4 +1,5 @@
 import { imageRaster, retainedBytes, type ActiveImage, type DecodedSnapshot } from './active-image.js';
+import { Film, frameMetadata } from './animation.js';
 import { bootstrapImageFor } from './bootstrap-image.js';
 "use strict";
 import { NormalizationHelper, ImageRenderer, packRgb24, ImageStatsCalculator } from './normalization-helper.js';
@@ -45,7 +46,7 @@ interface RawImageData {
     /** For the indices of a palette PNG: the same pixels in their colours. */
     painted?: RawImageData;
     /** The picture on screen, where the browser converted the colours of these samples. */
-    converted?: { image: HTMLImageElement; pixels?: RawImageData };
+    converted?: { image: HTMLImageElement | HTMLCanvasElement; pixels?: RawImageData };
     /** Set for PQ and HLG samples; `light` is their picture while it is shown. */
     hdr?: HdrEncoding;
     light?: LightPixels & { nits: (pixel: ArrayLike<number>) => string };
@@ -173,7 +174,7 @@ function convertedPixels({ converted, width, height, channels }: RawImageData): 
 export class PngProcessor {
   captureDecoded(): DecodedSnapshot | null {
       const raw = this._lastRaw;
-      if (!raw?.data || raw.bitDepth <= 8)
+      if (!raw?.data || raw.bitDepth <= 8 || this._frames)
           return null;
       const { width, height } = raw;
       const tags = this._lastAllTags;
@@ -195,6 +196,11 @@ export class PngProcessor {
     this._pendingRenderData = null;
     this._lastRaw = null; this._lazyNativeReadback = null;
     this._palette = null;
+    this._frames?.free();
+    this._frames = null;
+    this.film?.close();
+    this.film = null;
+    this.metadata = {};
   }
 
   get activeImage(): ActiveImage {
@@ -224,7 +230,42 @@ export class PngProcessor {
       };
   }
 
-  metadataFields(): Record<string, string> { return extraMetadataFields({ incomplete: this._lastRaw?.incomplete }); }
+  metadataFields(): Record<string, string> {
+      const { animation } = this.metadata;
+      return { ...extraMetadataFields({ incomplete: this._lastRaw?.incomplete }), ...(animation ? { Animation: animation } : {}) };
+  }
+
+  /** The frames of an animated PNG at their stored depth, read in Rust. */
+  private _frames: { count: number, read(index: number): any, free(): void } | null = null;
+  /** The same frames as the browser plays them, where it hands them out. */
+  film: Film | null = null;
+  /** An animation's frames for the navigation controls; empty for a still picture. */
+  metadata: Record<string, any> = {};
+  readonly config = { formatLabel: 'Animation' };
+
+  /** Whether the open PNG is an animation whose frames can be read one by one. */
+  private async _openFrames(bytes: ArrayBuffer): Promise<boolean> {
+      if (this._frames) return true;
+      const signal = this.loadSignal;
+      try {
+          const { getWasmModule } = await import('./tiff-wasm-wrapper.js');
+          const wasm = await getWasmModule();
+          signal?.throwIfAborted();
+          const frames = new wasm.PngFrames(new Uint8Array(bytes));
+          if (frames.count < 2) { frames.free(); return false; }
+          this._frames = frames;
+          const film = await Film.open(bytes, 'image/png');
+          if (signal?.aborted) film?.close();
+          signal?.throwIfAborted();
+          this.film = film?.count === frames.count ? film : null;
+          if (film && !this.film) film.close();
+          return true;
+      } catch (error) {
+          signal?.throwIfAborted();
+          console.warn('[PngProcessor] Showing the first frame of the animation only:', error);
+          return false;
+      }
+  }
 
   get rawForMetadata(): RawImageData | null {
       const lazy = this._lazyNativeReadback;
@@ -286,7 +327,7 @@ export class PngProcessor {
      * Note: JPEG handling is included here since JPEGs are always 8-bit and use the same native Image API path
      * @param src - Source URI
      */
-    async load(src: string): Promise<ImageLoadResult> {
+    async load(src: string, options: { indices?: Record<string, number> } = {}): Promise<ImageLoadResult> {
         const loadSignal = this.loadSignal;
         loadSignal?.throwIfAborted();
         // JPEG files always use native browser Image API (they don't support 16-bit)
@@ -370,7 +411,10 @@ export class PngProcessor {
             // refuses without a word; only it shows part of an interlaced one.
             const cutShort = !complete && bytes[28] === 0;
             const exactEight = bitDepth === 8 && (colorManaged === true || cutShort) && !animated;
-            if ((bitDepth === 8 || bitDepth === null) && !exactEight) {
+            const held = options.indices?.Frame;
+            const frames = animated && await this._openFrames(arrayBuffer) ? this._frames : null;
+            const frame = frames ? Math.min(held ?? 0, frames.count - 1) : 0;
+            if ((bitDepth === 8 || bitDepth === null) && !exactEight && !frames) {
                 // The bytes are already resident for IHDR/metadata inspection.
                 // Decode this exact buffer through Chromium instead of making
                 // the Image element fetch the same resource a second time.
@@ -381,13 +425,13 @@ export class PngProcessor {
 
 			// Ordinary 8-bit PNGs never pay for the multi-megabyte decode worker.
 			// Start it only for precise 16-bit or packed samples.
-			await this.decodeWorker?.start();
+			if (!frames) { await this.decodeWorker?.start(); }
 			if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
 
 			// Decode with the precise Rust worker, or the same decoder here when
 			// the worker could not start. Palettes expand to RGB(A) bytes.
             const packed = bitDepth < 8 || bytes[25] === 3;
-            const png = await DecodeWorkerClient.decodeWithFallback(
+            const png = frames ? decodePngSamples(arrayBuffer, () => frames.read(frame), false, 'main') : await DecodeWorkerClient.decodeWithFallback(
                 this.decodeWorker, packed ? 'png-low' : exactEight ? 'png8' : 'png16', arrayBuffer, src, loadSignal,
                 async (b) => {
                     const { getWasmModule } = await import('./tiff-wasm-wrapper.js');
@@ -420,6 +464,8 @@ export class PngProcessor {
                 ...(png.incomplete ? { incomplete: png.incomplete } : {})
             };
             if (this._isInitialLoad) { reportIncompleteImage(this.vscode, png.incomplete); }
+            this.metadata = frames ? await frameMetadata(this.film, frames.count, frame, held !== undefined) : {};
+            loadSignal?.throwIfAborted();
             const hdr = cicp && hdrEncoding(cicp[0], cicp[1], cicp[3] === 1);
             if (hdr) {
                 this._lastRaw.hdr = hdr;
@@ -435,11 +481,18 @@ export class PngProcessor {
             // Keep that exact element for identity display while retaining the
             // precise decoded samples for the picker, histogram and any later
             // settings render. This avoids a visually pointless img→canvas swap.
-            const bootstrapImage = bootstrapImageFor(src);
+            const nativeImage = bootstrapImageFor(src);
+            // Of an animation the page shows one frame at a time itself.
+            const bootstrapImage = frames ? null : nativeImage;
             if (bootstrapImage && !png.incomplete && colorManaged && !animated) { this._lastRaw.converted = { image: bootstrapImage }; }
             // Without a bootstrap (the website, the next file of a collection)
             // an HDR picture still opens in the browser's colours: its codes
             // drawn as they are look flat and grey.
+            else if (frames && (colorManaged || hdr)) {
+                const image = await this.film?.canvas(frame);
+                loadSignal?.throwIfAborted();
+                if (image?.width === width && image.height === height) { this._lastRaw.converted = { image }; }
+            }
             else if (hdr && !png.incomplete && !animated) {
                 const image = await browserImage(src);
                 loadSignal?.throwIfAborted();

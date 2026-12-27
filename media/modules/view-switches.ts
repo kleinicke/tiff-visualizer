@@ -3,7 +3,7 @@
  * readouts, ranges and exports of samples keep the stored values. A switch
  * stays as it was set for the next files.
  */
-import { DEFAULT_VIEW_SWITCHES, type ViewSwitches } from '../../shared/viewer-settings';
+import { DEFAULT_VIEW_SWITCHES, type ViewSwitches } from '../../shared/viewer-settings.js';
 
 /** The switches as they are set now; what a file opens with. */
 export const shownWith: ViewSwitches = { ...DEFAULT_VIEW_SWITCHES };

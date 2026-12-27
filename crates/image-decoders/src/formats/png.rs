@@ -156,7 +156,7 @@ fn rows_before(
     Ok(present)
 }
 
-fn channel_count(color_type: png::ColorType) -> u32 {
+pub(super) fn channel_count(color_type: png::ColorType) -> u32 {
     color_type.samples() as u32
 }
 
@@ -497,7 +497,7 @@ fn apply_transparency_key(
     (out, channels + 1, expanded)
 }
 
-fn png_color_type_to_u32(color_type: png::ColorType) -> u32 {
+pub(super) fn png_color_type_to_u32(color_type: png::ColorType) -> u32 {
     match color_type {
         png::ColorType::Grayscale => 0,
         png::ColorType::Rgb => 2,
