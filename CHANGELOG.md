@@ -15,11 +15,11 @@
 - Open LIF files that contain xz, xt or line scans, empty or aborted series, channels of different bit depths, or colour images stored as blue, green, red. Channels carry their dye names.
 - Show the channels of CZI, ND2 and LIF files together as a coloured composite. Choose **Show Channels Panel** in the right-click menu; names and colours come from the file. Files still open on one channel unless `tiffVisualizer.channels.autoComposite` is on.
 - Open single Leica images (`.lof`), which LAS X saves next to its projects. LIF files name the lifetime (FLIM) recordings the viewer cannot show instead of leaving them out silently.
-- Plot the decay curve of lifetime images (`.sdt`): the pixel under the pointer beside the selected ROIs or the whole image. Open **Decay Curve…** from the right-click menu.
 - Open large colour CZI images faster and in less memory: they load in tiles from 16.7 megapixels on, and pointing at a pixel still reads its exact value.
 - Use the real range of 12 and 14-bit cameras in gamma mode for CZI, ND2 and LIF files, instead of the full 16 bits, which showed them almost black.
 - Show colour pictures with 8 bits per colour in CZI, ND2, LIF and JPEG XR files as they were stored, instead of stretching their brightness.
 - Open HDR screenshots from Windows (`.jxr`) with a white desktop instead of almost black. The pixel readout still shows the stored values.
+- Use the regions and binary layers that NIS-Elements stores in ND2 files: the **ROIs** tab of the Measure panel draws a layer over the image and adds stored regions and objects as ROIs, ready to count and measure.
 - Open Leica LAS X projects (`.xlef`) with all their images from LOF and TIFF files.
 - Offer the brightness range last set in ZEN for CZI files, as **Saved in ZEN** in the range menu.
 - Name the CZI sliders Scene, Phase, Illumination, View, Rotation and Block instead of single letters.
@@ -97,7 +97,7 @@
 - Name Exif and GPS tags of photos and show their values in readable form.
 - Convert Aperio slides with compression 33003 from YCbCr whatever their photometric tag says, and refuse JPEG 2000 TIFF blocks that do not match the TIFF's own tags instead of showing noise.
 - Decode 16-bit and float64 TIFFs, FITS, NumPy, NetCDF, SGI and uncompressed CZI files faster.
-- Decode DICOM, Becker & Hickl SDT, ND2, LIF, EXR, MPAS NetCDF meshes and 16-bit PGM/PPM files faster.
+- Decode DICOM, Becker & Hickl SDT, ND2, LIF, EXR, MPAS NetCDF meshes and 16-bit PGM/PPM files faster. Zstandard TIFFs decode two to four times faster in most cases.
 - Decode LZW-compressed TIFFs about twice as fast, and Deflate TIFFs with a horizontal predictor and tiled Deflate/LZW TIFFs faster.
 - Open uncompressed TIFFs and switch between TIFF pages faster.
 - Show large compressed TIFFs sooner in the browser viewer: decoding starts in smaller pieces while the file is still being read, so a 536 MB tiled Deflate float image appears about a quarter sooner and an 80 MB one about a tenth sooner.

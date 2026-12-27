@@ -652,7 +652,9 @@ exactly carry no second copy.
   decode. A frame that was never written stays selectable, is empty, and the
   controls say that it is missing. A run stopped early ends at its last stored
   step. A file that lost its index, for example because the acquisition
-  crashed, is searched for its frames.
+  crashed, is searched for its frames. **Regions and binary layers** that
+  NIS-Elements stored are offered in the ROIs tab of the
+  [Measure panel](./measure.md).
 
 - **LIF** — Leica microscopy. One file holds many image series of different
   shapes, selected with the `S` slider. Addressing is entirely stride-driven
