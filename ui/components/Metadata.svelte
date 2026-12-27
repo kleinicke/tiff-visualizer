@@ -49,7 +49,7 @@
 {#snippet row(name: string, value: string)}
   <div class="metadata-panel-row"><span class="metadata-panel-row-name">{name}</span><span class="metadata-panel-row-value" title={value}>{value}</span></div>
 {/snippet}
-<div class="metadata-panel" class:metadata-panel-wide={wide} role="region" aria-label="Metadata" style:display={$model.visible ? 'flex' : 'none'} use:panelGestures={'metadata-panel-header'} use:clearOfOverlay={'.nav-overlay'}>
+<div class="metadata-panel" class:metadata-panel-wide={wide} role="region" aria-label="Metadata" style:display={$model.visible ? 'flex' : 'none'} use:panelGestures={'metadata-panel-header'} use:clearOfOverlay={{ above: '.nav-overlay', below: '.histogram-overlay' }}>
   <div class="metadata-panel-header">
     <div class="metadata-panel-title">Metadata</div>
     <button class="metadata-panel-button" title="Copy all metadata and statistics as JSON" onclick={copy}>{copyLabel}</button>
