@@ -2,6 +2,7 @@ import { test, expect } from '@playwright/test';
 import { fromFile } from 'geotiff';
 import { open, writeFile } from 'node:fs/promises';
 import { scalarTiff, scalarTiffHeader } from './scalar-tiff';
+import { wideTiff } from '../lib/wide-tiff.js';
 
 // Opt-in real-file regression: TIFF_LARGE_SAMPLE=/path/to/large.tif
 // npx playwright test --config web/playwright.config.ts large-tiff
@@ -341,3 +342,33 @@ test('16-bit detail uses the source gamma range after a settings change', async 
     await expect(page.locator('[data-resolution="detail"]')).toHaveText('1:1');
   }
 });
+
+// Elevation models are often int16 and too large for a canvas; uint32 values
+// past 2^24 do not fit the float32 the picture is drawn from.
+for (const { name, bits, format, setter, sample } of [
+  { name: 'int16', bits: 16, format: 2, setter: 'setInt16', sample: (x: number, y: number) => (x % 5000) - 4000 + y },
+  { name: 'uint32', bits: 32, format: 1, setter: 'setUint32', sample: (x: number, y: number) => 40_000_001 + (x % 5000) + y },
+] as const) {
+  test(`previews an oversized ${name} TIFF and reads its stored values`, async ({ page }) => {
+    const write = (view: DataView, at: number, value: number, littleEndian: boolean) => view[setter](at, value, littleEndian);
+    const { bytes, width } = wideTiff(bits, true, true, 40_000, 2000, { format, sample, write });
+    await page.goto('/');
+    await page.locator('#web-file-input').setInputFiles({ name: `${name}.tif`, mimeType: 'image/tiff', buffer: Buffer.from(bytes) });
+    const scene = page.locator('.pyramid-scene');
+    await expect(scene).toHaveAttribute('data-scene-width', String(width), { timeout: 30_000 });
+    const shades = await scene.locator('.pyramid-base').evaluate((canvas: HTMLCanvasElement) => {
+      const copy = new OffscreenCanvas(canvas.width, canvas.height).getContext('2d')!;
+      copy.drawImage(canvas, 0, 0);
+      return new Set(copy.getImageData(0, 0, canvas.width, 1).data).size;
+    });
+    expect(shades, 'the preview spans the grays between its lowest and highest value').toBeGreaterThan(100);
+    const box = (await scene.boundingBox())!;
+    await page.mouse.move(box.x + box.width * 0.3, box.y + box.height * 0.5);
+    await page.mouse.move(box.x + box.width * 0.31, box.y + box.height * 0.5);
+    const read = async () => {
+      const match = (await page.locator('#web-status-size').innerText()).match(/(\d+)x(\d+)\s+(-?\d+)/);
+      return match ? Number(match[3]) - sample(Number(match[1]), Number(match[2])) : NaN;
+    };
+    await expect.poll(read, { timeout: 15_000 }).toBe(0);
+  });
+}

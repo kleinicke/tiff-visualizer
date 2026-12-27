@@ -6,16 +6,16 @@
 // left to the runtime, which resolves it against `media/wasm/` and 404s.
 //
 // Importing the glue does NOT instantiate WebAssembly — `initJxlWasm()` does,
-// and that is what fetches the ~2.2 MB payload. So the module stays unfetched
+// and that is what fetches the ~2.8 MB payload. So the module stays unfetched
 // until standalone or embedded JPEG XL is encountered, which is the whole
 // reason JPEG XL is built separately rather than linked into `tiff-wasm.wasm`.
 import initJxlWasm, {
-    decode_dicom_fast, decode_jxl_fast, decode_tiff, decode_tiff_fast,
+    decode_dicom_fast, decode_jxl_plane, decode_tiff, decode_tiff_fast,
     decode_tiff_page, decode_tiff_page_fast, tiff_page_count,
 } from '../wasm/jxl-wasm.js';
 
 export interface JxlModule {
-    decode_jxl_fast: any;
+    decode_jxl_plane: any;
     decode_dicom_fast: any;
     decode_tiff: any;
     decode_tiff_fast: any;
@@ -54,7 +54,7 @@ export async function initJxlDecoder(): Promise<JxlModule> {
                 if (!response.ok) { throw new Error(`HTTP ${response.status}`); }
                 await initJxlWasm({ module_or_path: await response.arrayBuffer() });
                 wasmModule = {
-                    decode_jxl_fast, decode_dicom_fast, decode_tiff, decode_tiff_fast,
+                    decode_jxl_plane, decode_dicom_fast, decode_tiff, decode_tiff_fast,
                     decode_tiff_page, decode_tiff_page_fast, tiff_page_count,
                 };
                 return wasmModule;

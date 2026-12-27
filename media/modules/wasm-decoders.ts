@@ -38,6 +38,7 @@ import type { CziTile } from './czi-tiles.js';
 import { exifOrientation, orientSamples } from './exif-orientation.js';
 import { requireSampleCount } from './sample-count.js';
 import { findJpegExifBlob } from './tiff-tag-utils.js';
+import { takeTiffExactSamples } from './tiff-format-utils.js';
 
 /** Where the decode ran, used only for the human-readable `decodedWith` tag. */
 export type DecodeContext = 'worker' | 'main';
@@ -305,20 +306,23 @@ export function decodeNpyWithWasm(
  * arrive as f32 like FITS and friends, so the shared assembly applies.
  */
 /**
- * Standalone JPEG XL. Unlike every other decoder here, `decodeJxlFast` comes
+ * Standalone JPEG XL. Unlike every other decoder here, `decodeJxlPlane` comes
  * from a DIFFERENT WebAssembly module (`wasm/jxl-decoder`, fetched on demand),
- * but the result it returns is the same shape, so the shared assembly applies
- * unchanged. That module's result carries only the f32 carrier — JPEG XL never
- * produces the u8/u16 ones — so no reusable buffer is passed.
+ * but returns a result of the same shape. `options.indices` selects a frame of
+ * an animation or a channel beyond the colours. `displayProfile` is the ICC
+ * profile the samples are shown with, when they are not sRGB.
  */
 export function decodeJxlWithWasm(
-	decodeJxlFast: (bytes: Uint8Array) => any,
+	decodeJxlPlane: (bytes: Uint8Array, optionsJson: string) => any,
 	buffer: ArrayBuffer,
 	context: DecodeContext,
+	options: Record<string, any> = {},
 ) {
 	const startedAt = performance.now();
-	const result = decodeJxlFast(new Uint8Array(buffer));
-	return assembleDecoded<Float32Array>(result, 'jxl', context, startedAt);
+	const result = decodeJxlPlane(new Uint8Array(buffer), JSON.stringify({ indices: options.indices }));
+	const displayProfile = result.take_display_profile() as Uint8Array;
+	const decoded = assembleCached<ScientificSamples>(result, 'jxl', context, startedAt, buffer, options);
+	return displayProfile.length ? { ...decoded, displayProfile } : decoded;
 }
 
 /** Lossless JPEG, JPEG-LS and 12-bit JPEG, as 8- or 16-bit samples. */
@@ -778,6 +782,8 @@ export function decodeNumpySelectedWithWasm(
 /** Copy the owned samples out once and release the small WASM result too. */
 export function takeTiffRegion(region: any) {
 	try {
+		const data = region.take_data_as_f32() as Float32Array;
+		const exactData = takeTiffExactSamples(region);
 		return {
 			width: Number(region.width),
 			height: Number(region.height),
@@ -785,7 +791,8 @@ export function takeTiffRegion(region: any) {
 			bitsPerSample: Number(region.bits_per_sample),
 			sampleFormat: Number(region.sample_format),
 			blocksDecoded: Number(region.blocks_decoded),
-			data: region.take_data_as_f32() as Float32Array,
+			data,
+			...(exactData ? { exactData } : {}),
 		};
 	} finally { region.free(); }
 }

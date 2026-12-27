@@ -347,7 +347,7 @@ dependencies = [
 [[package]]
 name = "jxl"
 version = "0.8.0"
-source = "git+https://github.com/libjxl/jxl-rs?rev=9081b4405f2eb75faeda59a826f90b919e002f78#9081b4405f2eb75faeda59a826f90b919e002f78"
+source = "git+https://github.com/libjxl/jxl-rs?rev=78c214928c2f68e7f443f1b793f0f01b9b050a33#78c214928c2f68e7f443f1b793f0f01b9b050a33"
 dependencies = [
  "array-init",
  "byteorder",
@@ -371,7 +371,7 @@ dependencies = [
 [[package]]
 name = "jxl_macros"
 version = "0.8.0"
-source = "git+https://github.com/libjxl/jxl-rs?rev=9081b4405f2eb75faeda59a826f90b919e002f78#9081b4405f2eb75faeda59a826f90b919e002f78"
+source = "git+https://github.com/libjxl/jxl-rs?rev=78c214928c2f68e7f443f1b793f0f01b9b050a33#78c214928c2f68e7f443f1b793f0f01b9b050a33"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -381,12 +381,12 @@ dependencies = [
 [[package]]
 name = "jxl_simd"
 version = "0.8.0"
-source = "git+https://github.com/libjxl/jxl-rs?rev=9081b4405f2eb75faeda59a826f90b919e002f78#9081b4405f2eb75faeda59a826f90b919e002f78"
+source = "git+https://github.com/libjxl/jxl-rs?rev=78c214928c2f68e7f443f1b793f0f01b9b050a33#78c214928c2f68e7f443f1b793f0f01b9b050a33"
 
 [[package]]
 name = "jxl_transforms"
 version = "0.8.0"
-source = "git+https://github.com/libjxl/jxl-rs?rev=9081b4405f2eb75faeda59a826f90b919e002f78#9081b4405f2eb75faeda59a826f90b919e002f78"
+source = "git+https://github.com/libjxl/jxl-rs?rev=78c214928c2f68e7f443f1b793f0f01b9b050a33#78c214928c2f68e7f443f1b793f0f01b9b050a33"
 dependencies = [
  "jxl_simd",
 ]

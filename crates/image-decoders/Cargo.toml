@@ -137,7 +137,7 @@ hayro-jpeg2000 = { path = "../hayro-jpeg2000", optional = true }
 jpegxr-wasm = { path = "../jpegxr", optional = true }
 # libjxl/jxl-rs main until a release ships the opt-in workarounds for files old
 # libjxl wrote outside the specification (legacy gradient property).
-jxl = { git = "https://github.com/libjxl/jxl-rs", rev = "9081b4405f2eb75faeda59a826f90b919e002f78", optional = true, features = ["allow-decoding-invalid-files"] }
+jxl = { git = "https://github.com/libjxl/jxl-rs", rev = "78c214928c2f68e7f443f1b793f0f01b9b050a33", optional = true, features = ["allow-decoding-invalid-files"] }
 # Exact versions: the reference streams of scripts/differential/make_jpegfamily.py
 # are the gate for an update. Decoders only, without the encoders.
 pure_jpegls = { version = "=4.1.0", default-features = false, optional = true }

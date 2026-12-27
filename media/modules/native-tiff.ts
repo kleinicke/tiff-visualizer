@@ -126,9 +126,9 @@ export function nativeTiffRaster(
 	} finally { tags.free(); }
 }
 
-/** Rust's scalar preview routes preserve the source's unsigned domain. */
-export function previewCarrier(bits: number) {
-	return bits === 8 ? Uint8Array : bits === 16 ? Uint16Array : Float32Array;
+/** Rust's scalar preview routes preserve the source's unsigned domain; other samples are floats. */
+export function previewCarrier(bits: number, sampleFormat = bits === 32 ? 3 : 1) {
+	return sampleFormat !== 1 ? Float32Array : bits === 8 ? Uint8Array : bits === 16 ? Uint16Array : Float32Array;
 }
 
 interface PreviewPart {

@@ -7,9 +7,8 @@
 //! without a usable offset table, a deflated dataset, a file cut short) is
 //! read whole.
 use super::dicom::{
-    decode_dicom_impl, decode_frame, dicom_image_info, jpeg2000_frame, parse_header,
-    CompressedCodec, DicomContext, DicomImage, DicomImageInfo, DicomJpeg2000Frame, ITEM,
-    PIXEL_DATA, SEQUENCE_END,
+    decode_dicom_impl, decode_frame, dicom_image_info, jpeg2000_frame, parse_header, DicomContext,
+    DicomImage, DicomImageInfo, DicomJpeg2000Frame, ITEM, PIXEL_DATA, SEQUENCE_END,
 };
 use super::json_value::{self, JsonValue};
 use super::scientific_common::{SparseFile, NEED_RANGE_MARKER};
@@ -204,12 +203,8 @@ fn frame_pixels(
     context: &DicomContext<'_>,
     info: &DicomImageInfo,
 ) -> Result<Vec<u8>, DecodeError> {
-    let Some(codec) = context.encoding.compressed else {
+    if context.encoding.compressed.is_none() {
         return native_pixels(file, context, info).unwrap_or_else(|| read_whole(file));
-    };
-    // The page decodes JPEG XL from the whole file with a module of its own.
-    if codec == CompressedCodec::JpegXl && !cfg!(feature = "jxl") {
-        return read_whole(file);
     }
     let Some((from, to)) = frame_extent(file, context, info)? else {
         return read_whole(file);

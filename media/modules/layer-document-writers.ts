@@ -253,8 +253,8 @@ function psdAdjustment(value: LayerAdjustment): any {
 	if (value.type === 'gradient map') {
 		return {
 			type: 'gradient map', name: 'Custom', gradientType: 'solid', reverse: !!value.reverse,
-			colorStops: (value.stops || []).map(stop => ({ color: stop.color, location: Math.round(stop.position * 4096), midpoint: 50 })),
-			opacityStops: [{ opacity: 100, location: 0, midpoint: 50 }, { opacity: 100, location: 4096, midpoint: 50 }],
+			colorStops: (value.stops || []).map(stop => ({ color: stop.color, location: stop.position, midpoint: 0.5 })),
+			opacityStops: [{ opacity: 1, location: 0, midpoint: 0.5 }, { opacity: 1, location: 1, midpoint: 0.5 }],
 		};
 	}
 	return JSON.parse(JSON.stringify(value));

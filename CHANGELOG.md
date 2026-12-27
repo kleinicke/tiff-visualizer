@@ -36,6 +36,11 @@
 - Show the names of ND2 stage positions in their selector, and the depth, time or delay of the current plane beside the sliders of ND2, LIF, CZI and SDT files.
 - Open `.geotiff` files as TIFFs in VS Code, the browser viewer and JetBrains IDEs.
 - Open JPEG XL images and JPEG XL-compressed TIFFs written by libjxl 0.12 or older that strictly conforming decoders reject, such as some lossless float32 depth maps.
+- Step through the frames of JPEG XL animations and multi-page files, and look at the depth, thermal, mask and other extra channels of a JPEG XL file with the new **Frame** and **Channel** controls.
+- Open JPEG XL files that are cut short, showing what is there; files with more than four extra channels; CMYK files; and integers of 17 to 24 bits with their stored values.
+- Show JPEG XL pictures in Display P3, Adobe RGB and other profiles in their right colours, and fix colours that were too dark at the edges of images with premultiplied alpha.
+- Decode JPEG XL faster and with far less memory for 8- and 16-bit pictures. TIFF and DICOM files with JPEG XL inside no longer freeze the viewer while they decode.
+- Open more JPEG XL-compressed TIFFs: extra bands, half floats, 9 to 15 bits, and files whose opaque alpha channel the encoder left out.
 - Add optional barcode and QR code scanning with Tapirscan. Turn on **Scan Barcodes** in the image's right-click menu to scan every image you view; each code shows its type and text on the image, ready to select or copy.
 - Group the Explorer right-click entries in a **Visualizer** submenu, shared with the 3D Visualizer.
 - Show the stored values in 8- and 16-bit `WhiteIsZero` TIFFs and invert only what is painted. Compressed and tiled files used to report inverted values, and uncompressed ones were not painted inverted.
@@ -103,6 +108,8 @@
 - Use less memory for documents with many groups or clipped layers: a group takes the size of its layers instead of the whole canvas.
 - Fix a group turning the whole picture invalid when it held only layers clipped to a hidden one.
 - Draw Photoshop's adjustment layers with Photoshop's own formulas. Levels, Curves, Exposure, Brightness/Contrast, Hue/Saturation, Black & White (now with its tint), Posterize and Threshold used to look clearly different; the filters you add yourself change in the same way.
+- Draw Photoshop fill layers and shapes whose pixels the file does not store: solid colours, gradients, vector masks and artboards with their background. They used to be missing or uncut.
+- Fix Photoshop gradient map layers, which were read and exported with their colours at the wrong positions.
 - Open GIMP files with a damaged or empty layer, and files of the newest GIMP versions. The first view of a GIMP file now blends pass-through groups as the Layers view does.
 - Keep blend modes the viewer cannot draw, such as Dissolve, when exporting layers to a format that has them, keep group masks in PSD and KRA, and name what is lost before and after the export.
 - Decode the layers of Krita and OpenRaster files only when the Layers view is opened, which saves memory. Layer names containing ">" no longer lose layers.
@@ -181,6 +188,8 @@
 - Open `.apng`, `.dib`, `.cur`, `.icb` and `.vda` files.
 - Show GDAL band names and units as written instead of with XML escapes such as `&amp;`, and name bands of converted netCDF files by their `long_name`.
 - Read OME-TIFF files whose channel names contain `>`, whose RGB pages do not say that they hold three samples, or whose pages refer to their own file by name.
+- Open single-band TIFFs of signed, 32- and 64-bit samples that are too large for a canvas, such as int16 elevation models, with a preview and detail on zoom.
+- Read int32, uint32 and float64 values exactly while a TIFF is shown at a reduced level; values past seven digits were rounded.
 - Say why a TIFF took too long or needed too much memory, instead of decoding it a second time while the window is blocked. The Metadata panel names the fallback decoder when it was used.
 
 ## 1.11.0 (2026-09-06)

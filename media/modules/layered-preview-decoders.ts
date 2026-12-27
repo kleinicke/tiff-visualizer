@@ -6,6 +6,7 @@ import type { DecodedLayeredPreview, LayeredRasterAsset, LayerNodeKind, LayerNod
 import { blendModeStandIn, drawsBlendModeExactly, importedBlendMode } from './document-blend-modes.js';
 import { composite as compositeLayers, type Layer, type LayerAdjustment } from './layer-compositor.js';
 import { decodeKritaPaintDevice, fillWithPixel, KRITA_MASK, kritaColorSpaceLoss, kritaPixel } from './krita-paint-device.js';
+import { paintPsdFill, psdFillColor, rasterizeVectorMask, vectorMaskBounds } from './psd-fills.js';
 import { releaseBuffer } from './release-buffer.js';
 
 const MAX_PREVIEW_PIXELS = 150_000_000;
@@ -969,17 +970,17 @@ class LayerNotes {
 	}
 }
 
-function summarizePsdLayers(layers: any[] | undefined, colorMode: number, path = 'layer'): LayerNodeSummary[] {
+function summarizePsdLayers(layers: any[] | undefined, colorMode: number, bitDepth: number, path = 'layer'): LayerNodeSummary[] {
 	if (!Array.isArray(layers)) { return []; }
 	return layers.map((layer, index) => {
-		const kind = psdLayerKind(layer);
+		const kind = psdLayerKind(layer), filled = drawablePsdFill(layer, bitDepth);
 		const adjustmentSupported = !!supportedPsdAdjustment(layer.adjustment, colorMode);
-		const children = summarizePsdLayers(layer.children, colorMode, `${path}-${index}`);
+		const children = summarizePsdLayers(layer.children, colorMode, bitDepth, `${path}-${index}`);
 		const node: LayerNodeSummary = {
 			id: `${path}-${index}`,
 			name: String(layer.name || `Layer ${index + 1}`),
 			kind,
-			support: (psdFillApproximated(layer) || !drawsBlendModeExactly(editableBlendMode(layer.blendMode))) && (kind === 'group' || kind === 'raster') ? 'approximate' : kind === 'group' ? 'native' : kind === 'adjustment' ? (adjustmentSupported ? 'approximate' : 'unsupported') : layer.imageData?.data ? (kind === 'raster' ? 'native' : 'cached-raster') : 'unsupported',
+			support: (psdFillApproximated(layer) || !drawsBlendModeExactly(editableBlendMode(layer.blendMode))) && (kind === 'group' || kind === 'raster') ? 'approximate' : kind === 'group' ? 'native' : kind === 'adjustment' ? (adjustmentSupported ? 'approximate' : 'unsupported') : layer.imageData?.data ? (kind === 'raster' ? 'native' : 'cached-raster') : filled ? 'approximate' : 'unsupported',
 			visible: !layer.hidden,
 			opacity: psdLayerOpacity(layer),
 			blendMode: layer.blendMode || 'normal',
@@ -1057,6 +1058,50 @@ function psdMaskAsset(layer: any, layerLeft: number, layerTop: number, bitDepth:
 	return { data, width: fullWidth, height: fullHeight, channels: 1, typeMax: 255, x: left, y: top };
 }
 
+/** Whether Photoshop stored the vector mask of a layer as pixels, on its own or combined with the pixel mask. */
+function hasRenderedVectorMask(layer: any): boolean {
+	return !!layer.mask?.imageData?.data && !layer.mask.disabled && !!(layer.mask.fromVectorData || layer.realMask);
+}
+
+function intersectRects(a: PixelRect, b: PixelRect): PixelRect {
+	const x = Math.max(a.x, b.x), y = Math.max(a.y, b.y);
+	return { x, y, width: Math.max(0, Math.min(a.x + a.width, b.x + b.width) - x), height: Math.max(0, Math.min(a.y + a.height, b.y + b.height) - y) };
+}
+
+/** The mask of a layer with its vector mask, which is drawn here where the file holds no rendered version. */
+function psdLayerMask(layer: any, left: number, top: number, bitDepth: number, cover: PixelRect): RasterMask | undefined {
+	const stored = psdMaskAsset(layer, left, top, bitDepth, cover), vectorMask = layer.vectorMask;
+	// The cached pixels of a shape already have its outline.
+	if (!vectorMask || vectorMask.disable || hasRenderedVectorMask(layer) || (layer.vectorFill && layer.imageData?.data)) { return stored; }
+	const density = layer.mask?.vectorMaskDensity ?? 1, bounds = vectorMaskBounds(vectorMask);
+	const first = vectorMask.paths?.[0]?.operation, inside = !vectorMask.invert && density === 1 && first !== 'subtract' && first !== 'intersect';
+	const limit = inside && bounds ? {
+		x: Math.floor(bounds.x), y: Math.floor(bounds.y),
+		width: Math.ceil(bounds.x + bounds.width) - Math.floor(bounds.x), height: Math.ceil(bounds.y + bounds.height) - Math.floor(bounds.y),
+	} : cover;
+	const rect = intersectRects(cover, limit);
+	if (!rect.width || !rect.height) { return { ...solidMask({ x: cover.x, y: cover.y, width: 1, height: 1 }, 0), channels: 1, typeMax: 255 }; }
+	const data = rasterizeVectorMask(vectorMask, rect);
+	if (!data) { return stored; }
+	if (density < 1) { data.forEach((value, index) => { data[index] = Math.round(255 - density * (255 - value)); }); }
+	const drawn: RasterMask = { data, ...rect, channels: 1, typeMax: 255 };
+	return stored ? multiplyMasks(stored, drawn) : drawn;
+}
+
+/** The rectangle a gradient fill is laid out in: the shape's outline, the black mask around the fill, or the canvas. */
+function psdFillAnchor(layer: any, canvas: PixelRect): PixelRect {
+	const outline = layer.vectorMask && !layer.vectorMask.disable && vectorMaskBounds(layer.vectorMask);
+	if (outline) { return outline; }
+	const mask = layer.mask;
+	return mask && !mask.disabled && Number(mask.defaultColor) === 0 && mask.right > mask.left && mask.bottom > mask.top
+		? { x: mask.left, y: mask.top, width: mask.right - mask.left, height: mask.bottom - mask.top } : canvas;
+}
+
+/** A shape or fill layer the viewer can draw, with its fill switched on. */
+function drawablePsdFill(layer: any, bitDepth: number): boolean {
+	return !!layer.vectorFill && bitDepth !== 32 && layer.vectorFill.type !== 'pattern' && layer.vectorFill.type !== 'noise' && layer.vectorStroke?.fillEnabled !== false;
+}
+
 const PSD_NAMED_CHANNELS = ['rgb', 'red', 'green', 'blue'] as const;
 const PSD_DEFAULT_LEVELS = { shadowInput: 0, highlightInput: 255, shadowOutput: 0, highlightOutput: 255, midtoneInput: 1 };
 
@@ -1126,7 +1171,7 @@ function supportedPsdAdjustment(value: any, colorMode: number): LayerAdjustment 
 		return {
 			type: 'gradient map', reverse: !!value.reverse,
 			stops: Array.isArray(value.colorStops) ? value.colorStops.map((stop: any) => ({
-				position: Math.max(0, Math.min(1, Number(stop.location || 0) / 4096)), color: toRgb(stop.color),
+				position: Math.max(0, Math.min(1, Number(stop.location || 0))), color: toRgb(stop.color),
 			})) : undefined,
 		};
 	}
@@ -1141,7 +1186,28 @@ function hasPsdBlendIf(ranges: any): boolean {
 		|| (ranges.ranges || []).some((range: any) => moved(range.sourceRange) || moved(range.destRange));
 }
 
-function buildPsdAssets(layers: any[] | undefined, notes: LayerNotes, bitDepth: number, colorMode: number, canvas: PixelRect, parentId?: string, groupPath: string[] = [], groupIds: string[] = [], path = 'psd'): LayeredRasterAsset[] {
+/** Clips an artboard's group to its rectangle and returns its background, unless that is transparent. */
+function psdArtboard(artboard: any, group: LayeredRasterAsset, canvas: PixelRect, bitDepth: number, colorMode: number, reserve: (bytes: number) => void): LayeredRasterAsset | undefined {
+	const { left, top, right, bottom } = artboard.rect;
+	const rect = intersectRects({ x: Math.round(left), y: Math.round(top), width: Math.round(right - left), height: Math.round(bottom - top) }, canvas);
+	if (!rect.width || !rect.height) { return undefined; }
+	const clip: RasterMask = { ...solidMask(rect, 255), channels: 1, typeMax: 255 };
+	group.rasterMask = group.rasterMask ? multiplyMasks(group.rasterMask, clip) : clip;
+	const white = { r: 255, g: 255, b: 255 }, black = { r: 0, g: 0, b: 0 };
+	// As scripts recorded in Photoshop set them: 1 white, 2 black, 3 transparent, 4 other.
+	const color = artboard.backgroundType === 1 ? white : artboard.backgroundType === 2 ? black : artboard.backgroundType === 3 ? undefined : artboard.color;
+	if (!psdFillColor(color) || bitDepth === 32) { return undefined; }
+	const typeMax = bitDepth === 16 ? 65535 : 255;
+	reserve(rect.width * rect.height * (typeMax === 255 ? 4 : 8));
+	return {
+		nodeId: `${group.nodeId}-background`, name: 'Artboard background', sourcePath: '', kind: 'raster', parentId: group.nodeId,
+		data: paintPsdFill({ type: 'color', color }, rect, rect, typeMax, colorMode), ...rect, channels: 4, isFloat: false, typeMax,
+		sourceNumericType: typeMax === 255 ? 'uint8' : 'uint16', opacity: 1, visible: true, blendMode: 'normal',
+		groupPath: [...group.groupPath, group.name], groupIds: [...group.groupIds, group.nodeId], support: 'native',
+	};
+}
+
+function buildPsdAssets(layers: any[] | undefined, notes: LayerNotes, bitDepth: number, colorMode: number, canvas: PixelRect, reserve: (bytes: number) => void, parentId?: string, groupPath: string[] = [], groupIds: string[] = [], path = 'psd'): LayeredRasterAsset[] {
 	if (!Array.isArray(layers)) { return []; }
 	const assets: LayeredRasterAsset[] = [];
 	for (let index = 0; index < layers.length; index++) {
@@ -1156,16 +1222,19 @@ function buildPsdAssets(layers: any[] | undefined, notes: LayerNotes, bitDepth: 
 		if (psdFillApproximated(layer)) { notes.add(name, subject => `The fill opacity of ${subject} is applied like the ordinary opacity`); }
 		const activeMask = activePsdMask(layer), maskParameters = layer.mask || activeMask;
 		if (maskParameters?.userMaskFeather || maskParameters?.vectorMaskFeather) { notes.add(name, subject => `PSD mask feathering on ${subject} is not reconstructed`); }
-		if (layer.vectorMask && !layer.vectorMask.disable && !layer.vectorFill && !activeMask?.imageData?.data) { notes.add(name, subject => `The vector mask of ${subject} is not applied`); }
-		if (layer.artboard) { notes.add(name, subject => `The artboard background and clipping of ${subject} are not reconstructed`); }
 		if (hasPsdBlendIf(layer.blendingRanges)) { notes.add(name, subject => `The "Blend If" ranges of ${subject} are not applied`); }
 		if (layer.channelBlendingRestrictions?.length) { notes.add(name, subject => `The channel restrictions of ${subject} are not applied`); }
 		if (layer.blendClippendElements === false && layers[index + 1]?.clipping) { notes.add(name, subject => `Layers clipped to ${subject} blend individually in Photoshop, but as a group here`); }
 		const effectNames = activePsdEffects(layer);
 		if (effectNames.length) { notes.add(name, subject => `PSD layer effects on ${subject} (${effectNames.join(', ')}) are not reconstructed; cached pixels or the integrated preview may include them`); }
 		if (kind === 'group') {
-			assets.push({ nodeId: id, name, sourcePath: '', kind: 'group', parentId, width: 1, height: 1, x: 0, y: 0, opacity, visible, blendMode, groupPath, groupIds, support: !modeExact ? 'approximate' : 'native', clipped: !!layer.clipping, rasterMask: psdMaskAsset(layer, 0, 0, bitDepth, canvas) });
-			assets.push(...buildPsdAssets(layer.children, notes, bitDepth, colorMode, canvas, id, [...groupPath, name], [...groupIds, id], id));
+			const group: LayeredRasterAsset = { nodeId: id, name, sourcePath: '', kind: 'group', parentId, width: 1, height: 1, x: 0, y: 0, opacity, visible, blendMode, groupPath, groupIds, support: !modeExact ? 'approximate' : 'native', clipped: !!layer.clipping, rasterMask: psdLayerMask(layer, 0, 0, bitDepth, canvas) };
+			assets.push(group);
+			if (layer.artboard?.rect) {
+				const background = psdArtboard(layer.artboard, group, canvas, bitDepth, colorMode, reserve);
+				if (background) { assets.push(background); }
+			}
+			assets.push(...buildPsdAssets(layer.children, notes, bitDepth, colorMode, canvas, reserve, id, [...groupPath, name], [...groupIds, id], id));
 			continue;
 		}
 		const left = Math.trunc(Number(layer.left || 0)), top = Math.trunc(Number(layer.top || 0));
@@ -1173,8 +1242,25 @@ function buildPsdAssets(layers: any[] | undefined, notes: LayerNotes, bitDepth: 
 		if (layer.adjustment) {
 			const supported = !!adjustment;
 			if (!supported) { notes.add(name, (subject, plural) => `PSD ${plural ? 'adjustments' : 'adjustment'} ${subject} (${layer.adjustment.type || 'unknown'}) ${plural ? 'are' : 'is'} inspect-only`); }
-			assets.push({ nodeId: id, name, sourcePath: '', kind: 'adjustment', adjustment, parentId, width: 1, height: 1, x: 0, y: 0, opacity, visible, blendMode, groupPath, groupIds, support: supported ? 'approximate' : 'unsupported', clipped: !!layer.clipping, rasterMask: psdMaskAsset(layer, left, top, bitDepth, canvas) });
+			assets.push({ nodeId: id, name, sourcePath: '', kind: 'adjustment', adjustment, parentId, width: 1, height: 1, x: 0, y: 0, opacity, visible, blendMode, groupPath, groupIds, support: supported ? 'approximate' : 'unsupported', clipped: !!layer.clipping, rasterMask: psdLayerMask(layer, left, top, bitDepth, canvas) });
 			continue;
+		}
+		if (!layer.imageData?.data && drawablePsdFill(layer, bitDepth)) {
+			const rasterMask = psdLayerMask(layer, left, top, bitDepth, canvas);
+			const rect = rasterMask ? intersectRects(rasterMask, canvas) : canvas, typeMax = bitDepth === 16 ? 65535 : 255;
+			if (!rect.width || !rect.height) { continue; }
+			reserve(rect.width * rect.height * (typeMax === 255 ? 4 : 8));
+			const data = paintPsdFill(layer.vectorFill, rect, psdFillAnchor(layer, canvas), typeMax, colorMode);
+			if (data) {
+				if (layer.vectorStroke?.strokeEnabled) { notes.add(name, subject => `The stroke of ${subject} is not drawn`); }
+				const exact = modeExact && layer.vectorFill.type === 'color' && colorMode === 3 && !layer.vectorStroke?.strokeEnabled;
+				assets.push({
+					nodeId: id, name, sourcePath: '', kind: 'raster', parentId, data, ...rect, channels: 4, isFloat: false, typeMax,
+					sourceNumericType: typeMax === 255 ? 'uint8' : 'uint16', opacity, visible, blendMode, groupPath, groupIds,
+					support: exact ? 'native' : 'approximate', clipped: !!layer.clipping, rasterMask,
+				});
+				continue;
+			}
 		}
 		if (!layer.imageData?.data) { notes.add(name, (subject, plural) => `PSD ${kind} ${plural ? 'layers' : 'layer'} ${subject} ${plural ? 'have' : 'has'} no cached raster pixels`); continue; }
 		const data = layer.imageData.data as LayeredPixelArray;
@@ -1185,7 +1271,7 @@ function buildPsdAssets(layers: any[] | undefined, notes: LayerNotes, bitDepth: 
 			sourceNumericType: bitDepth === 32 ? 'float32' : bitDepth === 16 ? 'uint16' : 'uint8',
 			x: left, y: top, opacity, visible, blendMode, groupPath, groupIds,
 			support: !modeExact ? 'approximate' : kind === 'raster' ? 'native' : 'cached-raster', clipped: !!layer.clipping,
-			rasterMask: psdMaskAsset(layer, left, top, bitDepth, { x: left, y: top, width: layer.imageData.width, height: layer.imageData.height }),
+			rasterMask: psdLayerMask(layer, left, top, bitDepth, { x: left, y: top, width: layer.imageData.width, height: layer.imageData.height }),
 		});
 	}
 	return assets;
@@ -1194,15 +1280,15 @@ function buildPsdAssets(layers: any[] | undefined, notes: LayerNotes, bitDepth: 
 /**
  * The layers `buildPsdAssets` will return with pixels, from a structure read
  * with `skipLayerImageData`: ag-psd decodes a layer's image only for
- * non-empty bounds, and adjustments carry none.
+ * non-empty bounds, adjustments carry none, and fills are drawn here.
  */
-function countPsdRasterLayers(layers: any[] | undefined): number {
+function countPsdRasterLayers(layers: any[] | undefined, bitDepth: number): number {
 	if (!Array.isArray(layers)) { return 0; }
 	let count = 0;
 	for (const layer of layers) {
-		if (Array.isArray(layer.children)) { count += countPsdRasterLayers(layer.children); continue; }
+		if (Array.isArray(layer.children)) { count += countPsdRasterLayers(layer.children, bitDepth); continue; }
 		if (layer.adjustment) { continue; }
-		if (Number(layer.right || 0) > Number(layer.left || 0) && Number(layer.bottom || 0) > Number(layer.top || 0)) { count++; }
+		if (Number(layer.right || 0) > Number(layer.left || 0) && Number(layer.bottom || 0) > Number(layer.top || 0)) { count++; } else if (drawablePsdFill(layer, bitDepth)) { count++; }
 	}
 	return count;
 }
@@ -1578,7 +1664,7 @@ function decodePsdDocument(
 	const bitDepth = Number(psd.bitsPerChannel || 8);
 	assertDimensions(psd.width, psd.height, bitDepth === 32 ? 16 : bitDepth === 16 ? 8 : 4);
 	const data = skipComposite ? new Uint8Array() : psd.imageData.data as LayeredPixelArray;
-	const root = summarizePsdLayers(psd.children, Number(psd.colorMode));
+	const root = summarizePsdLayers(psd.children, Number(psd.colorMode), bitDepth);
 	const layerCount = flattenNodeCount(root);
 	const colorModes: Record<number, string> = { 0: 'Bitmap', 1: 'Grayscale', 2: 'Indexed', 3: 'RGB', 4: 'CMYK', 7: 'Multichannel', 8: 'Duotone', 9: 'Lab' };
 	const colorMode = colorModes[Number(psd.colorMode)] || `Mode ${psd.colorMode}`;
@@ -1587,7 +1673,7 @@ function decodePsdDocument(
 	if (Number(psd.colorMode) !== 3) { warnings.push(`${colorMode} is converted to RGB by the PSD decoder; exact Photoshop color-management parity is unavailable`); }
 	if (bitDepth !== 8) { warnings.push(`${bitDepth}-bit PSD layers depend on decoder conversion and may not match Photoshop exactly`); }
 	const notes = new LayerNotes();
-	const layerAssets = previewOnly ? [] : buildPsdAssets(psd.children, notes, bitDepth, Number(psd.colorMode), { x: 0, y: 0, width: psd.width, height: psd.height });
+	const layerAssets = previewOnly ? [] : buildPsdAssets(psd.children, notes, bitDepth, Number(psd.colorMode), { x: 0, y: 0, width: psd.width, height: psd.height }, layerBudget());
 	warnings.push(...notes.lines());
 	// Saved without "Maximize Compatibility": the stored composite is a
 	// placeholder, white or a note saying so, and VersionInfo tells.
@@ -1597,7 +1683,7 @@ function decodePsdDocument(
 		previewKind: 'integrated', previewIsAuthoritative: !compositeMissing,
 		previewWidth: psd.width, previewHeight: psd.height,
 		layerCount, root, warnings,
-		...(previewOnly ? { rasterLayerCount: countPsdRasterLayers(psd.children) } : {}),
+		...(previewOnly ? { rasterLayerCount: countPsdRasterLayers(psd.children, bitDepth) } : {}),
 		...(compositeMissing ? { compositeMissing: true } : {}),
 	};
 	return {

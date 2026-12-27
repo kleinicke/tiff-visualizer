@@ -15,7 +15,7 @@
  * each decode function is matched against the wrapper it actually awaits — a
  * name resolved through `initJxlDecoder()` must be in the JPEG XL module, one
  * resolved through `initCodecDecoder()` in the codec module, everything else
- * in the shared one. That distinction is the point: listing `decode_jxl_fast`
+ * in the shared one. That distinction is the point: listing `decode_jxl_plane`
  * or `decode_jpegxr_fast` in the shared wrapper would be wrong, not merely
  * redundant, because the shared module does not contain them.
  */
@@ -66,8 +66,8 @@ for (const body of functions) {
 // The on-demand decoders must NOT also be linked into the shared module: that
 // would put their weight back into every image open, which is exactly what the
 // separate modules exist to avoid.
-assert(!/\bdecode_jxl_fast\b/.test(modules.shared.object),
-	'decode_jxl_fast must not be part of the shared WASM module — it belongs to wasm/jxl-decoder');
+assert(!/\bdecode_jxl_plane\b/.test(modules.shared.object),
+	'decode_jxl_plane must not be part of the shared WASM module — it belongs to wasm/jxl-decoder');
 assert(!/\bdecode_jpegxr_fast\b/.test(modules.shared.object),
 	'decode_jpegxr_fast must not be part of the shared WASM module — it belongs to the heavy-codec build');
 
