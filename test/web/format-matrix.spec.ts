@@ -24,7 +24,7 @@ import { automation, captureViewerMessages, collectProblems, openInViewer } from
  *   UPDATE_FORMAT_GOLDENS=1 npx playwright test --config web/playwright.config.ts format-matrix
  */
 
-type Case = { file: string; note?: string; jp2Shares?: boolean };
+type Case = { file: string; note?: string; split?: 'jp2' | 'fits' };
 
 const FORMAT_CASES: Case[] = [
   // TIFF family: core decoder, float, palette, BigTIFF, and the heavy codec module.
@@ -35,6 +35,8 @@ const FORMAT_CASES: Case[] = [
   { file: 'test-samples/lerc_f32.tif', note: 'heavy codec module' },
   { file: 'test-samples/jp2_rgb8.tif', note: 'heavy codec module' },
   { file: 'test-samples/jxl_u16.tif' },
+  { file: 'test-samples/jpegfamily/tiff-12bit-ycbcr.tif', note: 'heavy codec module' },
+  { file: 'test-samples/jpegfamily/tiff-lossless16-mosaic.tif', note: 'heavy codec module' },
   { file: 'test-samples/ome_3ch_z.ome.tif' },
   { file: 'test-samples/e2e/geotiff_nodata_f32.tif', note: 'GDAL no-data and NaN excluded' },
   // Other HDR/scientific rasters.
@@ -51,6 +53,10 @@ const FORMAT_CASES: Case[] = [
   { file: 'test-samples/npy_f32_gray.npy' },
   { file: 'test-samples/npz_f32.npz' },
   { file: 'test-samples/e2e/pattern_i16.nii' },
+  { file: 'test-samples/volumes/pattern_i16_gzip.nrrd' },
+  { file: 'test-samples/volumes/pattern_f32_zlib.mha' },
+  { file: 'test-samples/volumes/pattern_f32.mrc' },
+  { file: 'test-samples/tensors/tensors.safetensors' },
   // Browser-decoded and simple raster formats.
   { file: 'test-samples/png_u8_rgb.png' },
   { file: 'test-samples/png_u16_gray.png' },
@@ -62,6 +68,8 @@ const FORMAT_CASES: Case[] = [
   { file: 'test-samples/e2e/pattern_rgba.tga' },
   { file: 'test-samples/e2e/pattern.sgi' },
   // Codecs with their own modules.
+  { file: 'test-samples/jpegfamily/near2-12bit.jls', note: 'JPEG-LS' },
+  { file: 'test-samples/jpegfamily/lossless-rgb8.jpg', note: 'lossless JPEG' },
   { file: 'test-samples/standalone_rgb8.jxl' },
   { file: 'test-samples/standalone_f32.jxl' },
   { file: 'test-samples/standalone_rgb8.jxr' },
@@ -70,11 +78,13 @@ const FORMAT_CASES: Case[] = [
   { file: 'test-samples/standalone_gray8.j2k' },
   // Large JPEG 2000s decode their code blocks in shares across the codec
   // pool; forced here for the small samples, against the same goldens.
-  { file: 'test-samples/standalone_rgb8.jp2', note: 'code-block shares', jp2Shares: true },
-  { file: 'test-samples/standalone_gray8.j2k', note: 'code-block shares', jp2Shares: true },
+  { file: 'test-samples/standalone_rgb8.jp2', note: 'code-block shares', split: 'jp2' },
+  { file: 'test-samples/standalone_gray8.j2k', note: 'code-block shares', split: 'jp2' },
+  { file: 'test-samples/scientific/synthetic-ct-jpeg2000.dcm', note: 'code-block shares', split: 'jp2' },
   // Scientific containers.
   { file: 'test-samples/scientific/synthetic-gradient.fits' },
   { file: 'test-samples/scientific/synthetic-gradient-rice.fits.fz' },
+  { file: 'test-samples/scientific/synthetic-gradient-rice.fits.fz', note: 'tile bands', split: 'fits' },
   { file: 'test-samples/scientific/synthetic-ct.dcm' },
   { file: 'test-samples/scientific/synthetic-ct-jpeg2000.dcm' },
   { file: 'test-samples/scientific/synthetic-temperature.nc' },
@@ -82,6 +92,7 @@ const FORMAT_CASES: Case[] = [
   { file: 'test-samples/scientific/synthetic-stack.czi' },
   { file: 'test-samples/scientific/synthetic-stack.nd2' },
   { file: 'test-samples/scientific/synthetic-stack.lif' },
+  { file: 'test-samples/scientific/synthetic-object.lof' },
   { file: 'test-samples/scientific/synthetic-flim.sdt' },
   // Layered documents.
   { file: 'test-samples/e2e/pattern.psd' },
@@ -156,7 +167,7 @@ test.describe('format matrix', () => {
     if (!UPDATE) return;
     // Workers each hold a subset; merge into the file rather than replacing it.
     const merged = { ...readGoldens(), ...collected };
-    const ordered = Object.fromEntries(FORMAT_CASES.filter(c => merged[c.file] && !c.jp2Shares).map(c => [c.file, merged[c.file]]));
+    const ordered = Object.fromEntries(FORMAT_CASES.filter(c => merged[c.file] && !c.split).map(c => [c.file, merged[c.file]]));
     fs.mkdirSync(path.dirname(GOLDEN_PATH), { recursive: true });
     fs.writeFileSync(GOLDEN_PATH, JSON.stringify(ordered, null, 1) + '\n');
   });
@@ -168,12 +179,15 @@ test.describe('format matrix', () => {
       await captureViewerMessages(page);
       const problems = collectProblems(page);
       const shareLogs: string[] = [];
-      if (testCase.jp2Shares) {
-        await page.addInitScript(() => { (globalThis as any).__tiffVisualizerJp2SharesMinBytes = 0; });
-        page.on('console', message => { if (message.text().includes('JPEG 2000 code blocks decoded')) shareLogs.push(message.text()); });
+      if (testCase.split) {
+        await page.addInitScript(() => {
+          (globalThis as any).__tiffVisualizerJp2SharesMinBytes = 0;
+          (globalThis as any).__tiffVisualizerFitsBandsMinBytes = 0;
+        });
+        page.on('console', message => { if (/JPEG 2000 code blocks decoded|FITS tiles decoded in/.test(message.text())) shareLogs.push(message.text()); });
       }
       const { inspect } = await openInViewer(page, testCase.file);
-      if (testCase.jp2Shares) expect(shareLogs, 'the code-block share path ran').toHaveLength(1);
+      if (testCase.split) expect(shareLogs, 'the pool path ran').toHaveLength(1);
       const region = await automation(page, 'region', { x: 0, y: 0, width: inspect.width, height: inspect.height });
       // A capture taken while a second render pass is pending can differ; take
       // it until two in a row agree.
@@ -199,7 +213,7 @@ test.describe('format matrix', () => {
       for (let i = 0; i < actual.rendered.grid.length; i += 4) distinct.add(actual.rendered.grid.slice(i, i + 3).join(','));
       expect(distinct.size, 'the rendered image is not a single flat colour').toBeGreaterThan(1);
 
-      if (UPDATE) { if (!testCase.jp2Shares) collected[testCase.file] = actual; return; }
+      if (UPDATE) { if (!testCase.split) collected[testCase.file] = actual; return; }
       const golden = readGoldens()[testCase.file];
       expect(golden, `no golden for ${testCase.file}; run with UPDATE_FORMAT_GOLDENS=1 after checking the output`).toBeTruthy();
       expect(actual.decoded).toEqual(golden.decoded);

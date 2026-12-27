@@ -48,6 +48,15 @@ time:
 - **Posterize** — quantise levels
 - **Invert** — negate
 
+- **Brightness/Contrast**, **Hue/Saturation**, **Channel Mixer**, **Color
+  Balance**, **Black & White** and **Gradient Map**
+
+They follow Photoshop's formulas, so an imported adjustment layer looks as it
+does there: within two of 255 levels for everything but Color Balance and
+Gradient Map, which are only similar, and Hue/Saturation where two color ranges
+with a saturation change overlap. Files from GIMP and Krita keep GIMP's
+Brightness/Contrast.
+
 Filters are listed under their layer and can be reordered, edited or deleted.
 Layer and filter changes support keyboard undo/redo.
 
@@ -75,23 +84,41 @@ filter layers, and GIMP 3 XCF layer effects are approximated. PSD cached raster
 and group layers, ORA layers, Krita paint layers and common XCF rasters compose
 properly.
 
-Layers keep their blend mode when it is Normal, Multiply, Screen, Overlay,
-Darken, Lighten, Difference or Exclusion. Any other document mode (dodge, burn,
-the light modes, Divide, Subtract, Hue/Color and the like) renders as Normal and
-is badged approximated, with the mode named in the warnings.
+All of Photoshop's blend modes except Dissolve are drawn as Photoshop draws
+them, and so are the same modes in Krita and OpenRaster files. GIMP's modes
+follow GIMP's own formulas; those only GIMP has appear in the blend mode menu of
+the layers that use them. Dissolve and modes that only Krita has render as
+Normal and are badged approximated, with the mode named in the warnings.
+**Subtract (Photoshop)** and **Divide (Photoshop)** stay within the image's
+range. The plain Subtract and Divide are the viewer's own arithmetic, which
+keeps negative and large results.
+Exporting keeps a mode where the target format has it, and names it otherwise.
+
+A Photoshop file saved without "Maximize Compatibility", or a Krita or
+OpenRaster file without a merged image, has no finished picture inside. The
+viewer composes one from the layers and labels it **reconstructed**. For an
+OpenRaster file with a merged image, **Reconstructed** composes the layers and
+says how far they are from the saved picture.
+
+A layer or mask that is damaged is left out with a warning; the others still
+open.
 
 Pass-through groups (Photoshop's and GIMP's default group mode, Krita's
 pass-through toggle, and OpenRaster stacks without `isolation="isolate"`) let
 their layers' blend modes and adjustments act on everything below the group, as
-the source application does. A pass-through group with partial opacity or a
-group mask is still approximated by an isolated group and carries the badge.
+the source application does. The opacity and mask of a pass-through group mix
+that result with what lies below. Krita instead gives the opacity to every
+layer in the group and ignores the mask, and so does the viewer for its files.
 Exports keep the pass-through mode.
 
-GIMP 2.10 and later layer modes (Normal, Multiply, Screen, Overlay, Difference,
-Darken only, Lighten only, Exclusion) keep their blend. GIMP composites them in
-linear light, which this viewer does not reproduce, so they are badged
-**approximated**, except Normal layers with hard-edged opaque pixels, which
-match exactly. Legacy modes match GIMP.
+GIMP 2.10 and later mix layers in linear light, and let results leave the range
+until the last layer is drawn. The viewer does the same, and follows the
+composite space, blend space and composite mode of each layer, so its picture is
+GIMP's to within one brightness level. The modes of older GIMP files keep their
+older rules. The composite modes *Clip to layer* and *Intersection*, blending in
+Lab for modes that normally do not, and the Erase, Merge and Split modes are
+badged **approximated**. Picking another blend mode in the Layers view returns
+the layer to the usual mixing of stored values.
 
 GIMP images in 16-bit, 32-bit, half-float, float or double precision, linear
 or not, open too, as do Krita layers in 16-bit integer and half or full float

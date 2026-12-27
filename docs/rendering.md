@@ -34,9 +34,14 @@ status bar or run **Set Normalization Range**, and enter min and max. This is
 the mode to use whenever you are comparing images, because the mapping stays
 fixed as you step through a collection.
 
+**Range Without Outliers**, in the same menu, sets a manual range that leaves
+out the lowest and highest 0.1% of the pixels. Use it when a few hot or dead
+pixels make the rest of the image look flat.
+
 **Gamma mode (type range)** maps the type's nominal range: 0–255 for uint8,
 0–65535 for uint16, 0–1 for floats. This is the "show me what a normal viewer
-would show" mode, and the default for integer formats.
+would show" mode, and the default for ordinary pictures; see
+[per-format defaults](#per-format-defaults-and-session-scope).
 
 For integer images there is also **RGB as 24-bit grayscale**
 (`toggleRgb24Mode`), which reinterprets an RGB triple as one 24-bit integer.
@@ -90,8 +95,9 @@ Measurement excludes non-finite samples and reports how many it excluded.
 
 ## Colormaps
 
-Nine colormaps are available: **viridis**, **plasma**, **inferno**, **magma**,
-**turbo**, **jet**, **hot**, **cool** and **gray**.
+Ten colormaps show a value range: **viridis**, **plasma**, **inferno**,
+**magma**, **turbo**, **jet**, **hot**, **cool**, **gray** and
+**blue-white-red** (`rdbu`). An eleventh, **labels**, is for masks.
 
 **Apply Colormap (Pseudocolor)** colours a single-channel image at render time.
 It is non-destructive, does not touch the data, and works inside the layers
@@ -99,6 +105,30 @@ view. Prefer viridis, plasma, inferno or magma for anything quantitative — the
 are perceptually uniform, so equal steps in value look like equal steps in
 colour. Jet is available because reviewers ask for it, but it invents contrast
 that is not in your data.
+
+Blue-white-red is for signed data: differences, residuals, elevation change or
+anomalies. Combine it with a range centered on zero (**Range Centered on Zero**
+in the same menu as the manual range), so that zero is white and equal amounts above and below it are equally strong.
+
+**Labels** is for masks and segmentations. Every whole number gets its own
+color whatever the display range is, and 0 stays black. The 255 colors repeat
+for larger numbers. It has no color bar, because the colors form no scale.
+
+### The color bar
+
+**Toggle Color Bar**, also in the right-click menu, shows which value each colour stands
+for, beside the image. It is off by default and stays on for the session once you turn it on.
+It works for any single-channel image, with or without a colormap: without one it runs from
+black to white. It also covers one displayed band of a multi-band TIFF and RGB interpreted as
+24-bit grayscale. Ordinary colour images, channel composites and layer stacks have no single
+value behind each colour, so no bar is drawn for them.
+
+The bar spans the current display range, with both ends labelled in the units of the pixel
+readout. Its axis is linear in value: gamma and exposure change where the colours fall, not
+the labels. Drag it to move it, and double-click it to put it back beside the image. Exports can
+[include it](./export.md#exporting-with-the-color-bar).
+
+### Decoding a colormapped image
 
 **Decode Colormap Image to Float** runs the inverse: given an RGB image that
 someone already colormapped, it recovers approximate scalar values by matching
@@ -128,10 +158,17 @@ same.
 
 ## Per-format defaults and session scope
 
-Each format starts from defaults that suit it: float TIFF and EXR open in gamma
-mode with a 0–1 range, integer formats open mapped to their type range. After
-that, your changes stick for every image in the window until you run **Reset All
-Settings to Defaults**.
+Each format starts from defaults that suit it:
+
+- **Gamma mode**: ordinary pictures (PNG, JPEG, WebP, BMP, 8-bit TIFF and
+  similar), layered documents, float TIFF, PFM and Radiance HDR. Integer samples
+  map their type range, float samples map 0–1.
+- **Auto-normalize**: EXR, TIFF with signed or 16-bit and wider integers, NumPy, FITS,
+  DICOM, NetCDF, microscopy formats, JPEG 2000, JPEG XR and float JPEG XL. These
+  open on the image's own minimum and maximum.
+
+After that, your changes stick for every image in the window until you run
+**Reset All Settings to Defaults**.
 
 That session-wide scope is deliberate. Stepping through a collection with a
 fixed manual range is the only way brightness comparisons between frames mean

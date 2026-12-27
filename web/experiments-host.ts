@@ -109,7 +109,7 @@ const GROUPS: [string, string[]][] = [
   ['Compare', ['tiffVisualizer.selectForCompare', 'tiffVisualizer.compareWithSelected']],
   ['Analyze', ['tiffVisualizer.toggleDebayer', 'tiffVisualizer.toggleCells']],
   ['View', ['tiffVisualizer.toggleNanColor', 'tiffVisualizer.toggleScrollToZoom', 'theme', 'tiffVisualizer.resetAllSettings']],
-  ['Help', ['shortcuts', 'experiments', 'loading-log', 'source']],
+  ['Help', ['experiments', 'loading-log', 'source']],
 ];
 
 let originalOrder: Element[] | null = null;

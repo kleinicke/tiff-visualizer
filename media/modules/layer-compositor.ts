@@ -21,6 +21,13 @@
  *    opacity, clipping, or mask coverage shields the composite from it.
  */
 
+import {
+	adjustmentTables, adjustmentTableSize, evaluateCurvePoints, packHueAdjustment, prepareHueAdjustment, sampleSteps,
+	type PreparedHue, type PreparedHueBand,
+} from './layer-adjustment-math.js';
+
+export { evaluateCurvePoints };
+
 export type AdjustmentChannel = { shadowInput?: number; highlightInput?: number; shadowOutput?: number; highlightOutput?: number; midtoneInput?: number } | { input: number; output: number }[];
 export type MixerChannel = { red?: number; green?: number; blue?: number; constant?: number };
 export type BalanceRange = { cyanRed?: number; magentaGreen?: number; yellowBlue?: number };
@@ -29,15 +36,45 @@ export type LayerAdjustment =
 	| { type: 'levels'; rgb?: AdjustmentChannel; red?: AdjustmentChannel; green?: AdjustmentChannel; blue?: AdjustmentChannel }
 	| { type: 'curves'; rgb?: AdjustmentChannel; red?: AdjustmentChannel; green?: AdjustmentChannel; blue?: AdjustmentChannel }
 	| { type: 'hue/saturation'; master?: Record<string, number>; reds?: Record<string, number>; yellows?: Record<string, number>; greens?: Record<string, number>; cyans?: Record<string, number>; blues?: Record<string, number>; magentas?: Record<string, number>; colorize?: { hue: number; saturation: number; lightness: number }; colorizeEnabled?: boolean }
-	| { type: 'brightness/contrast'; brightness?: number; contrast?: number; useLegacy?: boolean }
+	| { type: 'brightness/contrast'; brightness?: number; contrast?: number; useLegacy?: boolean; /** Which program's curve the two values belong to; Photoshop's when absent. */ formula?: 'gimp' }
 	| { type: 'exposure'; exposure?: number; offset?: number; gamma?: number }
 	| { type: 'invert' }
 	| { type: 'channel mixer'; monochrome?: boolean; red?: MixerChannel; green?: MixerChannel; blue?: MixerChannel; gray?: MixerChannel }
 	| { type: 'color balance'; shadows?: BalanceRange; midtones?: BalanceRange; highlights?: BalanceRange; preserveLuminosity?: boolean }
-	| { type: 'black & white'; reds?: number; yellows?: number; greens?: number; cyans?: number; blues?: number; magentas?: number }
+	| { type: 'black & white'; reds?: number; yellows?: number; greens?: number; cyans?: number; blues?: number; magentas?: number; useTint?: boolean; tintColor?: { r: number; g: number; b: number } }
 	| { type: 'threshold'; level?: number }
-	| { type: 'posterize'; levels?: number }
+	| { type: 'posterize'; levels?: number; /** GIMP rounds to the nearest level, Photoshop cuts the range in equal parts. */ formula?: 'gimp' }
 	| { type: 'gradient map'; stops?: GradientStop[]; reverse?: boolean };
+
+/** GIMP's per-layer composite settings, for document modes. */
+export interface LayerCompositing {
+	/** Mix by alpha and opacity in linear light. */
+	linearMix?: boolean;
+	/** Apply the blend mode's formula to linear light. */
+	linearBlend?: boolean;
+	/** Draw only where something is below, and leave its alpha as it is. */
+	keepsAlpha?: boolean;
+	/** With `keepsAlpha`: mix by GIMP 2.8's rule, which weighs the lower of both alphas. */
+	legacyAlpha?: boolean;
+	/** Blend with GIMP 2.10's formulas, whose results may leave the range. */
+	unclamped?: boolean;
+}
+
+/** `LayerCompositing` as the bits that Rust and the shaders read; 0 for none. */
+export function compositingFlags(compositing: LayerCompositing | undefined): number {
+	return compositing ? (compositing.linearMix ? 1 : 0) | (compositing.linearBlend ? 2 : 0) | (compositing.keepsAlpha ? 4 : 0)
+		| (compositing.legacyAlpha ? 8 : 0) | (compositing.unclamped ? 16 : 0) : 0;
+}
+
+/** Whether a layer's result can leave the range of its samples, which byte surfaces would cut off. */
+export function blendsUnclamped(layer: Layer): boolean {
+	return !!layer.compositing?.unclamped && (layer.blendMode || 'normal') !== 'normal';
+}
+
+/** A sample as a display shows it, to compare what a GPU drew: far outside the range GPU numbers are coarse. */
+export function shownValue(value: number, unclamped: boolean): number {
+	return unclamped ? Math.max(0, Math.min(1, value)) : value;
+}
 
 export interface Layer {
 	id?: string;
@@ -74,6 +111,8 @@ export interface Layer {
 	opacity?: number;
 	/** One of BLEND_MODES, default 'normal'. */
 	blendMode?: string;
+	/** How a GIMP layer meets the ones below; absent for the usual blending of stored values. */
+	compositing?: LayerCompositing;
 	/** Default true. */
 	visible?: boolean;
 	/** Restrict this node to the alpha of the nearest unclipped sibling below it. */
@@ -89,6 +128,11 @@ export interface Layer {
 		offsetY?: number;
 		invert?: boolean;
 	};
+	/**
+	 * Set by `resolvePassThroughGroups` on a group whose children composite onto
+	 * what lies below it; opacity and mask then mix that result with it.
+	 */
+	mixesBackdrop?: boolean;
 	/** Only for blendMode 'mask'. */
 	maskCondition?: { op: string; threshold?: number };
 	/** UI state used to restore clipping after temporarily using Brightness Mask mode. */
@@ -113,7 +157,7 @@ export interface CompositeResult {
  * values; `arithmetic: false` is display-style alpha blending. Both preserve
  * non-finite contributing values.
  */
-export const BLEND_MODES: { id: string; label: string; arithmetic: boolean; mask?: boolean }[] = [
+export const BLEND_MODES: { id: string; label: string; arithmetic: boolean; mask?: boolean; gimp?: boolean }[] = [
 	{ id: 'normal', label: 'Normal', arithmetic: false },
 	{ id: 'multiply', label: 'Multiply', arithmetic: false },
 	{ id: 'screen', label: 'Screen', arithmetic: false },
@@ -122,6 +166,24 @@ export const BLEND_MODES: { id: string; label: string; arithmetic: boolean; mask
 	{ id: 'lighten', label: 'Lighten', arithmetic: false },
 	{ id: 'difference', label: 'Difference', arithmetic: false },
 	{ id: 'exclusion', label: 'Exclusion', arithmetic: false },
+	{ id: 'color burn', label: 'Color Burn', arithmetic: false },
+	{ id: 'linear burn', label: 'Linear Burn', arithmetic: false },
+	{ id: 'darker color', label: 'Darker Color', arithmetic: false },
+	{ id: 'color dodge', label: 'Color Dodge', arithmetic: false },
+	{ id: 'linear dodge', label: 'Linear Dodge', arithmetic: false },
+	{ id: 'lighter color', label: 'Lighter Color', arithmetic: false },
+	{ id: 'soft light', label: 'Soft Light', arithmetic: false },
+	{ id: 'hard light', label: 'Hard Light', arithmetic: false },
+	{ id: 'vivid light', label: 'Vivid Light', arithmetic: false },
+	{ id: 'linear light', label: 'Linear Light', arithmetic: false },
+	{ id: 'pin light', label: 'Pin Light', arithmetic: false },
+	{ id: 'hard mix', label: 'Hard Mix', arithmetic: false },
+	{ id: 'photoshop-subtract', label: 'Subtract (Photoshop)', arithmetic: false },
+	{ id: 'photoshop-divide', label: 'Divide (Photoshop)', arithmetic: false },
+	{ id: 'hue', label: 'Hue', arithmetic: false },
+	{ id: 'saturation', label: 'Saturation', arithmetic: false },
+	{ id: 'color', label: 'Color', arithmetic: false },
+	{ id: 'luminosity', label: 'Luminosity', arithmetic: false },
 	{ id: 'add', label: 'Add', arithmetic: true },
 	{ id: 'subtract', label: 'Subtract', arithmetic: true },
 	{ id: 'raw-difference', label: 'Difference (raw)', arithmetic: true },
@@ -131,11 +193,53 @@ export const BLEND_MODES: { id: string; label: string; arithmetic: boolean; mask
 	{ id: 'max', label: 'Lighten (max)', arithmetic: true },
 	{ id: 'average', label: 'Average', arithmetic: true },
 	{ id: 'mask', label: 'Brightness Mask', arithmetic: false, mask: true },
+	{ id: 'gimp soft light', label: 'Soft Light (GIMP)', arithmetic: false, gimp: true },
+	{ id: 'gimp grain extract', label: 'Grain Extract', arithmetic: false, gimp: true },
+	{ id: 'gimp grain merge', label: 'Grain Merge', arithmetic: false, gimp: true },
+	{ id: 'gimp hue', label: 'HSV Hue', arithmetic: false, gimp: true },
+	{ id: 'gimp saturation', label: 'HSV Saturation', arithmetic: false, gimp: true },
+	{ id: 'gimp color', label: 'HSL Color', arithmetic: false, gimp: true },
+	{ id: 'gimp value', label: 'HSV Value', arithmetic: false, gimp: true },
+	{ id: 'gimp luma darken', label: 'Luma Darken Only', arithmetic: false, gimp: true },
+	{ id: 'gimp luma lighten', label: 'Luma Lighten Only', arithmetic: false, gimp: true },
+	{ id: 'gimp luminance', label: 'Luminance', arithmetic: false, gimp: true },
+	{ id: 'gimp lch hue', label: 'LCh Hue', arithmetic: false, gimp: true },
+	{ id: 'gimp lch chroma', label: 'LCh Chroma', arithmetic: false, gimp: true },
+	{ id: 'gimp lch color', label: 'LCh Color', arithmetic: false, gimp: true },
+	{ id: 'gimp lch lightness', label: 'LCh Lightness', arithmetic: false, gimp: true },
 ];
+
+/** The modes to offer for a layer or group; those only GIMP has appear where a file brought them. */
+export function selectableBlendModes(current: string | undefined, group = false): typeof BLEND_MODES {
+	return BLEND_MODES.filter(mode => (!mode.gimp || mode.id === current) && !(group && mode.mask));
+}
 
 const BLEND_MODE_IDS = new Set(BLEND_MODES.map(m => m.id));
 const ARITHMETIC_MODES = new Set(BLEND_MODES.filter(m => m.arithmetic).map(m => m.id));
-const DOCUMENT_MODES = new Set(['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'difference', 'exclusion']);
+/**
+ * The document modes, as Photoshop names them, with the numbers the Rust,
+ * WebGL2 and WebGPU compositors know them by (8 to 16 are the raw arithmetic
+ * and mask modes). Photoshop's Subtract and Divide have ids of their own
+ * because the raw modes had the plain names first.
+ */
+export const DOCUMENT_MODE_NUMBERS = new Map<string, number>([
+	['normal', 0], ['multiply', 1], ['screen', 2], ['overlay', 3], ['darken', 4], ['lighten', 5], ['difference', 6], ['exclusion', 7],
+	['color burn', 17], ['linear burn', 18], ['darker color', 19], ['color dodge', 20], ['linear dodge', 21], ['lighter color', 22],
+	['soft light', 23], ['hard light', 24], ['vivid light', 25], ['linear light', 26], ['pin light', 27], ['hard mix', 28],
+	['photoshop-subtract', 29], ['photoshop-divide', 30], ['hue', 31], ['saturation', 32], ['color', 33], ['luminosity', 34],
+	// 35 is taken: the GPU compositors mix pass-through groups with it.
+	['gimp soft light', 36], ['gimp grain extract', 37], ['gimp grain merge', 38],
+	['gimp hue', 39], ['gimp saturation', 40], ['gimp color', 41], ['gimp value', 42],
+	['gimp luma darken', 43], ['gimp luma lighten', 44], ['gimp luminance', 45],
+	['gimp lch hue', 46], ['gimp lch chroma', 47], ['gimp lch color', 48], ['gimp lch lightness', 49],
+]);
+/** Modes that choose or mix whole colors, not channels. */
+const WHOLE_COLOR_MODES = new Set(['darker color', 'lighter color', 'hue', 'saturation', 'color', 'luminosity',
+	'gimp hue', 'gimp saturation', 'gimp color', 'gimp value', 'gimp luma darken', 'gimp luma lighten', 'gimp luminance',
+	'gimp lch hue', 'gimp lch chroma', 'gimp lch color', 'gimp lch lightness']);
+
+/** Whether every compositor draws this document mode as it is meant. */
+export function isDocumentBlendMode(mode: string): boolean { return DOCUMENT_MODE_NUMBERS.has(mode); }
 
 /** Mask condition operators shown in the UI. */
 export const MASK_CONDITIONS = [
@@ -208,10 +312,164 @@ export function blendDocumentValue(below: number, src: number, mode: string, typ
 		case 'lighten': return Math.max(below, src);
 		case 'difference': return Math.abs(below - src);
 		case 'exclusion': return below + src - 2 * below * src / max;
-		case 'normal':
-		default: return src;
+		case 'normal': return src;
+		default: return blendUnitValue(below / max, src / max, mode) * max;
 	}
 }
+
+/**
+ * The modes that brighten and darken by dividing or by halves, on the unit
+ * range. They follow Photoshop, also where its rounding decides:
+ * `blend_document_unit` in document.rs is the same, term for term.
+ */
+function blendUnitValue(b: number, s: number, mode: string): number {
+	switch (mode) {
+		case 'color burn': return b >= 1 ? 1 : s <= 0 ? 0 : 1 - Math.min(1, (1 - b) / s);
+		case 'linear burn': return Math.max(0, b + s - 1);
+		case 'color dodge': return b <= 0 ? 0 : s >= 1 ? 1 : Math.min(1, b / (1 - s));
+		case 'linear dodge': return Math.min(1, b + s);
+		case 'soft light': {
+			if (s <= 0.5) { return b - (1 - 2 * s) * b * (1 - b); }
+			const lifted = b <= 0.25 ? ((16 * b - 12) * b + 4) * b : Math.sqrt(b);
+			return b + (2 * s - 1) * (lifted - b);
+		}
+		case 'hard light': return s <= 0.5 ? 2 * b * s : 1 - 2 * (1 - b) * (1 - s);
+		// Unlike Color Burn and Color Dodge, black and white of the layer win here.
+		case 'vivid light': return s <= 0 ? 0 : s >= 1 ? 1
+			: s <= 0.5 ? 1 - Math.min(1, (1 - b) / (2 * s)) : Math.min(1, b / (2 * (1 - s)));
+		case 'linear light': return Math.max(0, Math.min(1, b + 2 * s - 1));
+		case 'pin light': return s <= 0.5 ? Math.min(b, 2 * s) : Math.max(b, 2 * s - 1);
+		// A sum of exactly one is white only over the lighter half.
+		case 'hard mix': return b + s > 1 + 1e-5 || b + s >= 1 - 1e-5 && b > 0.5 ? 1 : 0;
+		case 'photoshop-subtract': return Math.max(0, b - s);
+		case 'photoshop-divide': return s <= 0 ? (b <= 0 ? 0 : 1) : Math.min(1, b / s);
+		case 'gimp soft light': return (1 - b) * (b * s) + b * (1 - (1 - b) * (1 - s));
+		case 'gimp grain extract': return Math.max(0, Math.min(1, b - s + 128 / 255));
+		case 'gimp grain merge': return Math.max(0, Math.min(1, b + s - 128 / 255));
+		default: return s;
+	}
+}
+
+/** GIMP's division: nothing stays nothing, and no result is infinite. */
+function safeDivide(a: number, b: number): number { return Math.abs(a) <= 1e-6 ? 0 : Math.max(-1e6, Math.min(1e6, a / b)); }
+
+/** `blendUnitValue` with the formulas of `LayerCompositing.unclamped`; `blend_unclamped_unit` in document.rs is the same. */
+function blendUnclampedUnit(b: number, s: number, mode: string): number {
+	switch (mode) {
+		case 'color burn': return 1 - safeDivide(1 - b, s);
+		case 'linear burn': return b + s - 1;
+		case 'color dodge': return safeDivide(b, 1 - s);
+		case 'linear dodge': return b + s;
+		case 'vivid light': return s <= 0.5 ? Math.max(0, 1 - safeDivide(1 - b, 2 * s)) : Math.min(1, safeDivide(b, 2 * (1 - s)));
+		case 'linear light': return b + 2 * s - 1;
+		case 'hard mix': return b + s < 1 ? 0 : 1;
+		case 'photoshop-subtract': return b - s;
+		case 'photoshop-divide': return safeDivide(b, s);
+		case 'gimp grain extract': return b - s + 0.5;
+		case 'gimp grain merge': return b + s - 0.5;
+		default: return blendDocumentValue(b, s, mode);
+	}
+}
+
+type Color = [number, number, number];
+
+/** A color with its spread of channels set, darkest channel at zero. */
+function withSaturation(color: Color, saturation: number): Color {
+	const low = Math.min(color[0], color[1], color[2]), high = Math.max(color[0], color[1], color[2]);
+	const scale = high > low ? saturation / (high - low) : 0;
+	return [(color[0] - low) * scale, (color[1] - low) * scale, (color[2] - low) * scale];
+}
+
+function saturationOf(color: Color): number { return Math.max(color[0], color[1], color[2]) - Math.min(color[0], color[1], color[2]); }
+
+/** `blend_document_color` in document.rs, term for term; values in the type range. */
+export function blendDocumentColor(below: Color, src: Color, mode: string, typeMax = 1, unclamped = false): Color {
+	const max = Number.isFinite(typeMax) && typeMax > 0 ? typeMax : 1;
+	if (mode === 'darker color') { return documentLuminosity(src) < documentLuminosity(below) ? src : below; }
+	if (mode === 'lighter color') { return documentLuminosity(src) > documentLuminosity(below) ? src : below; }
+	const b: Color = [below[0] / max, below[1] / max, below[2] / max], s: Color = [src[0] / max, src[1] / max, src[2] / max];
+	const result = mode.startsWith('gimp ') ? blendGimpColor(b, s, mode, unclamped)
+		: mode === 'hue' ? withLuminosity(withSaturation(s, saturationOf(b)), documentLuminosity(b))
+		: mode === 'saturation' ? withLuminosity(withSaturation(b, saturationOf(s)), documentLuminosity(b))
+			: mode === 'color' ? withLuminosity(s, documentLuminosity(b)) : withLuminosity(b, documentLuminosity(s));
+	return [result[0] * max, result[1] * max, result[2] * max];
+}
+
+function gimpLuminance(color: Color): number { return 0.2224884 * color[0] + 0.71690369 * color[1] + 0.06060791 * color[2]; }
+
+/** A color stretched and moved, which keeps its hue. */
+function scaled(color: Color, scale: number, offset: number): Color { return [color[0] * scale + offset, color[1] * scale + offset, color[2] * scale + offset]; }
+
+/**
+ * GIMP's modes that change one property of a color: `blend_gimp_color` in
+ * document.rs, term for term. The LCh modes and Luminance take linear light.
+ */
+function blendGimpColor(b: Color, s: Color, mode: string, unclamped: boolean): Color {
+	const bHigh = Math.max(b[0], b[1], b[2]), bLow = Math.min(b[0], b[1], b[2]), sHigh = Math.max(s[0], s[1], s[2]), sLow = Math.min(s[0], s[1], s[2]);
+	switch (mode) {
+		case 'gimp luma darken': return gimpLuminance(b) <= gimpLuminance(s) ? b : s;
+		case 'gimp luma lighten': return gimpLuminance(b) >= gimpLuminance(s) ? b : s;
+		case 'gimp luminance': return scaled(b, safeDivide(gimpLuminance(s), gimpLuminance(b)), 0);
+		case 'gimp hue': {
+			if (sHigh - sLow <= 1e-6) { return b; }
+			const scale = (bHigh - bLow) / (sHigh - sLow);
+			return scaled(s, scale, bHigh - sHigh * scale);
+		}
+		case 'gimp saturation': {
+			const saturation = sHigh > 0 ? (sHigh - sLow) / sHigh : 0;
+			// GIMP 2.8 takes gray for red.
+			if (bHigh - bLow <= 1e-6) { return unclamped ? [bHigh, bHigh, bHigh] : [bHigh, bHigh * (1 - saturation), bHigh * (1 - saturation)]; }
+			const scale = saturation * bHigh / (bHigh - bLow);
+			return scaled(b, scale, (1 - scale) * bHigh);
+		}
+		case 'gimp value': return bHigh > 1e-6 ? scaled(b, sHigh / bHigh, 0) : [sHigh, sHigh, sHigh];
+		case 'gimp color': {
+			const bLight = (bHigh + bLow) / 2, sLight = (sHigh + sLow) / 2;
+			if (sLight <= 1e-6 || 1 - sLight <= 1e-6) { return [bLight, bLight, bLight]; }
+			const scale = Math.min(bLight, 1 - bLight) / Math.min(sLight, 1 - sLight);
+			return scaled(s, scale, bLight - sLight * scale);
+		}
+	}
+	const [bL, bA, bB] = linearToLab(b), [sL, sA, sB] = linearToLab(s);
+	if (mode === 'gimp lch lightness') { return labToLinear([sL, bA, bB]); }
+	if (mode === 'gimp lch color') { return labToLinear([bL, sA, sB]); }
+	const bChroma = Math.sqrt(bA * bA + bB * bB), sChroma = Math.sqrt(sA * sA + sB * sB);
+	if (mode === 'gimp lch hue') { return sChroma > 1e-3 ? labToLinear([bL, bChroma * sA / sChroma, bChroma * sB / sChroma]) : b; }
+	return bChroma > 1e-3 ? labToLinear([bL, sChroma * bA / bChroma, sChroma * bB / bChroma]) : b;
+}
+
+/**
+ * The third or fifth root by Newton's method, from above. `Math.cbrt` and
+ * `Math.pow` differ between engines and from Rust's in the last bit.
+ */
+function rootOf(x: number, degree: 3 | 5): number {
+	for (let y = Math.max(1, Math.sqrt(x)); ;) {
+		const square = y * y, next = ((degree - 1) * y + x / (degree === 3 ? square : square * square)) / degree;
+		if (!(next < y)) { return y; }
+		y = next;
+	}
+}
+
+/** Linear sRGB to CIE Lab with its D50 white, and back. */
+function linearToLab(color: Color): Color {
+	const [r, g, b] = color;
+	const x = labCurve(0.4360747 / 0.96422 * r + 0.3850649 / 0.96422 * g + 0.1430804 / 0.96422 * b);
+	const y = labCurve(0.2225045 * r + 0.7168786 * g + 0.0606169 * b);
+	const z = labCurve(0.0139322 / 0.82521 * r + 0.0971045 / 0.82521 * g + 0.7141733 / 0.82521 * b);
+	return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
+}
+
+function labToLinear(lab: Color): Color {
+	const fy = (lab[0] + 16) / 116, x = 0.96422 * labCurveInverse(fy + lab[1] / 500), y = labCurveInverse(fy), z = 0.82521 * labCurveInverse(fy - lab[2] / 200);
+	return [
+		3.1338561 * x - 1.6168667 * y - 0.4906146 * z,
+		-0.9787684 * x + 1.9161415 * y + 0.033454 * z,
+		0.0719453 * x - 0.2289914 * y + 1.4052427 * z,
+	];
+}
+
+function labCurve(v: number): number { return v > 216 / 24389 ? rootOf(v, 3) : (24389 / 27 * v + 16) / 116; }
+function labCurveInverse(v: number): number { return v > 6 / 29 ? v * v * v : (116 * v - 16) * 27 / 24389; }
 
 /**
  * Interpolate two channels without allowing an invalid contributing value to
@@ -236,10 +494,89 @@ function compositeDocumentChannel(below: number, src: number, mode: string, sour
 	if (destinationAlpha <= 0) { return src; }
 	if (mode === 'normal') { return compositeNormalChannel(below, src, sourceAlpha, destinationAlpha, outputAlpha); }
 	if (!Number.isFinite(below) || !Number.isFinite(src)) { return NaN; }
-	const blended = blendDocumentValue(below, src, mode, typeMax);
+	return compositeBlended(below, src, blendDocumentValue(below, src, mode, typeMax), sourceAlpha, destinationAlpha, outputAlpha);
+}
+
+function compositeBlended(below: number, src: number, blended: number, sourceAlpha: number, destinationAlpha: number, outputAlpha: number): number {
 	return ((1 - sourceAlpha) * destinationAlpha * below
 		+ (1 - destinationAlpha) * sourceAlpha * src
 		+ destinationAlpha * sourceAlpha * blended) / outputAlpha;
+}
+
+/** `compositeDocumentChannel` for one of `WHOLE_COLOR_MODES`; one invalid channel leaves no color to compare. */
+function compositeWholeColor(data: Float32Array, at: number, src: Color, channels: number, mode: string, sourceAlpha: number, destinationAlpha: number, outputAlpha: number, typeMax: number): void {
+	const single = channels < 3;
+	const below: Color = [data[at], data[at + (single ? 0 : 1)], data[at + (single ? 0 : 2)]];
+	const valid = below.every(Number.isFinite) && src.every(Number.isFinite);
+	const blended = valid ? blendDocumentColor(below, src, mode, typeMax) : src;
+	for (let channel = 0; channel < (single ? 1 : 3); channel++) {
+		data[at + channel] = valid ? compositeBlended(below[channel], src[channel], blended[channel], sourceAlpha, destinationAlpha, outputAlpha) : NaN;
+	}
+}
+
+const LIGHT_STEPS = 16384;
+let lightTables: { decode: Float64Array; encode: Float64Array } | null = null;
+
+/** sRGB to linear light and back, at `LIGHT_STEPS` + 1 even steps; also Rust's tables. */
+function getLightTables(): { decode: Float64Array; encode: Float64Array } {
+	return lightTables ??= {
+		decode: Float64Array.from({ length: LIGHT_STEPS + 1 }, (_, i) => srgbToLinear(i / LIGHT_STEPS)),
+		encode: Float64Array.from({ length: LIGHT_STEPS + 1 }, (_, i) => linearToSrgb(i / LIGHT_STEPS)),
+	};
+}
+
+/** The curves beyond white, which only the unclamped formulas reach. */
+function brightToLinear(v: number): number {
+	const x = (v + 0.055) / 1.055, root = rootOf(x, 5);
+	return x * x * root * root;
+}
+function brightToSrgb(v: number): number {
+	const root = rootOf(v, 3);
+	return 1.055 * root * Math.sqrt(Math.sqrt(root)) - 0.055;
+}
+function srgbToLinear(v: number): number { return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }
+function linearToSrgb(v: number): number { return v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055; }
+
+function lookUpLight(table: Float64Array, value: number): number {
+	const position = value * LIGHT_STEPS, i = Math.min(LIGHT_STEPS - 1, Math.floor(position));
+	return table[i] + (table[i + 1] - table[i]) * (position - i);
+}
+
+/**
+ * Composite one source color as `compositingFlags` say; the alphas are above
+ * zero and the output alpha is the union's or, with `keepsAlpha`, the
+ * destination's. `blended_with_light` in exact.rs is the same, term for term.
+ */
+function compositeWithLight(data: Float32Array, at: number, channels: number, src: Color, mode: string, flags: number, sourceAlpha: number, destinationAlpha: number, typeMax: number): void {
+	const single = channels < 3, count = single ? 1 : 3;
+	const below: Color = [data[at], data[at + (single ? 0 : 1)], data[at + (single ? 0 : 2)]];
+	if (!below.every(Number.isFinite) || !src.every(Number.isFinite)) {
+		for (let channel = 0; channel < count; channel++) { data[at + channel] = NaN; }
+		return;
+	}
+	const { decode, encode } = getLightTables(), unclamped = (flags & 16) !== 0, linearMix = (flags & 1) !== 0, linearBlend = (flags & 2) !== 0;
+	const toLight = (v: number) => (v < 0 ? v / typeMax / 12.92 : v <= typeMax ? lookUpLight(decode, v / typeMax) : brightToLinear(v / typeMax)) * typeMax;
+	const fromLight = (v: number) => (v < 0 ? v / typeMax * 12.92 : v <= typeMax ? lookUpLight(encode, v / typeMax) : brightToSrgb(v / typeMax)) * typeMax;
+	const channel = (b: number, s: number) => unclamped ? blendUnclampedUnit(b / typeMax, s / typeMax, mode) * typeMax : blendDocumentValue(b, s, mode, typeMax);
+	const blend = (b: Color, s: Color): Color => WHOLE_COLOR_MODES.has(mode) ? blendDocumentColor(b, s, mode, typeMax, unclamped)
+		: [channel(b[0], s[0]), channel(b[1], s[1]), channel(b[2], s[2])];
+	const lightBelow = below.map(toLight) as Color, lightSource = src.map(toLight) as Color;
+	let blended = linearBlend ? blend(lightBelow, lightSource) : blend(below, src);
+	if (linearBlend !== linearMix) { blended = blended.map(linearMix ? toLight : fromLight) as Color; }
+	const under = linearMix ? lightBelow : below, over = linearMix ? lightSource : src;
+	const outputAlpha = sourceAlpha + destinationAlpha * (1 - sourceAlpha);
+	for (let channel = 0; channel < count; channel++) {
+		const mixed = flags & 4
+			? under[channel] * (1 - sourceAlpha) + blended[channel] * sourceAlpha
+			: compositeBlended(under[channel], over[channel], blended[channel], sourceAlpha, destinationAlpha, outputAlpha);
+		data[at + channel] = linearMix ? fromLight(mixed) : mixed;
+	}
+}
+
+/** The share GIMP 2.8 gives a layer over an alpha below: `weight` is the layer's alpha with its opacity and masks, `alpha` without. */
+function legacyWeight(weight: number, alpha: number, below: number): number {
+	const shared = below < alpha ? weight / alpha * below : weight;
+	return shared / (below + (1 - below) * shared);
 }
 
 /** Store an invalid, visibly covered pixel. Returns one when coverage is new. */
@@ -465,7 +802,7 @@ function compositeNormalLayerFast(layer: Layer, data: Float32Array, covered: Flo
 
 /** Fast path for full-document RGBA creative layers using common blend modes. */
 function compositeDocumentLayerFast(layer: Layer, data: Float32Array, covered: Float32Array, mode: string, opacity: number, coveredCount: number, outputTypeMax: number): number {
-	const source = layer.data!, maximum = layer.typeMax || outputTypeMax, valueScale = outputTypeMax / maximum;
+	const source = layer.data!, maximum = layer.typeMax || outputTypeMax, valueScale = outputTypeMax / maximum, wholeColor = WHOLE_COLOR_MODES.has(mode);
 	for (let pixel = 0, offset = 0; pixel < covered.length; pixel++, offset += 4) {
 		const sourceAlpha = Math.max(0, Math.min(1, Number(source[offset + 3]) / maximum * opacity));
 		if (!Number.isFinite(sourceAlpha)) {
@@ -478,6 +815,9 @@ function compositeDocumentLayerFast(layer: Layer, data: Float32Array, covered: F
 		if (destinationAlpha <= 0) {
 			data[offset] = source[offset] * valueScale; data[offset + 1] = source[offset + 1] * valueScale; data[offset + 2] = source[offset + 2] * valueScale;
 			coveredCount++;
+		} else if (wholeColor) {
+			compositeWholeColor(data, offset, [Number(source[offset]) * valueScale, Number(source[offset + 1]) * valueScale, Number(source[offset + 2]) * valueScale],
+				4, mode, sourceAlpha, destinationAlpha, outputAlpha, outputTypeMax);
 		} else {
 			for (let channel = 0; channel < 3; channel++) {
 				const foreground = Number(source[offset + channel]) * valueScale, background = data[offset + channel];
@@ -511,11 +851,14 @@ function sourceAlphaAt(layer: Layer, canvasX: number, canvasY: number): number {
 	const base = (ly * layer.width + lx) * layer.channels;
 	const coverage = rasterMaskFactor(layer, canvasX, canvasY) * Math.max(0, Math.min(1, layer.opacity ?? 1));
 	if (coverage <= 0) { return 0; }
-	const alpha = layer.channels === 2 || layer.channels === 4
-		? Number(layer.data[base + layer.channels - 1]) / (layer.typeMax || 255)
-		: 1;
+	const alpha = pixelAlphaAt(layer, base);
 	if (!Number.isFinite(alpha)) { return NaN; }
 	return Math.max(0, Math.min(1, alpha * coverage));
+}
+
+/** The alpha of the layer's sample at `base`, without opacity and masks. */
+function pixelAlphaAt(layer: Layer, base: number): number {
+	return layer.channels === 2 || layer.channels === 4 ? Number(layer.data![base + layer.channels - 1]) / (layer.typeMax || 255) : 1;
 }
 
 function layerAlphaSurface(layer: Layer, canvasWidth: number, canvasHeight: number): Float32Array {
@@ -530,7 +873,51 @@ function layerAlphaSurface(layer: Layer, canvasWidth: number, canvasHeight: numb
 	return alpha;
 }
 
-type GroupSurfaceCacheEntry = { snapshots: LayerSnapshot[]; width: number; height: number; surface: CompositeResult };
+/** A composited stack and where it lies on the canvas. */
+type PlacedSurface = { surface: CompositeResult; x: number; y: number };
+type GroupSurfaceCacheEntry = PlacedSurface & { snapshots: LayerSnapshot[]; width: number; height: number };
+
+/** Kept group and clipping surfaces may take this much; the ones used longest ago go first. */
+const SURFACE_BUDGET_BYTES = 512 * 1024 * 1024;
+const keptSurfaces: { owner: WeakRef<Layer>; cache: WeakMap<Layer, unknown>; bytes: number }[] = [];
+
+/** Note the use of a cached surface, and drop others beyond the budget. */
+function keepSurface(cache: WeakMap<Layer, unknown>, owner: Layer, bytes: number): void {
+	let total = bytes;
+	for (let index = keptSurfaces.length - 1; index >= 0; index--) {
+		const kept = keptSurfaces[index], layer = kept.owner.deref();
+		if (layer && !(layer === owner && kept.cache === cache) && total + kept.bytes <= SURFACE_BUDGET_BYTES) { total += kept.bytes; continue; }
+		if (layer && layer !== owner) { kept.cache.delete(layer); }
+		keptSurfaces.splice(index, 1);
+	}
+	keptSurfaces.push({ owner: new WeakRef(owner), cache, bytes });
+}
+
+const croppedCopies = new WeakMap<Layer, Layer>();
+
+/**
+ * Composite a stack on just the part of the canvas that `extent` covers.
+ * RGBA only: other surfaces mark what is not covered with NaN, so they stay
+ * canvas-sized. So do those that return to the stack in an arithmetic `mode`,
+ * which counts transparent samples too.
+ */
+function compositeWithin(mode: string | undefined, extent: Layer[], stack: Layer[], canvasWidth: number, canvasHeight: number, compose: (layers: Layer[], width: number, height: number) => CompositeResult): PlacedSurface {
+	const visible = (layer: Layer) => layer.visible !== false && (layer.opacity ?? 1) > 0 && !!layer.data;
+	let left = canvasWidth, top = canvasHeight, right = 0, bottom = 0;
+	for (const layer of extent.filter(visible)) {
+		const x = Math.round(layer.offsetX ?? 0), y = Math.round(layer.offsetY ?? 0);
+		left = Math.min(left, Math.max(0, x)); top = Math.min(top, Math.max(0, y));
+		right = Math.max(right, Math.min(canvasWidth, x + layer.width)); bottom = Math.max(bottom, Math.min(canvasHeight, y + layer.height));
+	}
+	const width = right - left, height = bottom - top;
+	if (width <= 0 || height <= 0 || width * height > 0.75 * canvasWidth * canvasHeight
+		|| !DOCUMENT_MODE_NUMBERS.has(mode ?? 'normal') || compositeChannels(stack.filter(visible)) !== 4) {
+		return { surface: compose(stack, canvasWidth, canvasHeight), x: 0, y: 0 };
+	}
+	const surface = compose(stack.map(layer => copyWith(layer, -left, -top, {}, croppedCopies)), width, height);
+	return surface.channels === 4 ? { surface, x: left, y: top } : { surface: compose(stack, canvasWidth, canvasHeight), x: 0, y: 0 };
+}
+
 const groupSurfaceCache = new WeakMap<Layer, GroupSurfaceCacheEntry>();
 const compositorCacheStats = { groupHits: 0, groupMisses: 0, clippingHits: 0, clippingMisses: 0 };
 
@@ -546,9 +933,67 @@ export function resetLayerCompositorCacheStats(): void {
 }
 
 /** Render group children to an isolated surface and replace each group with it. */
-function materializeGroupSurfaces(layers: Layer[], canvasWidth: number, canvasHeight: number, parentId?: string, ancestors = new Set<string>()): Layer[] {
+/** What a `mixesBackdrop` group was last composited from, by group. */
+const backdropCache = new WeakMap<Layer, { snapshots: LayerSnapshot[]; backdrop: Layer; mixed?: { snapshots: LayerSnapshot[]; group: LayerSnapshot; layer: Layer } }>();
+
+/** A finished RGBA surface as the only layer of a stack. */
+function surfaceLayer(id: string | undefined, surface: CompositeResult): Layer {
+	return {
+		id, kind: 'raster', data: surface.data, width: surface.width, height: surface.height, channels: 4,
+		isFloat: surface.isFloat, typeMax: surface.typeMax, offsetX: 0, offsetY: 0, opacity: 1, blendMode: 'normal', visible: true,
+	};
+}
+
+/** Everything composited so far, or undefined if nothing is there or it holds no alpha. */
+function backdropOf(group: Layer, output: Layer[], canvasWidth: number, canvasHeight: number): Layer | undefined {
+	if (!output.some(layer => layer.visible !== false && (layer.opacity ?? 1) > 0 && layer.data)) { return undefined; }
+	const snapshots = output.map(layer => takeLayerSnapshot(layer)), cached = backdropCache.get(group);
+	if (cached && cached.backdrop.width === canvasWidth && cached.backdrop.height === canvasHeight && snapshotsMatch(cached.snapshots, snapshots)) {
+		compositorCacheStats.groupHits++;
+		return cached.backdrop;
+	}
+	compositorCacheStats.groupMisses++;
+	const surface = compositeFlat(output, canvasWidth, canvasHeight);
+	if (surface.channels !== 4) { return undefined; }
+	const backdrop = surfaceLayer(group.id, surface);
+	backdropCache.set(group, { snapshots, backdrop });
+	keepSurface(backdropCache, group, 2 * surface.data.byteLength);
+	return backdrop;
+}
+
+function mixedBackdrop(group: Layer, backdrop: Layer, onto: Layer[], canvasWidth: number, canvasHeight: number): Layer {
+	const cached = backdropCache.get(group)!, snapshots = onto.map(layer => takeLayerSnapshot(layer)), own = takeLayerSnapshot(group);
+	if (cached.mixed && snapshotsMatch(cached.mixed.snapshots, snapshots) && snapshotsMatch([cached.mixed.group], [own])) { return cached.mixed.layer; }
+	const result = compositeFlat(onto, canvasWidth, canvasHeight);
+	mixPassThrough(backdrop.data as Float32Array, result.data, group, canvasWidth, canvasHeight);
+	const layer = surfaceLayer(group.id, result);
+	cached.mixed = { snapshots, group: own, layer };
+	return layer;
+}
+
+/**
+ * Take a pass-through group's opacity and mask into account: `result`, the
+ * group's children composited onto `backdrop`, becomes a mix of both. Colors
+ * count by their alpha. Both are RGBA surfaces of the canvas.
+ */
+export function mixPassThrough(backdrop: Float32Array, result: Float32Array, group: Layer, canvasWidth: number, canvasHeight: number): void {
+	const opacity = Math.max(0, Math.min(1, group.opacity ?? 1));
+	for (let y = 0, at = 0; y < canvasHeight; y++) {
+		for (let x = 0; x < canvasWidth; x++, at += 4) {
+			const amount = opacity * rasterMaskFactor(group, x, y);
+			if (amount >= 1) { continue; }
+			const below = backdrop[at + 3] * (1 - amount), above = amount > 0 ? result[at + 3] * amount : 0, alpha = below + above;
+			for (let channel = at; channel < at + 3; channel++) {
+				result[channel] = alpha <= 0 ? 0 : ((below > 0 ? backdrop[channel] * below : 0) + (above > 0 ? result[channel] * above : 0)) / alpha;
+			}
+			result[at + 3] = alpha;
+		}
+	}
+}
+
+function materializeGroupSurfaces(layers: Layer[], canvasWidth: number, canvasHeight: number, parentId?: string, ancestors = new Set<string>(), below: Layer[] = []): Layer[] {
 	const siblings = layers.filter(layer => (layer.parentId || undefined) === parentId);
-	const output: Layer[] = [];
+	let output: Layer[] = [...below];
 	for (let index = 0; index < siblings.length; index++) {
 		const node = siblings[index];
 		if (node.kind !== 'group') {
@@ -558,26 +1003,38 @@ function materializeGroupSurfaces(layers: Layer[], canvasWidth: number, canvasHe
 		const id = node.id || '';
 		if (!id || ancestors.has(id)) { continue; }
 		const nextAncestors = new Set(ancestors); nextAncestors.add(id);
+		if (node.mixesBackdrop && node.visible !== false && (node.opacity ?? 1) > 0) {
+			const backdrop = backdropOf(node, output, canvasWidth, canvasHeight);
+			// Over nothing, passing through and being isolated are the same.
+			if (backdrop) {
+				const onto = materializeGroupSurfaces(layers, canvasWidth, canvasHeight, id, nextAncestors, [backdrop]);
+				output = [mixedBackdrop(node, backdrop, onto, canvasWidth, canvasHeight)];
+				continue;
+			}
+		}
 		const children = materializeGroupSurfaces(layers, canvasWidth, canvasHeight, id, nextAncestors);
 		const snapshots = children.map(child => takeLayerSnapshot(child));
 		const cached = groupSurfaceCache.get(node);
-		let surface: CompositeResult;
+		let placed: PlacedSurface;
 		if (cached && cached.width === canvasWidth && cached.height === canvasHeight && snapshotsMatch(cached.snapshots, snapshots)) {
 			compositorCacheStats.groupHits++;
-			surface = cached.surface;
+			placed = cached;
 		} else {
 			compositorCacheStats.groupMisses++;
-			surface = compositeFlat(children, canvasWidth, canvasHeight);
-			groupSurfaceCache.set(node, { snapshots, width: canvasWidth, height: canvasHeight, surface });
+			placed = compositeWithin(node.blendMode, children, children, canvasWidth, canvasHeight, compositeFlat);
+			groupSurfaceCache.set(node, { ...placed, snapshots, width: canvasWidth, height: canvasHeight });
 		}
-		// A group with no visible pixel layer (empty, or every child hidden)
+		const { surface } = placed;
+		keepSurface(groupSurfaceCache, node, surface.data.byteLength);
+		// A group with no visible pixel layer (empty, every child hidden, or
+		// only layers clipped to a hidden one)
 		// contributes nothing, and neither do the layers clipped to it. Its
 		// surface has no colour channels to offer either: an empty composite is
 		// a one-channel no-data image, which would turn an RGBA parent stack
 		// into NaN. Drop the clipped followers with it, so none can attach to an
 		// unrelated sibling below. (This depends only on the layer tree, never
 		// on coverage, so row bands and regions decide it like the full canvas.)
-		if (!children.some(child => child.visible !== false && (child.opacity ?? 1) > 0 && child.data)) {
+		if (!children.some(child => child.visible !== false && (child.opacity ?? 1) > 0 && child.data && !child.clipped)) {
 			while (siblings[index + 1]?.clipped) { index++; }
 			continue;
 		}
@@ -586,54 +1043,18 @@ function materializeGroupSurfaces(layers: Layer[], canvasWidth: number, canvasHe
 			kind: 'raster',
 			parentId: undefined,
 			data: surface.data,
-			width: canvasWidth,
-			height: canvasHeight,
+			width: surface.width,
+			height: surface.height,
 			channels: surface.channels,
 			isFloat: surface.isFloat,
 			typeMax: surface.typeMax,
-			offsetX: node.offsetX ?? 0,
-			offsetY: node.offsetY ?? 0,
+			offsetX: Math.round(node.offsetX ?? 0) + placed.x,
+			offsetY: Math.round(node.offsetY ?? 0) + placed.y,
+			// The mask stays where it was; without a place it is the group's.
+			rasterMask: node.rasterMask && { ...node.rasterMask, offsetX: node.rasterMask.offsetX ?? node.offsetX ?? 0, offsetY: node.rasterMask.offsetY ?? node.offsetY ?? 0 },
 		});
 	}
 	return output;
-}
-
-export function evaluateCurvePoints(channel: { input: number; output: number }[], input: number): number {
-	const points = channel.filter(point => Number.isFinite(point.input) && Number.isFinite(point.output)).sort((a, b) => a.input - b.input)
-		.filter((point, index, all) => index === 0 || point.input !== all[index - 1].input);
-	if (!points.length) { return input; }
-	if (input <= points[0].input) { return points[0].output; }
-	for (let index = 1; index < points.length; index++) if (input <= points[index].input) {
-			const low = points[index - 1], high = points[index], span = high.input - low.input;
-			if (!span) { return high.output; }
-			const before = points[Math.max(0, index - 2)], after = points[Math.min(points.length - 1, index + 1)];
-			const slope = (a: typeof low, b: typeof low) => (b.output - a.output) / Math.max(1e-6, b.input - a.input);
-			const segmentSlope = slope(low, high);
-			let lowTangent = index === 1 ? segmentSlope : (slope(before, low) + segmentSlope) / 2;
-			let highTangent = index === points.length - 1 ? segmentSlope : (segmentSlope + slope(high, after)) / 2;
-			// Photoshop-style smooth curves must remain monotone between monotone
-			// control points; suppress spline overshoot around extrema.
-			if (!segmentSlope || lowTangent * segmentSlope < 0) { lowTangent = 0; }
-			if (!segmentSlope || highTangent * segmentSlope < 0) { highTangent = 0; }
-			const t = (input - low.input) / span, t2 = t * t, t3 = t2 * t;
-			const output = (2 * t3 - 3 * t2 + 1) * low.output + (t3 - 2 * t2 + t) * span * lowTangent
-				+ (-2 * t3 + 3 * t2) * high.output + (t3 - t2) * span * highTangent;
-			return Math.max(Math.min(low.output, high.output), Math.min(Math.max(low.output, high.output), output));
-		}
-	return points[points.length - 1].output;
-}
-
-function adjustmentCurve(value: number, channel: AdjustmentChannel | undefined, typeMax: number): number {
-	if (!channel) { return value; }
-	if (Array.isArray(channel)) {
-		return evaluateCurvePoints(channel, value * 255 / typeMax) * typeMax / 255;
-	}
-	const input = value * 255 / typeMax;
-	const low = channel.shadowInput ?? 0, high = channel.highlightInput ?? 255;
-	const gamma = Math.max(0.01, channel.midtoneInput ?? 1);
-	const normalized = Math.max(0, Math.min(1, (input - low) / Math.max(1e-6, high - low)));
-	const outputLow = channel.shadowOutput ?? 0, outputHigh = channel.highlightOutput ?? 255;
-	return (outputLow + Math.pow(normalized, 1 / gamma) * (outputHigh - outputLow)) * typeMax / 255;
 }
 
 function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
@@ -655,77 +1076,20 @@ function hueRangeWeight(hue: number, center: number): number {
 	return distance <= 30 ? 1 : distance >= 60 ? 0 : (60 - distance) / 30;
 }
 
-/** One hue/saturation band, with everything that does not depend on the pixel resolved up front. */
-type PreparedHueBand = {
-	hue: number; saturationStep: number; lightnessStep: number;
-	center: number;
-	/** Whether a..d edges are configured (normalized to ascend); otherwise the default band around `center`. */
-	configured: boolean;
-	a: number; b: number; c: number; d: number;
-};
-type PreparedHue = {
-	kind: 'hue';
-	colorize: { hue: number; saturation: number; delta: number } | null;
-	master: PreparedHueBand | null;
-	bands: PreparedHueBand[];
-};
-type PreparedAdjustment = { kind: 'lut'; tables: Float32Array[] }
+type PreparedAdjustment = { kind: 'lut'; /** Red, green and blue, `size` entries each, in sample values. */ tables: Float32Array; size: number }
 	| PreparedHue
-	| { kind: 'direct'; value: Exclude<LayerAdjustment, { type: 'levels' | 'curves' | 'hue/saturation' }> };
-const preparedAdjustmentCache = new WeakMap<object, Map<number, PreparedAdjustment>>();
+	| { kind: 'direct'; value: LayerAdjustment; steps: number };
+/** By adjustment object, with the settings each was prepared from: callers may edit one in place. */
+const preparedAdjustmentCache = new WeakMap<object, { typeMax: number; settings: string; prepared: PreparedAdjustment }>();
 
 function prepareAdjustment(adjustment: LayerAdjustment, typeMax: number): PreparedAdjustment {
-	// Prepared on every composite, never cached: callers may edit an
-	// adjustment object in place, and this snapshot of its values would go
-	// stale. It runs once per layer, not per pixel, so it costs nothing.
 	if (adjustment.type === 'hue/saturation') { return prepareHueAdjustment(adjustment); }
-	let byMaximum = preparedAdjustmentCache.get(adjustment as object);
-	if (!byMaximum) { byMaximum = new Map(); preparedAdjustmentCache.set(adjustment as object, byMaximum); }
-	const cached = byMaximum.get(typeMax);
-	if (cached) { return cached; }
-	let prepared: PreparedAdjustment;
-	if (adjustment.type === 'levels' || adjustment.type === 'curves') {
-		const names = ['red', 'green', 'blue'] as const;
-		const tables = names.map(name => {
-			const table = new Float32Array(256);
-			for (let input = 0; input < 256; input++) {
-				const value = input * typeMax / 255;
-				table[input] = adjustmentCurve(adjustmentCurve(value, adjustment.rgb, typeMax), adjustment[name], typeMax);
-			}
-			return table;
-		});
-		prepared = { kind: 'lut', tables };
-	} else { prepared = { kind: 'direct', value: adjustment }; }
-	byMaximum.set(typeMax, prepared);
+	const settings = JSON.stringify(adjustment), cached = preparedAdjustmentCache.get(adjustment);
+	if (cached?.typeMax === typeMax && cached.settings === settings) { return cached.prepared; }
+	const size = adjustmentTableSize(typeMax), tables = adjustmentTables(adjustment, size, typeMax);
+	const prepared: PreparedAdjustment = tables ? { kind: 'lut', tables, size } : { kind: 'direct', value: adjustment, steps: sampleSteps(typeMax) };
+	preparedAdjustmentCache.set(adjustment, { typeMax, settings, prepared });
 	return prepared;
-}
-
-function prepareHueBand(settings: Record<string, number> | undefined, center: number): PreparedHueBand | null {
-	if (!settings) { return null; }
-	const configured = ['a', 'b', 'c', 'd'].every(name => Number.isFinite(settings[name]));
-	let a = 0, b = 0, c = 0, d = 0;
-	if (configured) {
-		a = settings.a; b = settings.b; c = settings.c; d = settings.d;
-		while (b < a) { b += 360; } while (c < b) { c += 360; } while (d < c) { d += 360; }
-	}
-	return { hue: settings.hue || 0, saturationStep: (settings.saturation || 0) / 100, lightnessStep: (settings.lightness || 0) / 100, center, configured, a, b, c, d };
-}
-
-function prepareHueAdjustment(adjustment: Extract<LayerAdjustment, { type: 'hue/saturation' }>): PreparedHue {
-	const colorize = adjustment.colorize && adjustment.colorizeEnabled !== false
-		? {
-			hue: (adjustment.colorize.hue + 360) % 360,
-			saturation: Math.max(0, Math.min(1, adjustment.colorize.saturation / 100)),
-			delta: Math.max(-1, Math.min(1, adjustment.colorize.lightness / 100)),
-		}
-		: null;
-	const ranges: [keyof typeof adjustment, number][] = [['reds', 0], ['yellows', 60], ['greens', 120], ['cyans', 180], ['blues', 240], ['magentas', 300]];
-	const bands: PreparedHueBand[] = [];
-	for (const [name, center] of ranges) {
-		const band = prepareHueBand(adjustment[name] as Record<string, number> | undefined, center);
-		if (band) { bands.push(band); }
-	}
-	return { kind: 'hue', colorize, master: prepareHueBand(adjustment.master as Record<string, number> | undefined, 0), bands };
 }
 
 /** Weight of a hue within the prepared band and its feathered edges. */
@@ -741,10 +1105,10 @@ function preparedBandWeight(hue: number, band: PreparedHueBand): number {
 	return Math.max(0, Math.min(1, weight));
 }
 
-function sampleAdjustmentLut(table: Float32Array, value: number, typeMax: number): number {
-	const position = Math.max(0, Math.min(255, value * 255 / typeMax));
-	const low = Math.floor(position), high = Math.min(255, low + 1), fraction = position - low;
-	return table[low] + (table[high] - table[low]) * fraction;
+function sampleAdjustmentLut(tables: Float32Array, start: number, size: number, value: number, typeMax: number): number {
+	const last = size - 1, position = Math.max(0, Math.min(last, value * last / typeMax));
+	const low = Math.floor(position), high = Math.min(last, low + 1), fraction = position - low;
+	return tables[start + low] + (tables[start + high] - tables[start + low]) * fraction;
 }
 
 function clampUnit(value: number): number { return Math.max(0, Math.min(1, value)); }
@@ -762,18 +1126,21 @@ function sampleGradient(stops: GradientStop[] | undefined, value: number, revers
 	const color = sorted[sorted.length - 1].color; return [color.r / 255, color.g / 255, color.b / 255];
 }
 
-function applyDirectAdjustment(adjustment: Extract<PreparedAdjustment, { kind: 'direct' }>['value'], red: number, green: number, blue: number): [number, number, number] {
+/** The luminosity of Photoshop and of the PDF blend modes, on encoded values. */
+function documentLuminosity([r, g, b]: [number, number, number]): number { return 0.3 * r + 0.59 * g + 0.11 * b; }
+
+/** A color moved to a luminosity, desaturated as far as it leaves the range. */
+function withLuminosity(color: [number, number, number], luminosity: number): [number, number, number] {
+	const shift = luminosity - documentLuminosity(color);
+	const [r, g, b] = color.map(value => value + shift), low = Math.min(r, g, b), high = Math.max(r, g, b);
+	const scale = Math.min(1, low < 0 ? luminosity / (luminosity - low) : 1, high > 1 ? (1 - luminosity) / (high - luminosity) : 1);
+	return [r, g, b].map(value => clampUnit(luminosity + (value - luminosity) * scale)) as [number, number, number];
+}
+
+function applyDirectAdjustment({ value: adjustment, steps }: Extract<PreparedAdjustment, { kind: 'direct' }>, red: number, green: number, blue: number): [number, number, number] {
 	let r = red, g = green, b = blue;
 	const luminance = () => 0.2126 * r + 0.7152 * g + 0.0722 * b;
-	if (adjustment.type === 'brightness/contrast') {
-		const brightness = (adjustment.brightness || 0) / 100, contrast = Math.max(-0.99, Math.min(0.99, (adjustment.contrast || 0) / 100));
-		const factor = (1 + contrast) / (1 - contrast);
-		r = (r - 0.5) * factor + 0.5 + brightness; g = (g - 0.5) * factor + 0.5 + brightness; b = (b - 0.5) * factor + 0.5 + brightness;
-	} else if (adjustment.type === 'exposure') {
-		const multiplier = Math.pow(2, adjustment.exposure || 0), offset = adjustment.offset || 0, gamma = Math.max(0.01, adjustment.gamma ?? 1);
-		r = Math.pow(Math.max(0, r * multiplier + offset), 1 / gamma); g = Math.pow(Math.max(0, g * multiplier + offset), 1 / gamma); b = Math.pow(Math.max(0, b * multiplier + offset), 1 / gamma);
-	} else if (adjustment.type === 'invert') { r = 1 - r; g = 1 - g; b = 1 - b; }
-	else if (adjustment.type === 'channel mixer') {
+	if (adjustment.type === 'channel mixer') {
 		const mix = (channel: MixerChannel | undefined, fallback: MixerChannel) => {
 			const value = channel || fallback;
 			return r * (value.red ?? 0) / 100 + g * (value.green ?? 0) / 100 + b * (value.blue ?? 0) / 100 + (value.constant ?? 0) / 100;
@@ -788,14 +1155,26 @@ function applyDirectAdjustment(adjustment: Extract<PreparedAdjustment, { kind: '
 		}
 		if (adjustment.preserveLuminosity) { const [hue, saturation] = rgbToHsl(clampUnit(r), clampUnit(g), clampUnit(b)); [r, g, b] = hslToRgb(hue, saturation, originalLightness); }
 	} else if (adjustment.type === 'black & white') {
-		const [hue, saturation] = rgbToHsl(r, g, b), centers = [0, 60, 120, 180, 240, 300];
-		const values = [adjustment.reds ?? 40, adjustment.yellows ?? 60, adjustment.greens ?? 40, adjustment.cyans ?? 60, adjustment.blues ?? 20, adjustment.magentas ?? 80];
-		let weighted = 0, total = 0;
-		for (let index = 0; index < centers.length; index++) { const weight = hueRangeWeight(hue, centers[index]); weighted += values[index] * weight; total += weight; }
-		const gray = luminance() + (((total ? weighted / total : 50) - 50) / 100) * saturation * 0.5; r = g = b = gray;
-	} else if (adjustment.type === 'threshold') { const value = luminance() * 255 >= (adjustment.level ?? 128) ? 1 : 0; r = g = b = value; }
-	else if (adjustment.type === 'posterize') {
-		const levels = Math.max(2, Math.min(255, Math.round(adjustment.levels ?? 4))), quantize = (value: number) => Math.round(value * (levels - 1)) / (levels - 1);
+		// The gray is the darkest channel plus the saturated part, weighted by
+		// the two sliders between which the hue lies.
+		const max = Math.max(r, g, b), min = Math.min(r, g, b), delta = max - min;
+		const sliders = [adjustment.reds ?? 40, adjustment.yellows ?? 60, adjustment.greens ?? 40, adjustment.cyans ?? 60, adjustment.blues ?? 20, adjustment.magentas ?? 80];
+		const sextant = delta ? ((max === r ? (g - b) / delta : max === g ? (b - r) / delta + 2 : (r - g) / delta + 4) + 6) % 6 : 0;
+		const low = Math.floor(sextant), weight = sliders[low] + (sliders[(low + 1) % 6] - sliders[low]) * (sextant - low);
+		const gray = clampUnit(min + delta * weight / 100);
+		if (adjustment.useTint && adjustment.tintColor) {
+			const { tintColor } = adjustment;
+			return withLuminosity([tintColor.r / 255, tintColor.g / 255, tintColor.b / 255], gray);
+		}
+		r = g = b = gray;
+	} else if (adjustment.type === 'threshold') {
+		const gray = Math.floor(documentLuminosity([r, g, b]) * steps + 0.5) / steps;
+		r = g = b = gray * 255 + 1e-3 >= (adjustment.level ?? 128) ? 1 : 0;
+	} else if (adjustment.type === 'posterize') {
+		const levels = Math.max(2, Math.min(255, Math.round(adjustment.levels ?? 4)));
+		const quantize = adjustment.formula === 'gimp'
+			? (value: number) => Math.floor(clampUnit(value) * (levels - 1) + 0.5) / (levels - 1)
+			: (value: number) => Math.floor(Math.floor(clampUnit(value) * steps + 0.5) / (steps + 1) * levels + 1e-3) / (levels - 1);
 		r = quantize(r); g = quantize(g); b = quantize(b);
 	} else if (adjustment.type === 'gradient map') { [r, g, b] = sampleGradient(adjustment.stops, clampUnit(luminance()), adjustment.reverse); }
 	return [clampUnit(r), clampUnit(g), clampUnit(b)];
@@ -805,7 +1184,7 @@ function applyAdjustmentPixel(data: Float32Array, index: number, channels: numbe
 	const colorChannels = channels === 4 ? 3 : channels;
 	if (prepared.kind === 'lut') {
 		for (let channel = 0; channel < colorChannels; channel++) {
-			const original = data[index + channel], adjusted = sampleAdjustmentLut(prepared.tables[Math.min(channel, 2)], original, typeMax);
+			const original = data[index + channel], adjusted = sampleAdjustmentLut(prepared.tables, Math.min(channel, 2) * prepared.size, prepared.size, original, typeMax);
 			data[index + channel] = original + (adjusted - original) * amount;
 		}
 		return;
@@ -813,7 +1192,7 @@ function applyAdjustmentPixel(data: Float32Array, index: number, channels: numbe
 	if (prepared.kind === 'direct') {
 		if (colorChannels >= 3) {
 			const originalRed = data[index], originalGreen = data[index + 1], originalBlue = data[index + 2];
-			const adjusted = applyDirectAdjustment(prepared.value, originalRed / typeMax, originalGreen / typeMax, originalBlue / typeMax);
+			const adjusted = applyDirectAdjustment(prepared, originalRed / typeMax, originalGreen / typeMax, originalBlue / typeMax);
 			data[index] = originalRed + (adjusted[0] * typeMax - originalRed) * amount;
 			data[index + 1] = originalGreen + (adjusted[1] * typeMax - originalGreen) * amount;
 			data[index + 2] = originalBlue + (adjusted[2] * typeMax - originalBlue) * amount;
@@ -822,37 +1201,55 @@ function applyAdjustmentPixel(data: Float32Array, index: number, channels: numbe
 	}
 	if (colorChannels >= 3) {
 		// rgbToHsl, the band adjustments and hslToRgb, inlined over locals so a
-		// pixel allocates nothing; the arithmetic is unchanged, term for term.
+		// pixel allocates nothing. `Hue::apply` in exact.rs repeats this term for term.
 		const originalRed = data[index], originalGreen = data[index + 1], originalBlue = data[index + 2];
-		const r = originalRed / typeMax, g = originalGreen / typeMax, b = originalBlue / typeMax;
+		const { colorize, master, bands } = prepared;
+		let r = originalRed / typeMax, g = originalGreen / typeMax, b = originalBlue / typeMax;
+		const veil = colorize || !master ? 0 : master.lightnessStep;
+		if (veil > 0) { r = r * (1 - veil) + veil; g = g * (1 - veil) + veil; b = b * (1 - veil) + veil; }
+		else if (veil < 0) { r = r * (1 + veil); g = g * (1 + veil); b = b * (1 + veil); }
 		const max = Math.max(r, g, b), min = Math.min(r, g, b), delta = max - min;
 		let hue = 0;
 		let lightness = (max + min) / 2;
 		if (delta) { hue = 60 * (max === r ? ((g - b) / delta) % 6 : max === g ? (b - r) / delta + 2 : (r - g) / delta + 4); }
 		let saturation = delta ? delta / (1 - Math.abs(2 * lightness - 1)) : 0;
 		hue = (hue + 360) % 360;
-		if (prepared.colorize) {
-			hue = prepared.colorize.hue;
-			saturation = prepared.colorize.saturation;
-			const shift = prepared.colorize.delta;
+		if (colorize) {
+			hue = colorize.hue;
+			saturation = colorize.saturation;
+			const shift = colorize.delta;
 			lightness = shift < 0 ? lightness * (1 + shift) : lightness + (1 - lightness) * shift;
 		} else {
-			const sourceHue = hue;
-			const master = prepared.master;
-			if (master) {
-				hue = (hue + master.hue * 1 + 360) % 360;
-				saturation = Math.max(0, Math.min(1, saturation + master.saturationStep * 1));
-				lightness = Math.max(0, Math.min(1, lightness + master.lightnessStep * 1));
-			}
-			const bands = prepared.bands;
+			let turn = 0, light = 0, vivid = 0;
 			for (let bandIndex = 0; bandIndex < bands.length; bandIndex++) {
 				const band = bands[bandIndex];
-				const weight = preparedBandWeight(sourceHue, band);
+				const weight = preparedBandWeight(hue, band);
 				if (weight <= 0) { continue; }
-				hue = (hue + band.hue * weight + 360) % 360;
-				saturation = Math.max(0, Math.min(1, saturation + band.saturationStep * weight));
-				lightness = Math.max(0, Math.min(1, lightness + band.lightnessStep * weight));
+				turn += band.hue * weight;
+				light = Math.max(-1, Math.min(1, light + band.lightnessStep * weight));
+				const step = band.saturationStep * weight;
+				vivid = vivid > 0 && step > 0 ? vivid + step - vivid * step : Math.max(-1, Math.min(1, vivid + step));
 			}
+			if (light !== 0) {
+				// The lightness of a color range works on HSV: up removes
+				// saturation, down darkens in proportion to it.
+				let value = lightness + saturation * Math.min(lightness, 1 - lightness);
+				let purity = value > 0 ? 2 * (1 - lightness / value) : 0;
+				if (light > 0) { purity = purity * (1 - light); }
+				else {
+					value = value * (1 + light * purity);
+					const inverse = 1 / (purity + 1e-3), divisor = -light - inverse + 1e-3;
+					purity = divisor === 0 ? 1 : clampUnit(1 + (inverse - 1) / divisor);
+				}
+				lightness = value * (1 - purity / 2);
+				const room = Math.min(lightness, 1 - lightness);
+				saturation = room > 0 ? (value - lightness) / room : 0;
+			}
+			const base = master ? master.saturationStep : 0;
+			saturation = clampUnit(base > 0 ? saturation / (1 - base + 0.01) : saturation * (1 + base));
+			saturation = clampUnit(vivid > 0 ? saturation / (1 - vivid + 0.01) : saturation * (1 + vivid));
+			lightness = clampUnit(lightness);
+			hue = (((hue + turn + (master ? master.hue : 0)) % 360) + 360) % 360;
 		}
 		const chroma = (1 - Math.abs(2 * lightness - 1)) * saturation, x = chroma * (1 - Math.abs((hue / 60) % 2 - 1)), m = lightness - chroma / 2;
 		let red: number, green: number, blue: number;
@@ -875,10 +1272,11 @@ type LayerSnapshot = {
 	offsetX: number | undefined; offsetY: number | undefined; clipped: boolean | undefined;
 	width: number; height: number; channels: number; isFloat: boolean | undefined; typeMax: number | undefined;
 	maskCondition: Layer['maskCondition'];
+	compositing: LayerCompositing | undefined;
 	mask: Layer['rasterMask']; maskData: ArrayLike<number> | undefined;
 };
 
-type ClippingSurfaceCacheEntry = { snapshots: LayerSnapshot[]; width: number; height: number; surface: CompositeResult };
+type ClippingSurfaceCacheEntry = GroupSurfaceCacheEntry;
 const clippingSurfaceCache = new WeakMap<Layer, ClippingSurfaceCacheEntry>();
 
 function takeLayerSnapshot(layer: Layer, clippingBase = false): LayerSnapshot {
@@ -886,7 +1284,7 @@ function takeLayerSnapshot(layer: Layer, clippingBase = false): LayerSnapshot {
 		id: layer.id, data: layer.data, adjustment: layer.adjustment, visible: clippingBase ? true : layer.visible, opacity: clippingBase ? 1 : layer.opacity,
 		blendMode: clippingBase ? 'normal' : layer.blendMode, offsetX: layer.offsetX, offsetY: layer.offsetY, clipped: clippingBase ? false : layer.clipped,
 		width: layer.width, height: layer.height, channels: layer.channels, isFloat: layer.isFloat, typeMax: layer.typeMax,
-		maskCondition: layer.maskCondition,
+		maskCondition: layer.maskCondition, compositing: clippingBase ? undefined : layer.compositing,
 		mask: layer.rasterMask, maskData: layer.rasterMask?.data,
 	};
 }
@@ -898,7 +1296,7 @@ function snapshotsMatch(left: LayerSnapshot[], right: LayerSnapshot[]): boolean 
 		if (a.id !== b.id || a.data !== b.data || a.adjustment !== b.adjustment || a.visible !== b.visible || a.opacity !== b.opacity
 			|| a.blendMode !== b.blendMode || a.offsetX !== b.offsetX || a.offsetY !== b.offsetY || a.clipped !== b.clipped
 			|| a.width !== b.width || a.height !== b.height || a.channels !== b.channels || a.isFloat !== b.isFloat || a.typeMax !== b.typeMax
-			|| a.maskCondition !== b.maskCondition
+			|| a.maskCondition !== b.maskCondition || a.compositing !== b.compositing
 			|| a.mask !== b.mask || a.maskData !== b.maskData) { return false; }
 	}
 	return true;
@@ -916,29 +1314,32 @@ function materializeClippingSurfaces(layers: Layer[], canvasWidth: number, canva
 		if (base.clipped || !base.data) { output.push(base); index++; continue; }
 		let end = index + 1;
 		while (end < layers.length && layers[end].clipped) { end++; }
-		if (end === index + 1) { output.push(base); index++; continue; }
+		if (!layers.slice(index + 1, end).some(layer => layer.visible !== false && (layer.opacity ?? 1) > 0)) { output.push(base); index = end; continue; }
 		const stack = layers.slice(index, end), snapshots = stack.map((layer, stackIndex) => takeLayerSnapshot(layer, stackIndex === 0));
 		const cached = clippingSurfaceCache.get(base);
-		let surface: CompositeResult;
+		let placed: PlacedSurface;
 		if (cached && cached.width === canvasWidth && cached.height === canvasHeight && snapshotsMatch(cached.snapshots, snapshots)) {
 			compositorCacheStats.clippingHits++;
-			surface = cached.surface;
+			placed = cached;
 		} else {
 			compositorCacheStats.clippingMisses++;
-			const internalBase: Layer = { ...base, visible: true, opacity: 1, blendMode: 'normal', clipped: false };
-			surface = compositePrepared([internalBase, ...stack.slice(1)], canvasWidth, canvasHeight);
-			clippingSurfaceCache.set(base, { snapshots, width: canvasWidth, height: canvasHeight, surface });
+			const internalBase: Layer = { ...base, visible: true, opacity: 1, blendMode: 'normal', compositing: undefined, clipped: false };
+			// The clipped layers show only where the base is.
+			placed = compositeWithin(base.blendMode, [internalBase], [internalBase, ...stack.slice(1)], canvasWidth, canvasHeight, compositePrepared);
+			clippingSurfaceCache.set(base, { ...placed, snapshots, width: canvasWidth, height: canvasHeight });
 		}
+		const { surface } = placed;
+		keepSurface(clippingSurfaceCache, base, surface.data.byteLength);
 		output.push({
 			...base,
 			data: surface.data,
-			width: canvasWidth,
-			height: canvasHeight,
+			width: surface.width,
+			height: surface.height,
 			channels: surface.channels,
 			isFloat: surface.isFloat,
 			typeMax: surface.typeMax,
-			offsetX: 0,
-			offsetY: 0,
+			offsetX: placed.x,
+			offsetY: placed.y,
 			rasterMask: undefined,
 			clipped: false,
 		});
@@ -963,11 +1364,17 @@ export interface ExactRgbaComposite {
 	add_document_f32(source: Float32Array, mode: number, opacity: number, maximum: number, valueScale: number): void;
 	clip_to_u8(source: ArrayLike<number>, width: number, height: number, offsetX: number, offsetY: number, coverage: number, alphaDivisor: number): void;
 	clip_to_f32(source: Float32Array, width: number, height: number, offsetX: number, offsetY: number, coverage: number, alphaDivisor: number): void;
+	add_blended_u8(source: ArrayLike<number>, width: number, height: number, offsetX: number, offsetY: number, mode: number, opacity: number, valueScale: number, alphaDivisor: number, clipped: boolean): void;
+	add_blended_f32(source: Float32Array, width: number, height: number, offsetX: number, offsetY: number, mode: number, opacity: number, valueScale: number, alphaDivisor: number, clipped: boolean): void;
+	set_mask(data: ArrayLike<number>, width: number, height: number, channels: number, typeMax: number, offsetX: number, offsetY: number, invert: boolean): void;
+	clear_mask(): void;
 	clear_clip(): void;
 	has_clip(): boolean;
 	apply_lut(tables: Float32Array, opacity: number, clipped: boolean): void;
 	apply_hue(parameters: Float64Array, opacity: number, clipped: boolean): void;
 	finish(): void;
+	/** `compositingFlags` for the next blended layers, and the light tables they need. */
+	set_compositing(flags: number, decode: Float64Array, encode: Float64Array): void;
 	readonly covered_count: number;
 	readonly min: number;
 	readonly max: number;
@@ -986,26 +1393,26 @@ export function setExactRgbaCompositor(implementation: ExactRgbaCompositeClass |
 	exactRgba = implementation;
 }
 
-/** `blend.rs` mode numbers of the document modes. */
-const EXACT_DOCUMENT_MODES = ['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'difference', 'exclusion'];
-
-function packHueBand(band: PreparedHueBand | null): number[] {
-	return band
-		? [band.hue, band.saturationStep, band.lightnessStep, band.center, band.configured ? 1 : 0, band.a, band.b, band.c, band.d]
-		: [0, 0, 0, 0, 0, 0, 0, 0, 0];
-}
-
 /**
  * `compositePrepared`'s steps for `ExactRgbaComposite`, or null when a layer
- * needs a path it does not have: masks, clipped pixel layers, arithmetic and
- * mask modes, other channel counts or sample types, offset or partial
- * document-mode layers, and the direct adjustments.
+ * needs a path it does not have: arithmetic and mask modes, other channel
+ * counts or sample types, masks that are not bytes, and the direct adjustments.
  */
+const NO_TABLES = { decode: new Float64Array(), encode: new Float64Array() };
+
 function planExactRgba(visibleLayers: Layer[], canvasWidth: number, canvasHeight: number, outputTypeMax: number): ((target: ExactRgbaComposite) => void)[] | null {
 	const steps: ((target: ExactRgbaComposite) => void)[] = [];
 	for (let layerIndex = 0; layerIndex < visibleLayers.length; layerIndex++) {
 		const layer = visibleLayers[layerIndex];
-		if (layer.rasterMask) { return null; }
+		const mask = layer.rasterMask;
+		if (mask) {
+			const { data: maskData, width: maskWidth, height: maskHeight } = mask, channels = Math.max(1, mask.channels ?? 1);
+			if (!(maskData instanceof Uint8Array || maskData instanceof Uint8ClampedArray) || maskData.length < maskWidth * maskHeight * channels) { return null; }
+			const maskX = Math.round(mask.offsetX ?? layer.offsetX ?? 0), maskY = Math.round(mask.offsetY ?? layer.offsetY ?? 0);
+			steps.push(target => target.set_mask(maskData, maskWidth, maskHeight, channels, mask.typeMax || 255, maskX, maskY, !!mask.invert));
+		} else if (visibleLayers[layerIndex - 1]?.rasterMask) {
+			steps.push(target => target.clear_mask());
+		}
 		const offsetX = Math.round(layer.offsetX ?? 0);
 		const offsetY = Math.round(layer.offsetY ?? 0);
 		const opacity = Math.max(0, Math.min(1, layer.opacity ?? 1));
@@ -1015,15 +1422,10 @@ function planExactRgba(visibleLayers: Layer[], canvasWidth: number, canvasHeight
 			const prepared = prepareAdjustment(layer.adjustment, outputTypeMax);
 			let apply: (target: ExactRgbaComposite) => void;
 			if (prepared.kind === 'lut') {
-				const tables = new Float32Array(768);
-				prepared.tables.forEach((table, index) => tables.set(table, index * 256));
+				const { tables } = prepared;
 				apply = target => target.apply_lut(tables, opacity, clipped);
 			} else if (prepared.kind === 'hue') {
-				const colorize = prepared.colorize;
-				const parameters = Float64Array.from([
-					colorize ? 1 : 0, colorize?.hue ?? 0, colorize?.saturation ?? 0, colorize?.delta ?? 0,
-					prepared.master ? 1 : 0, ...packHueBand(prepared.master), ...prepared.bands.flatMap(packHueBand),
-				]);
+				const parameters = packHueAdjustment(prepared);
 				apply = target => target.apply_hue(parameters, opacity, clipped);
 			} else { return null; }
 			// A clipped layer without a clipping base is skipped; adjustments
@@ -1033,20 +1435,32 @@ function planExactRgba(visibleLayers: Layer[], canvasWidth: number, canvasHeight
 		}
 		const data = layer.data;
 		const bytes = data instanceof Uint8Array || data instanceof Uint8ClampedArray;
-		if (!(bytes || data instanceof Float32Array) || layer.channels !== 4 || clipped
+		if (!(bytes || data instanceof Float32Array) || layer.channels !== 4
 			|| data.length !== layer.width * layer.height * 4) { return null; }
 		const { width, height } = layer;
-		if (mode === 'normal') {
+		const flags = compositingFlags(layer.compositing), plain = !mask && !clipped && !flags;
+		if (mode === 'normal' && plain) {
 			const valueScale = outputTypeMax / (layer.typeMax || outputTypeMax), alphaDivisor = layer.typeMax || 255;
 			steps.push(bytes
 				? target => target.add_normal_u8(data, width, height, offsetX, offsetY, opacity, valueScale, alphaDivisor)
 				: target => target.add_normal_f32(data as Float32Array, width, height, offsetX, offsetY, opacity, valueScale, alphaDivisor));
-		} else if (DOCUMENT_MODES.has(mode) && offsetX === 0 && offsetY === 0 && width === canvasWidth && height === canvasHeight) {
-			const maximum = layer.typeMax || outputTypeMax, valueScale = outputTypeMax / maximum, modeId = EXACT_DOCUMENT_MODES.indexOf(mode);
+		} else if (plain && DOCUMENT_MODE_NUMBERS.has(mode) && offsetX === 0 && offsetY === 0 && width === canvasWidth && height === canvasHeight) {
+			const maximum = layer.typeMax || outputTypeMax, valueScale = outputTypeMax / maximum, modeId = DOCUMENT_MODE_NUMBERS.get(mode)!;
 			steps.push(bytes
 				? target => target.add_document_u8(data, modeId, opacity, maximum, valueScale)
 				: target => target.add_document_f32(data as Float32Array, modeId, opacity, maximum, valueScale));
+		} else if (DOCUMENT_MODE_NUMBERS.has(mode)) {
+			const valueScale = outputTypeMax / (layer.typeMax || outputTypeMax), alphaDivisor = layer.typeMax || 255, modeId = DOCUMENT_MODE_NUMBERS.get(mode)!;
+			steps.push(target => {
+				if (clipped && !target.has_clip()) { return; }
+				const { decode, encode } = flags ? getLightTables() : NO_TABLES;
+				target.set_compositing(flags, decode, encode);
+				if (bytes) { target.add_blended_u8(data, width, height, offsetX, offsetY, modeId, opacity, valueScale, alphaDivisor, clipped); }
+				else { target.add_blended_f32(data as Float32Array, width, height, offsetX, offsetY, modeId, opacity, valueScale, alphaDivisor, clipped); }
+			});
 		} else { return null; }
+		// Layers clipped to the same base share its surface.
+		if (clipped) { continue; }
 		// `layerAlphaSurface` of this layer when the next one clips to it.
 		if (visibleLayers[layerIndex + 1]?.clipped) {
 			const coverage = 1 * Math.max(0, Math.min(1, layer.opacity ?? 1)), alphaDivisor = layer.typeMax || 255;
@@ -1110,11 +1524,11 @@ function compositePrepared(layers: Layer[], canvasWidth: number, canvasHeight: n
 		const opacity = Math.max(0, Math.min(1, layer.opacity ?? 1));
 		const mode = BLEND_MODE_IDS.has(layer.blendMode ?? 'normal') ? (layer.blendMode ?? 'normal') : 'normal';
 		const arithmetic = ARITHMETIC_MODES.has(mode);
-		const documentBlend = DOCUMENT_MODES.has(mode);
-		const isMask = mode === 'mask';
+		const documentBlend = DOCUMENT_MODE_NUMBERS.has(mode);
+		const isMask = mode === 'mask', wholeColor = WHOLE_COLOR_MODES.has(mode);
 		const xStart = Math.max(0, offsetX), yStart = Math.max(0, offsetY);
 		const xEnd = Math.min(canvasWidth, offsetX + layer.width), yEnd = Math.min(canvasHeight, offsetY + layer.height);
-		const clipSurface = layer.clipped ? clippingBase : null;
+		const clipSurface = layer.clipped ? clippingBase : null, flags = compositingFlags(layer.compositing);
 
 		if (layer.clipped && !clipSurface) { continue; }
 		if (layer.kind === 'adjustment' && layer.adjustment) {
@@ -1134,9 +1548,9 @@ function compositePrepared(layers: Layer[], canvasWidth: number, canvasHeight: n
 			}
 			continue;
 		}
-		if (mode === 'normal' && !layer.rasterMask && !layer.clipped) {
+		if (mode === 'normal' && !layer.rasterMask && !layer.clipped && !flags) {
 			coveredCount = compositeNormalLayerFast(layer, data, covered, outChannels, canvasWidth, xStart, yStart, xEnd, yEnd, offsetX, offsetY, opacity, coveredCount, outputTypeMax);
-		} else if (documentBlend && outChannels === 4 && layer.channels === 4 && !layer.rasterMask && !layer.clipped
+		} else if (documentBlend && outChannels === 4 && layer.channels === 4 && !layer.rasterMask && !layer.clipped && !flags
 			&& offsetX === 0 && offsetY === 0 && layer.width === canvasWidth && layer.height === canvasHeight) {
 			coveredCount = compositeDocumentLayerFast(layer, data, covered, mode, opacity, coveredCount, outputTypeMax);
 		} else {
@@ -1180,12 +1594,19 @@ function compositePrepared(layers: Layer[], canvasWidth: number, canvasHeight: n
 						coveredCount += coverInvalidPixel(data, covered, pixel, di, outChannels);
 						continue;
 					}
-					const sourceAlpha = ownAlpha * clippedAlpha;
+					let sourceAlpha = ownAlpha * clippedAlpha;
 					if (sourceAlpha <= 0) { continue; }
 					const destinationAlpha = covered[pixel];
-					const outputAlpha = sourceAlpha + destinationAlpha * (1 - sourceAlpha);
+					if (!destinationAlpha && flags & 4) { continue; }
+					if (flags & 8) { sourceAlpha = legacyWeight(sourceAlpha, pixelAlphaAt(layer, (ly * layer.width + lx) * layer.channels), destinationAlpha); }
+					const outputAlpha = flags & 4 ? destinationAlpha : sourceAlpha + destinationAlpha * (1 - sourceAlpha);
 					const colorChannels = outChannels === 4 ? 3 : outChannels;
-					for (let c = 0; c < colorChannels; c++) {
+					const second = colorChannels < 3 ? 0 : 1;
+					if (flags && destinationAlpha > 0) {
+						compositeWithLight(data, di, outChannels, [src[0], src[second], src[2 * second]], mode, flags, sourceAlpha, destinationAlpha, outputTypeMax);
+					} else if (wholeColor && destinationAlpha > 0) {
+						compositeWholeColor(data, di, [src[0], src[second], src[2 * second]], outChannels, mode, sourceAlpha, destinationAlpha, outputAlpha, outputTypeMax);
+					} else for (let c = 0; c < colorChannels; c++) {
 						const s = src[c], below = data[di + c];
 						data[di + c] = compositeDocumentChannel(
 							below, s, mode, sourceAlpha, destinationAlpha, outputAlpha, outputTypeMax);
@@ -1235,41 +1656,48 @@ export function isPassThroughGroup(layer: Layer): boolean {
 }
 
 /**
- * Whether a pass-through group composites exactly like its children placed
- * directly in the parent stack. Opacity below one, a group mask or clipping
- * across the group boundary need the backdrop-aware form, which stays
- * approximated by an isolated surface.
+ * Whether a pass-through group acts on what lies below it. Clipping across the
+ * group boundary makes it an isolated group, as in Photoshop.
  */
-function flattensPassThrough(group: Layer, next: Layer | undefined, children: Layer[] | undefined): boolean {
-	return isPassThroughGroup(group) && (group.blendMode || 'normal') === 'normal' && (group.opacity ?? 1) >= 1
-		&& group.visible !== false && !group.rasterMask && !group.clipped && !next?.clipped && !children?.[0]?.clipped;
+function passesThrough(group: Layer, next: Layer | undefined, children: Layer[] | undefined): boolean {
+	return isPassThroughGroup(group) && (group.blendMode || 'normal') === 'normal'
+		&& group.visible !== false && !group.clipped && !next?.clipped && !children?.[0]?.clipped;
 }
 
-const passThroughMoves = new WeakMap<Layer, { parentId: string | undefined; dx: number; dy: number; layer: Layer }>();
+/** With Normal layers alone, an isolated group gives the same result for less work. */
+function dependsOnBackdrop(child: Layer): boolean {
+	return !child.clipped && (child.kind === 'adjustment' || !!child.mixesBackdrop || (child.blendMode || 'normal') !== 'normal');
+}
+
+const passThroughCopies = new WeakMap<Layer, Layer>();
+
+/**
+ * A changed copy of a layer. The same object comes back while the layer lives,
+ * so group and clipping surface caches (keyed by layer object) keep hitting,
+ * and it follows edits, which change the layer in place.
+ */
+function copyWith(layer: Layer, dx: number, dy: number, changes: Partial<Layer>, copies = passThroughCopies): Layer {
+	const mask = layer.rasterMask, previous = copies.get(layer);
+	let rasterMask: Layer['rasterMask'] = mask && {
+		...mask, offsetX: (mask.offsetX ?? layer.offsetX ?? 0) + dx, offsetY: (mask.offsetY ?? layer.offsetY ?? 0) + dy,
+	};
+	const last = previous?.rasterMask;
+	if (rasterMask && last && Object.entries({ ...last, ...rasterMask }).every(([key, value]) => last[key as keyof typeof last] === value)) { rasterMask = last; }
+	const copy = { ...layer, offsetX: (layer.offsetX || 0) + dx, offsetY: (layer.offsetY || 0) + dy, rasterMask, ...changes };
+	if (previous) { return Object.assign(previous, copy); }
+	copies.set(layer, copy);
+	return copy;
+}
 
 function moveIntoParent(layer: Layer, parentId: string | undefined, dx: number, dy: number): Layer {
-	if ((layer.parentId || undefined) === parentId && !dx && !dy) { return layer; }
-	// Reuse the moved object while the source layer is unchanged, so group and
-	// clipping surface caches (keyed by layer object) keep hitting.
-	const cached = passThroughMoves.get(layer);
-	if (cached && cached.parentId === parentId && cached.dx === dx && cached.dy === dy) { return cached.layer; }
-	const moved: Layer = {
-		...layer, parentId,
-		offsetX: (layer.offsetX || 0) + dx, offsetY: (layer.offsetY || 0) + dy,
-		rasterMask: layer.rasterMask ? {
-			...layer.rasterMask,
-			offsetX: (layer.rasterMask.offsetX ?? layer.offsetX ?? 0) + dx,
-			offsetY: (layer.rasterMask.offsetY ?? layer.offsetY ?? 0) + dy,
-		} : undefined,
-	};
-	passThroughMoves.set(layer, { parentId, dx, dy, layer: moved });
-	return moved;
+	return (layer.parentId || undefined) === parentId && !dx && !dy ? layer : copyWith(layer, dx, dy, { parentId, mixesBackdrop: false });
 }
 
 /**
- * Replace every pass-through group that can be flattened exactly by its
- * children, re-parented in its place: their blend modes and adjustments then
- * act on everything below the group, as they do in the source application.
+ * Replace every opaque pass-through group by its children, re-parented in its
+ * place: their blend modes and adjustments then act on everything below the
+ * group, as they do in the source application. A group with partial opacity or
+ * a mask stays and is marked `mixesBackdrop`, if that makes a difference.
  * Group offsets are folded into the moved children. Returns the input array
  * when the stack has no pass-through group.
  */
@@ -1288,8 +1716,20 @@ export function resolvePassThroughGroups(layers: Layer[]): Layer[] {
 			const node = siblings[index], id = node.id;
 			const expandable = node.kind === 'group' && !!id && !ancestors.has(id);
 			const nextAncestors = expandable ? new Set(ancestors).add(id as string) : ancestors;
-			if (expandable && flattensPassThrough(node, siblings[index + 1], childrenOf.get(id))) {
-				visit(id, targetParent, dx + (node.offsetX || 0), dy + (node.offsetY || 0), nextAncestors);
+			if (expandable && passesThrough(node, siblings[index + 1], childrenOf.get(id))) {
+				const childX = dx + (node.offsetX || 0), childY = dy + (node.offsetY || 0);
+				if ((node.opacity ?? 1) >= 1 && !node.rasterMask) {
+					visit(id, targetParent, childX, childY, nextAncestors);
+					continue;
+				}
+				const at = output.length;
+				// Its offset moves its children and mask, not the mixed surface.
+				output.push(copyWith(node, dx, dy, { parentId: targetParent, offsetX: 0, offsetY: 0, mixesBackdrop: true }));
+				visit(id, id, childX, childY, nextAncestors);
+				if (output.slice(at + 1).some(child => child.parentId === id && dependsOnBackdrop(child))) { continue; }
+				output.length = at;
+				output.push(moveIntoParent(node, targetParent, dx, dy));
+				visit(id, id, 0, 0, nextAncestors);
 				continue;
 			}
 			output.push(moveIntoParent(node, targetParent, dx, dy));

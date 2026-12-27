@@ -15,18 +15,26 @@
 use scientific_image_decoders as core;
 use wasm_bindgen::prelude::*;
 
+/// Replace the instance by a fresh one: a crash can leave it in a bad state, and
+/// memory it once grew to is never given back. Objects that are still alive are
+/// lost. This makes wasm-bindgen emit what that takes; the build then has the
+/// bindings do it at once (`finishBindings` in `scripts/strip-wasm-names.mjs`).
+#[wasm_bindgen]
+pub fn reset_instance() {
+    wasm_bindgen::handler::schedule_reinit();
+}
+
 /// The decoded image, shaped so `assembleDecoded` in
 /// `media/modules/wasm-decoders.ts` can read it unchanged.
 ///
-/// It is deliberately NARROWER than the main module's `DecodedArray`: JPEG XL
-/// always arrives here as f32 samples (`sample_kind` 0) built inside the
-/// decoder, so the u8/u16 carriers and the zero-copy `can_reuse_source` path —
-/// which exist for formats whose bytes are already a JavaScript TypedArray —
-/// have nothing to do. Exposing stubs for them would only invite a caller to
-/// believe in a fast path that is not there.
+/// It is deliberately NARROWER than the main module's `DecodedArray`: the
+/// zero-copy `can_reuse_source` path exists for formats whose bytes are already
+/// a JavaScript TypedArray and has nothing to do here. Exposing a stub for it
+/// would only invite a caller to believe in a fast path that is not there.
 #[wasm_bindgen]
 pub struct JxlDecoded {
     inner: core::DecodedArray,
+    display_profile: Vec<u8>,
 }
 
 #[wasm_bindgen]
@@ -63,7 +71,7 @@ impl JxlDecoded {
     pub fn source_numeric_type(&self) -> String {
         self.inner.source_numeric_type()
     }
-    /// Always 0 (f32) — see the note on the struct.
+    /// 0 = f32, 1 = u8, 2 = u16: which of the takers below holds the samples.
     #[wasm_bindgen(getter)]
     pub fn sample_kind(&self) -> u32 {
         self.inner.sample_kind()
@@ -104,21 +112,78 @@ impl JxlDecoded {
             .take_data_as_f32()
             .map_err(|e| JsValue::from_str(e.message()))
     }
+
+    pub fn take_data_as_u8(&mut self) -> Result<Vec<u8>, JsValue> {
+        self.inner
+            .take_data_as_u8()
+            .map_err(|e| JsValue::from_str(e.message()))
+    }
+
+    pub fn take_data_as_u16(&mut self) -> Result<Vec<u16>, JsValue> {
+        self.inner
+            .take_data_as_u16()
+            .map_err(|e| JsValue::from_str(e.message()))
+    }
+
+    /// The ICC profile to show the samples with, empty for sRGB. One-shot.
+    pub fn take_display_profile(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.display_profile)
+    }
+
+    /// Hands f32 samples of a DICOM file over as the u8 or u16 it stores when
+    /// every value allows it; changes `sample_kind`, so call it before reading
+    /// that.
+    pub fn narrow_integers(&mut self) -> bool {
+        self.inner.narrow_integers()
+    }
 }
 
+/// A standalone `.jxl`; `options_json` selects the frame and channel, see
+/// `decode_jxl_plane` in the core crate.
 #[wasm_bindgen]
-pub fn decode_jxl_fast(data: &[u8]) -> Result<JxlDecoded, JsValue> {
+pub fn decode_jxl_plane(data: &[u8], options_json: &str) -> Result<JxlDecoded, JsValue> {
     #[cfg(feature = "console_error_panic_hook")]
     console_error_panic_hook::set_once();
-    core::decode_jxl_fast(data)
-        .map(|inner| JxlDecoded { inner })
+    core::decode_jxl_plane(data, options_json)
+        .map(|plane| JxlDecoded {
+            inner: plane.image,
+            display_profile: plane.display_profile,
+        })
         .map_err(|e| JsValue::from_str(e.message()))
 }
 
 #[wasm_bindgen]
 pub fn decode_dicom_fast(data: &[u8], frame_index: u32) -> Result<JxlDecoded, JsValue> {
-    core::decode_dicom_fast(data, frame_index)
-        .map(|inner| JxlDecoded { inner })
+    dicom_result(core::decode_dicom_fast(data, frame_index))
+}
+
+/// `decode_dicom_fast` on a partially read file; see `decode_nd2_ranged` in
+/// `wasm/tiff-decoder`.
+#[wasm_bindgen]
+pub fn decode_dicom_ranged(
+    blob: &[u8],
+    offsets: &[f64],
+    lengths: &[u32],
+    file_size: f64,
+    options_json: &str,
+) -> Result<JxlDecoded, JsValue> {
+    dicom_result(core::decode_dicom_ranged(
+        blob,
+        offsets,
+        lengths,
+        file_size,
+        options_json,
+    ))
+}
+
+fn dicom_result(
+    result: Result<core::DecodedArray, core::DecodeError>,
+) -> Result<JxlDecoded, JsValue> {
+    result
+        .map(|inner| JxlDecoded {
+            inner,
+            display_profile: Vec::new(),
+        })
         .map_err(|e| JsValue::from_str(e.message()))
 }
 
@@ -131,6 +196,11 @@ pub struct TiffResult {
 
 #[wasm_bindgen]
 impl TiffResult {
+    /// See `core::TiffResult::incomplete_json`.
+    #[wasm_bindgen(getter)]
+    pub fn incomplete_json(&self) -> String {
+        self.inner.incomplete_json()
+    }
     #[wasm_bindgen(getter)]
     pub fn width(&self) -> u32 {
         self.inner.width()

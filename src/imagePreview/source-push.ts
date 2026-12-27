@@ -39,13 +39,35 @@ export function canPushSource(resource: vscode.Uri): boolean {
 
 /** Probe a local file before committing to a whole-file push. */
 export async function readLocalPrefix(resource: vscode.Uri, length: number): Promise<Uint8Array | undefined> {
+	return withLocalFile(resource, read => read(0, length));
+}
+
+/** Opens a local file for reads of a few of its bytes; undefined for any other resource. */
+export async function withLocalFile<T>(
+	resource: vscode.Uri,
+	use: (read: (offset: number, length: number) => Promise<Uint8Array>) => Promise<T>,
+): Promise<T | undefined> {
 	const fs = nodeFs();
 	if (!fs || resource.scheme !== 'file') { return; }
 	const file = await fs.promises.open(resource.fsPath, 'r');
 	try {
-		const prefix = new Uint8Array(length);
-		const { bytesRead } = await file.read(prefix, 0, length, 0);
-		return prefix.subarray(0, bytesRead);
+		return await use(async (offset, length) => {
+			const bytes = new Uint8Array(length);
+			const { bytesRead } = await file.read(bytes, 0, length, offset);
+			return bytes.subarray(0, bytesRead);
+		});
+	} finally { await file.close(); }
+}
+
+/** The last `length` bytes of a local file, or undefined for one that is shorter or not local. */
+export async function readLocalEnd(resource: vscode.Uri, length: number): Promise<Uint8Array | undefined> {
+	const fs = nodeFs();
+	if (!fs || resource.scheme !== 'file') { return; }
+	const file = await fs.promises.open(resource.fsPath, 'r');
+	try {
+		const { size } = await file.stat();
+		const end = new Uint8Array(length);
+		return size >= length && (await file.read(end, 0, length, size - length)).bytesRead === length ? end : undefined;
 	} finally { await file.close(); }
 }
 
@@ -67,7 +89,7 @@ export async function pushSource(
 	// Smaller messages let these decoders and the UI start sooner. Keep
 	// message counts bounded on larger files. EXR regressed with this split.
 	const smallChunks = size >= 24 * MIB && size <= 128 * MIB
-		&& /\.(?:tiff?|tf2|tf8|btf|geotiff|npy|pfm|tga)$/i.test(resource.fsPath);
+		&& /\.(?:tiff?|tf2|tf8|btf|geotiff|svs|qptiff|scn|stk|lsm|npy|pfm|tga)$/i.test(resource.fsPath);
 	const chunkBytes = smallChunks ? MIB / 2 : size >= 96 * MIB ? 2 * MIB : 8 * MIB;
 	let offset = start;
 	try {
@@ -97,6 +119,77 @@ export async function pushSource(
 		if (isCurrent()) {
 			void webview.postMessage({ type: 'sourceChunk', token, offset, error: error instanceof Error ? error.message : String(error) });
 		}
+	}
+}
+
+/** Pieces of a pushed byte range, and how many may await delivery at once. */
+const RANGE_PIECE_BYTES = MIB;
+const RANGE_PIECES_IN_FLIGHT = 4;
+
+/**
+ * Posts bytes `offset..offset + length` of `resource` (which must still be
+ * `size` bytes long) as `sourceRangeChunk` messages tagged with `token` and
+ * `id`, in file order: 1 MB pieces, at most four awaiting delivery. Each
+ * piece's buffer is detached once VS Code has taken it, so the extension
+ * host keeps none of the bytes. Stops quietly once `isCurrent` turns false;
+ * any failure is posted as a chunk with an `error`, after which the viewer
+ * reads the whole file instead.
+ */
+export async function pushSourceRange(
+	webview: vscode.Webview,
+	resource: vscode.Uri,
+	size: number,
+	token: string,
+	id: number,
+	offset: number,
+	length: number,
+	isCurrent: () => boolean,
+): Promise<void> {
+	const fs = nodeFs();
+	const end = offset + length;
+	let at = offset;
+	const inFlight: Array<Promise<boolean>> = [];
+	try {
+		if (!fs) { throw new Error('no filesystem access'); }
+		const handle = await fs.promises.open(resource.fsPath, 'r');
+		try {
+			if ((await handle.stat()).size !== size) { throw new Error('the file changed since it was opened'); }
+			while (at < end && isCurrent()) {
+				const bytes = new Uint8Array(Math.min(RANGE_PIECE_BYTES, end - at));
+				for (let filled = 0; filled < bytes.length;) {
+					const { bytesRead } = await handle.read(bytes, filled, bytes.length - filled, at + filled);
+					if (bytesRead === 0) { throw new Error('the file shrank while it was read'); }
+					filled += bytesRead;
+				}
+				if (!isCurrent()) { return; }
+				if (inFlight.length >= RANGE_PIECES_IN_FLIGHT && !await inFlight.shift()) {
+					throw new Error('the viewer took no more pieces');
+				}
+				inFlight.push(postDetached(webview, { type: 'sourceRangeChunk', token, id, offset: at, bytes }, bytes.buffer));
+				at += bytes.length;
+			}
+		} finally {
+			await handle.close();
+		}
+		await Promise.all(inFlight);
+	} catch (error) {
+		await Promise.all(inFlight);
+		if (isCurrent()) {
+			void webview.postMessage({ type: 'sourceRangeChunk', token, id, offset: at, error: error instanceof Error ? error.message : String(error) });
+		}
+	}
+}
+
+/** Posts `message`, then frees `buffer`, which VS Code has serialized by then. */
+async function postDetached(webview: vscode.Webview, message: unknown, buffer: ArrayBuffer): Promise<boolean> {
+	try {
+		return await webview.postMessage(message);
+	} catch {
+		return false;
+	} finally {
+		// Without this the garbage collector frees the piece only seconds later.
+		const detachable = buffer as ArrayBuffer & { detached?: boolean; transfer?: (length: number) => ArrayBuffer };
+		if (!detachable.detached) { detachable.transfer?.(0); }
 	}
 }
 

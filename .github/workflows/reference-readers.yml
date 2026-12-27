@@ -1,0 +1,41 @@
+name: Reference readers
+
+# Every decoder against the Python readers of its format, sample by sample.
+on:
+  push:
+    branches: [ main, develop, 'dev-*' ]
+    paths: &decoders
+      - 'crates/**'
+      - 'wasm/**'
+      - 'media/**'
+      - 'shared/**'
+      - 'scripts/differential/**'
+      - 'package-lock.json'
+      - '.github/workflows/reference-readers.yml'
+  pull_request:
+    branches: [ main, 'dev-*' ]
+    paths: *decoders
+  schedule:
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
+
+jobs:
+  compare:
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: scripts/differential/requirements.txt
+      - run: npm ci
+      - run: npm run compile:quick
+      - run: python -m pip install -r scripts/differential/requirements.txt
+      - run: python scripts/differential/make.py "$RUNNER_TEMP/corpus"
+      - run: node scripts/differential/compare.mjs "$RUNNER_TEMP/corpus" --table "$GITHUB_STEP_SUMMARY"

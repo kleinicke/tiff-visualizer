@@ -1,6 +1,6 @@
 /** Shared, format-neutral description of a layered creative document. */
 
-import type { LayerAdjustment } from './layer-compositor.js';
+import type { LayerAdjustment, LayerCompositing } from './layer-compositor.js';
 
 export type LayerSupportState = 'native' | 'cached-raster' | 'approximate' | 'inspect-only' | 'unsupported';
 
@@ -37,17 +37,18 @@ export interface LayeredDocumentSummary {
 	layerCount: number;
 	/**
 	 * Layers that will carry pixels once the editable layers are decoded,
-	 * known from the structure alone (PSD/PSB, before their layer decode).
+	 * known from the structure alone.
 	 */
 	rasterLayerCount?: number;
 	root: LayerNodeSummary[];
 	warnings: string[];
-	reconstruction?: {
-		available: boolean;
-		meanAbsoluteError?: number;
-		maxAbsoluteError?: number;
-		differentPixelRatio?: number;
-	};
+	/**
+	 * The file was saved without its flattened image: what it holds instead is
+	 * a placeholder or a thumbnail, and the picture is the composited layers.
+	 */
+	compositeMissing?: boolean;
+	/** How the composited layers compare with the flattened image, over sampled pixels. */
+	reconstruction?: { differentPixelRatio: number; maximumDifference: number };
 }
 
 export type LayeredPixelArray = Uint8Array | Uint8ClampedArray | Uint16Array | Float32Array | Float64Array;
@@ -71,6 +72,8 @@ export interface LayeredRasterAsset {
 	opacity: number;
 	visible: boolean;
 	blendMode: string;
+	/** How a GIMP layer meets the ones below; absent for the usual blending of stored values. */
+	compositing?: LayerCompositing;
 	groupPath: string[];
 	groupIds: string[];
 	support: LayerSupportState;
@@ -102,5 +105,8 @@ export interface DecodedLayeredPreview {
 	formatType: LayeredDocumentFormat;
 	document: LayeredDocumentSummary;
 	metadata: Record<string, string | number | boolean>;
+	/** The ICC profile of `data` and the layers, and the components it describes (1 gray, 3 RGB). */
+	iccProfile?: Uint8Array;
+	iccChannels?: 1 | 3;
 	decodeTimings?: { name: string; durationMs: number }[];
 }

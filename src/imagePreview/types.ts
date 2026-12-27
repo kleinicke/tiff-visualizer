@@ -6,6 +6,8 @@ import type { AutomationArguments, AutomationOperation } from '../../shared/view
 export type LayerExportFormat = 'png' | 'ora' | 'xcf' | 'kra' | 'psd';
 export interface LayerExportOption {
 	format: LayerExportFormat;
+	/** Appends the intensity color bar beside the image. */
+	colorBar?: boolean;
 	label: string;
 	description: string;
 	detail: string;
@@ -48,6 +50,8 @@ export interface IImagePreviewManager {
 	getComparisonBase(): vscode.Uri | undefined;
 	setResourceFormatHint(uri: vscode.Uri, formatHint: string): void;
 	getResourceFormatHint(uri: vscode.Uri): string | undefined;
+	/** Set the hint from the file's first bytes where its name is wrong or unknown. */
+	identifyResource(uri: vscode.Uri): Promise<void>;
 	updateAllPreviews(): void;
 	refreshActiveMode(): void;
 }
@@ -60,7 +64,6 @@ export interface IImagePreview extends IViewerCommandTarget {
 	setImageSize(size: string): void;
 	getImageSize(): string | undefined;
 	setImageZoom(zoom: any): void;
-	readonly isTiff: boolean;
 	zoomIn(): void;
 	zoomOut(): void;
 	copyImage(): void;
@@ -68,9 +71,15 @@ export interface IImagePreview extends IViewerCommandTarget {
 	automate(operation: AutomationOperation, args?: AutomationArguments): Promise<unknown>;
 	resetZoom(): void;
 	getLayerExportCompatibility(): Promise<LayerExportOption[] | undefined>;
-	exportLayerDocument(format: LayerExportFormat): Promise<LayerExportResult | undefined>;
+	exportLayerDocument(format: LayerExportFormat, colorBar?: boolean): Promise<LayerExportResult | undefined>;
 	startComparison(peerUri: vscode.Uri): void;
 	updateStatusBar(): void;
+	/** The range Auto mode draws this image over; undefined until its statistics are known. */
+	readonly imageRange: { min: number; max: number } | undefined;
+	/** Asks the viewer for the range without outliers, which then becomes the manual one. */
+	applyRobustRange(): void;
+	/** Resolves with the range once Auto mode has measured it, or undefined when that takes too long. */
+	measuredImageRange(): Promise<{ min: number; max: number } | undefined>;
 	readonly imageCollection: readonly vscode.Uri[];
 	getCurrentImage(): vscode.Uri;
 	addToImageCollection(uri: vscode.Uri): Promise<boolean>;
@@ -89,4 +98,5 @@ export interface IImagePreview extends IViewerCommandTarget {
 	toggleChannels(): void;
 	toggleCells(): void;
 	toggleScaleBar(): void;
+	toggleColorBar(): void;
 }

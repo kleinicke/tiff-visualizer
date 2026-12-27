@@ -1,7 +1,9 @@
 import { test, expect } from '@playwright/test';
 import { buildSync } from 'esbuild';
 import http from 'http';
+import type { AddressInfo } from 'net';
 import path from 'path';
+import { expectGimpResults, expectGroupParity, expectPhotoshopResults } from './photoshop-results';
 
 // Headless CI runners (GitHub ubuntu-latest) have no usable WebGPU: with
 // --enable-unsafe-webgpu they still hand out an adapter, then Dawn fails at
@@ -260,6 +262,17 @@ test('WebGPU preserves every filter, groups, masks, clipping, numeric types, and
 			} catch (error) {
 				output.push({ name: 'nan-propagation-and-display', ok: false, error: error instanceof Error ? error.message : String(error) });
 			} finally { nan.dispose(); }
+			const labels = new Compositor(), labelSettings = { ...settings, displayColormap: 'labels' };
+			const labelLayer = (data: Uint8Array | Uint16Array, typeMax: number) => [
+				{ id: 'labels', kind: 'raster', data, width: 4, height: 1, channels: 1, typeMax, visible: true, opacity: 1, blendMode: 'normal' },
+			];
+			try {
+				await labels.render(labelLayer(new Uint8Array([0, 3, 100, 255]), 255), 4, 1, 1, labelSettings, { r: 255, g: 0, b: 255 }, true);
+				const large = labels.unsupportedReason(labelLayer(new Uint16Array([0, 3, 255, 40000]), 65535), labelSettings, 4, 1);
+				output.push({ name: 'label-colors', ok: !!large, error: 'large label numbers need 32-bit surfaces' });
+			} catch (error) {
+				output.push({ name: 'label-colors', ok: false, error: error instanceof Error ? error.message : String(error) });
+			} finally { labels.dispose(); }
 			return output;
 		});
 		for (const result of results) { skipWhenGpuDied(result.error); }
@@ -267,6 +280,51 @@ test('WebGPU preserves every filter, groups, masks, clipping, numeric types, and
 	} finally {
 		await new Promise<void>(resolve => server.close(() => resolve()));
 	}
+});
+
+test('WebGPU adjustments and blend modes give what Photoshop gives', async ({ page }) => {
+	const server = http.createServer((_request, response) => {
+		response.setHeader('Content-Type', 'text/html');
+		response.end('<!doctype html><meta charset="utf-8">');
+	});
+	await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+	try {
+		await page.goto(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+		test.skip(!(await hasWebGpuAdapter(page)), 'This runner exposes no WebGPU adapter');
+		const error = await expectPhotoshopResults(page, 'webgpu-layer-compositor', 'WebGPULayerCompositor');
+		skipWhenGpuDied(error);
+		expect(error).toBeUndefined();
+	} finally { server.close(); }
+});
+
+test('WebGPU composites groups like the TypeScript compositor', async ({ page }) => {
+	const server = http.createServer((_request, response) => {
+		response.setHeader('Content-Type', 'text/html');
+		response.end('<!doctype html><meta charset="utf-8">');
+	});
+	await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+	try {
+		await page.goto(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+		test.skip(!(await hasWebGpuAdapter(page)), 'This runner exposes no WebGPU adapter');
+		const error = await expectGroupParity(page, 'webgpu-layer-compositor', 'WebGPULayerCompositor');
+		skipWhenGpuDied(error);
+		expect(error).toBeUndefined();
+	} finally { server.close(); }
+});
+
+test('WebGPU blends GIMP layers as GIMP does', async ({ page }) => {
+	const server = http.createServer((_request, response) => {
+		response.setHeader('Content-Type', 'text/html');
+		response.end('<!doctype html><meta charset="utf-8">');
+	});
+	await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+	try {
+		await page.goto(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+		test.skip(!(await hasWebGpuAdapter(page)), 'This runner exposes no WebGPU adapter');
+		const error = await expectGimpResults(page, 'webgpu-layer-compositor', 'WebGPULayerCompositor');
+		skipWhenGpuDied(error);
+		expect(error).toBeUndefined();
+	} finally { server.close(); }
 });
 
 test('WebGPU renders a native 5000×5000 byte document within the interactive backend budget', async ({ page }) => {

@@ -13,6 +13,7 @@
 
 <style>
   .context-menu-heading { padding: 7px 10px 3px; font-size: 10px; font-weight: 600; opacity: .65; }
+  .context-menu-shortcut { float: right; margin-left: 24px; font: inherit; font-size: 11px; opacity: .6; }
   .context-menu-heading:not(:first-child) { border-top: 1px solid var(--vscode-widget-border, #80808040); margin-top: 4px; }
   .context-menu-shortcut { float: right; margin-left: 24px; font: inherit; font-size: 11px; opacity: .6; }
 </style>

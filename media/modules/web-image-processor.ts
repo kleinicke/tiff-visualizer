@@ -5,8 +5,10 @@ import { NormalizationHelper, ImageRenderer, ImageStatsCalculator } from './norm
 import type { SettingsManager, ImageSettings } from './settings-manager.js';
 import { DecodeWorkerClient } from './decode-worker-client.js';
 import { decodeBmp24 } from './bmp-fast.js';
+import { decodeBmpLocal } from './main-thread-decode.js';
+import { extensionOf } from './format-registry.js';
 import { findWebpExifBlob } from './tiff-tag-utils.js';
-import { extractExifTagsFromBlob } from './tiff-wasm-wrapper.js';
+import { exifOrientation } from './exif-orientation.js';
 import type { Stats } from './types.js';
 import { decodeStraightAlpha } from './straight-alpha-decode.js';
 
@@ -16,15 +18,17 @@ type VsCodeApi = { postMessage: (msg: any) => any };
  * Web Image Processor for TIFF Visualizer.
  * Handles native browser formats: WebP, AVIF, BMP, ICO.
  *
- * All formats are decoded via the browser's Image element and canvas.getImageData(),
- * which always returns 4-channel RGBA regardless of the source color space.
+ * BMPs are read here: 24-bit rows directly (bmp-fast.ts), other layouts in Rust
+ * on the decode worker. The other formats, and BMPs with a colour profile, are
+ * decoded via the browser's Image element and canvas.getImageData(), which
+ * always returns 4-channel RGBA regardless of the source color space.
  * We scan the alpha channel to detect whether the image actually carries
  * transparency so the pixel inspector only shows α: when meaningful.
  */
-/** The PNG-encoded entry of an ICO file with the given size, if it has one. */
+/** The PNG-encoded entry of an ICO or CUR file with the given size, if it has one. */
 function icoPngEntry(buffer: ArrayBuffer, width: number, height: number): ArrayBuffer | null {
     const view = new DataView(buffer);
-    if (buffer.byteLength < 6 || view.getUint16(0, true) !== 0 || view.getUint16(2, true) !== 1) return null;
+    if (buffer.byteLength < 6 || view.getUint16(0, true) !== 0 || ![1, 2].includes(view.getUint16(2, true))) return null;
     const count = view.getUint16(4, true);
     for (let i = 0; i < count; i++) {
         const entry = 6 + i * 16;
@@ -52,10 +56,11 @@ export class WebImageProcessor {
 
   get activeImage(): ActiveImage {
       const raw = this._lastRaw;
-      return { raster: imageRaster(raw, { isFloat: false, typeMax: 255 }),
-          // The browser hands back RGBA; an image without transparency stores
-          // (and inspects as) three samples, as the format info reports.
-          storedChannels: raw ? (raw.hasAlpha ? 4 : 3) : undefined,
+      return { stats: this._cachedStats, raster: imageRaster(raw, { isFloat: false, typeMax: 255 }),
+          // Pixels are RGBA here; an image without transparency stores (and
+          // inspects as) three samples, or one when a BMP's palette is grey,
+          // as the format info reports.
+          storedChannels: raw ? (raw.isGrey ? 1 : 3) + (raw.hasAlpha ? 1 : 0) : undefined,
           readPixel: (x, y, width, height) => this.getColorAtPixel(x, y, width, height), pixelDisplay: 'byte' };
   }
 
@@ -69,6 +74,7 @@ export class WebImageProcessor {
         bitDepth: number;
         maxValue: number;
         hasAlpha: boolean;
+        isGrey?: boolean;
         originalImageData: ImageData;
     } | null;
     _pendingRenderData: boolean | null;
@@ -76,6 +82,8 @@ export class WebImageProcessor {
     _cachedStats: Stats | undefined;
     private _cachedStatsRgb24 = false;
     loadSignal: AbortSignal | undefined;
+    /** Off-thread decoder for the BMP layouts not read here. */
+    decodeWorker: DecodeWorkerClient | null = null;
 
     constructor(settingsManager: SettingsManager, vscode: VsCodeApi) {
         this.settingsManager = settingsManager;
@@ -88,17 +96,19 @@ export class WebImageProcessor {
     }
 
     async load(src: string): Promise<{ canvas: HTMLCanvasElement; imageData: ImageData | null; canvasAlreadyRendered?: boolean; displayElement?: HTMLElement }> {
-        // The resource name, not `src`: the standalone viewer loads blob: URLs.
-        const lower = String(this.settingsManager.settings.resourceUri || src).toLowerCase();
+        // What the contents were recognised as, else the extension of the
+        // resource name; not of `src`, as the standalone viewer loads blob: URLs.
+        const { formatHint, resourceUri } = this.settingsManager.settings;
+        const extension = formatHint || extensionOf(String(resourceUri || src));
         let formatName = 'WebP';
         let formatType = 'webp';
-        if (lower.includes('.avif')) { formatName = 'AVIF'; formatType = 'avif'; }
-        else if (lower.includes('.bmp')) { formatName = 'BMP'; formatType = 'bmp'; }
-        else if (lower.includes('.ico')) { formatName = 'ICO'; formatType = 'ico'; }
+        if (extension === 'avif') { formatName = 'AVIF'; formatType = 'avif'; }
+        else if (extension === 'bmp' || extension === 'dib') { formatName = 'BMP'; formatType = 'bmp'; }
+        else if (extension === 'ico' || extension === 'cur') { formatName = 'ICO'; formatType = 'ico'; }
 
         this._cachedStats = undefined;
 
-        // Read 24-bit BMP rows directly, even behind a native first paint:
+        // Read BMP rows directly, even behind a native first paint:
         // waiting for Chromium's <img> decode of a large BMP is far slower
         // (over a second for 75 MB in VS Code) than reading the rows here.
         if (formatType === 'bmp') {
@@ -214,12 +224,7 @@ export class WebImageProcessor {
     async _webpOrientation(src: string): Promise<number> {
         try {
             const bytes = new Uint8Array(await DecodeWorkerClient.fetchArrayBuffer(src, this.loadSignal, 'webp'));
-            const blob = findWebpExifBlob(bytes);
-            if (!blob) return 1;
-            const entry = (await extractExifTagsFromBlob(blob))
-                .find(tag => tag.tag === 274 || tag.name === 'Orientation');
-            const value = parseInt(String(entry?.value ?? '1'), 10);
-            return value >= 1 && value <= 8 ? value : 1;
+            return exifOrientation(findWebpExifBlob(bytes));
         } catch {
             return 1;
         }
@@ -268,9 +273,11 @@ export class WebImageProcessor {
         const loadSignal = this.loadSignal;
         const buffer = await DecodeWorkerClient.fetchArrayBuffer(src, loadSignal, 'bmp');
         if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
-        const decoded = decodeBmp24(buffer);
+        const decoded = decodeBmp24(buffer) ?? await this._decodeBmp(buffer, src, loadSignal);
         if (!decoded) return null;
         const { width, height } = decoded;
+        const { originalIsGrey: isGrey = false, hasAlpha = false, hasEncoding = false } =
+            decoded as Partial<Awaited<ReturnType<typeof decodeBmpLocal>>>;
         const imageData = new ImageData(decoded.data as Uint8ClampedArray<ArrayBuffer>, width, height);
         this._lastRaw = {
             width,
@@ -279,18 +286,31 @@ export class WebImageProcessor {
             channels: 4,
             bitDepth: 8,
             maxValue: 255,
-            hasAlpha: false,
+            hasAlpha,
+            isGrey,
             originalImageData: imageData,
         };
         const canvas = document.createElement('canvas');
         canvas.width = width;
         canvas.height = height;
-        return this._finishDecoded(canvas, false, 'BMP', 'bmp');
+        return this._finishDecoded(canvas, hasAlpha, 'BMP', 'bmp', hasEncoding ? 'RLE' : 'None');
+    }
+
+    /** Palettes, bit masks and run lengths in Rust, or null to leave the file to the browser. */
+    async _decodeBmp(buffer: ArrayBuffer, src: string, loadSignal: AbortSignal | undefined) {
+        try {
+            await this.decodeWorker?.start();
+            loadSignal?.throwIfAborted();
+            return await DecodeWorkerClient.decodeWithFallback(this.decodeWorker, 'bmp', buffer, src, loadSignal, decodeBmpLocal);
+        } catch (error) {
+            if (loadSignal?.aborted) throw error;
+            return null;
+        }
     }
 
     /** Format info, then the deferred placeholder or the rendered image, for `_lastRaw`. */
-    _finishDecoded(canvas: HTMLCanvasElement, hasAlpha: boolean, formatName: string, formatType: string): { canvas: HTMLCanvasElement; imageData: ImageData } {
-        this._postFormatInfo(canvas.width, canvas.height, hasAlpha ? 4 : 3, 8, formatName, formatType);
+    _finishDecoded(canvas: HTMLCanvasElement, hasAlpha: boolean, formatName: string, formatType: string, compression?: string): { canvas: HTMLCanvasElement; imageData: ImageData } {
+        this._postFormatInfo(canvas.width, canvas.height, (this._lastRaw?.isGrey ? 1 : 3) + (hasAlpha ? 1 : 0), 8, formatName, formatType, compression);
         if (this._isInitialLoad) {
             this._pendingRenderData = true;
             return { canvas, imageData: new ImageData(1, 1) };
@@ -345,7 +365,7 @@ export class WebImageProcessor {
 
     getColorAtPixel(x: number, y: number, naturalWidth: number, naturalHeight: number): string {
         if (!this._lastRaw) return '';
-        const { width, height, data, hasAlpha } = this._lastRaw;
+        const { width, height, data, hasAlpha, isGrey } = this._lastRaw;
         if (width !== naturalWidth || height !== naturalHeight) return '';
 
         const dataIdx = (y * width + x) * 4;
@@ -356,6 +376,10 @@ export class WebImageProcessor {
         const b = data[dataIdx + 2];
         const a = data[dataIdx + 3];
         const settings = this.settingsManager.settings;
+
+        if (isGrey) {
+            return hasAlpha ? `${r} α:${(a / 255).toFixed(2)}` : r.toString();
+        }
 
         if (settings.rgbAs24BitGrayscale) {
             const combined24bit = (r << 16) | (g << 8) | b;
@@ -373,14 +397,15 @@ export class WebImageProcessor {
         return `${r.toString().padStart(3, '0')} ${g.toString().padStart(3, '0')} ${b.toString().padStart(3, '0')}`;
     }
 
-    _postFormatInfo(width: number, height: number, channels: number, bitDepth: number, formatLabel: string, formatType: string) {
+    _postFormatInfo(width: number, height: number, channels: number, bitDepth: number, formatLabel: string, formatType: string,
+        compression = formatType === 'bmp' ? 'None' : 'Lossy/Lossless') {
         if (!this.vscode) return;
         this.vscode.postMessage({
             type: 'formatInfo',
             value: {
                 width,
                 height,
-                compression: formatType === 'bmp' ? 'None' : 'Lossy/Lossless',
+                compression,
                 predictor: 1,
                 photometricInterpretation: channels >= 3 ? 2 : 1,
                 planarConfig: 1,

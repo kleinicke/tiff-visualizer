@@ -226,11 +226,11 @@ function testSwitchKeepsOutgoingFrameUntilReplacementIsReady() {
 		'navigation dropdowns must not enter the keyboard tab order');
 	assert.match(webviewSource, /onSvelteEvent\(overlay, 'pointerdown'[\s\S]*?event\.stopPropagation\(\);/,
 		'overlay presses must not bubble into canvas click/zoom handling');
-	assert.match(webviewSource, /loading: loading \|\| _levelSwitchPending \|\| _tiffViewportLoadCount > 0/,
+	assert.match(webviewSource, /loading: loading \|\| _tiffViewportLoadCount > 0/,
 		'TIFF navigation chrome must stay visibly busy during page loads and viewport tile streams');
 	assert.doesNotMatch(webviewSource, /_tiffRefinementScheduled/,
 		'a zoom debounce with no active request must not display the loading dot');
-	assert.match(webviewSource, /const streamBlocks = provider\.isRemoteSource[\s\S]*?const requests = strips && streamBlocks[\s\S]*?: streamBlocks \? missing[\s\S]*?scene\.commitRegion\(wanted, rect, rendered, strips && streamBlocks/,
+	assert.match(webviewSource, /const streamBlocks = provider\.isRangedSource[\s\S]*?const requests = strips && streamBlocks[\s\S]*?: streamBlocks \? missing[\s\S]*?scene\.commitRegion\(wanted, rect, rendered, strips && streamBlocks/,
 		'remote COG blocks must be committed independently as their range requests complete');
 	assert.match(webviewSource, /scene\.missingBaseRects\(wanted, visibleInLevel\)[\s\S]*?scene\.commitBaseRegion\(wanted, rect, rendered\)/,
 		'the lowest remote overview must also be painted progressively');
@@ -353,8 +353,8 @@ function testScaleBarIsASessionPreference() {
 	const previewSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'imagePreview', 'imagePreview.ts'), 'utf8');
 	const webviewSource = fs.readFileSync(path.join(__dirname, '..', 'media', 'imagePreview.ts'), 'utf8');
 
-	assert.doesNotMatch(webviewSource, /'Hide Scale Bar'|'Show Scale Bar'/,
-		'showing and hiding the scale bar is the command and the Measure panel checkbox, not a viewer menu item');
+	assert.match(webviewSource, /scaleBarOn && calibrated \? 'Hide Scale Bar' : 'Show Scale Bar'[\s\S]{0,260}?tiffVisualizer\.toggleScaleBar/,
+		'the viewer menu entry names what it does next and goes through the host, which owns the flag');
 	assert.match(webviewSource, /measureCalibration\.origin !== 'none' && roiOverlay\.hasCustomScaleBarPosition\(\)[\s\S]{0,200}?Reset Scale Bar Position/,
 		'a moved scale bar can still be put back from the viewer menu');
 	assert.match(webviewSource, /scaleBarPosition: roiOverlay\.getScaleBarPosition\(\)/,
@@ -433,6 +433,7 @@ function testContainerStateBelongsToTheCollectionEntry() {
 		const second = URI.file('/collection/second.dcm');
 		preview._imageCollection = [first, second];
 		preview._collectionDatasets = new Map();
+		preview._manager = { getResourceFormatHint: uri => uri === second ? 'png' : undefined };
 		preview._currentImageIndex = 0;
 		preview._webviewEditor = { webview: { asWebviewUri: uri => uri } };
 		preview.ensureLocalResourceRoots = () => {};
@@ -447,6 +448,7 @@ function testContainerStateBelongsToTheCollectionEntry() {
 		assert.equal(preview.datasetManifest, undefined);
 		assert.equal(preview.getCurrentImage().toString(), second.toString());
 		assert.equal(messages.at(-1).collection.totalImages, 2);
+		assert.equal(messages.at(-1).formatHint, 'png', 'a switch carries the format its content was recognised as');
 		preview.registerDicomFrames(5);
 		assert.equal(preview.datasetManifest.series[0].planes.length, 5);
 		assert.equal(preview.datasetManifest.series[0].planes[0].resourceUri, second.toString());

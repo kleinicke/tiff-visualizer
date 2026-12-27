@@ -1,16 +1,20 @@
 import { expandGlobPatternAsync as expandFilePattern, hasGlob, pathModuleFor, pathToUri, readDirPath, resolveWildcardDirsAsync, segmentToRegex, statPath } from '../util/globPaths';
 import { openSelectedDepth } from './pointCloud';
 import type { AutomationArguments, AutomationOperation } from '../../shared/viewer-protocol';
+import { COLORMAPS, DISPLAY_COLORMAPS } from '../../media/modules/colormap-choices';
+import { allExtensions, COMPOUND_EXTENSIONS, isImageFileName } from '../../media/modules/format-registry';
 import * as vscode from 'vscode';
 import * as path from 'path';
 import { Utils } from 'vscode-uri';
 import { BinarySizeStatusBarEntry } from '../binarySizeStatusBarEntry';
 import { sampleBounds } from './normalizationStatusBarEntry';
+import { formatRange } from '../../shared/number-format';
 import { SizeStatusBarEntry } from './sizeStatusBarEntry';
 import { ImagePreviewManager } from './imagePreviewManager';
 import { getOutputChannel } from '../extension';
 import { scanDicomFolder } from './dicomDataset';
-import type { DatasetManifest } from './datasetTypes';
+import { skippedFilesNote } from '../util/dicomManifest';
+import type { DatasetManifest } from '../../shared/dataset';
 import { normalizeRemoteImageUrl } from '../util/remoteImageUrl';
 import { parseUserNumber, userNumberError } from './userNumber';
 import { normalizeUrlHistory, rememberUrl, UrlHistoryCursor } from '../util/urlHistory';
@@ -25,7 +29,6 @@ import {
 /** One wording for every command that needs an image tab in front. */
 const NO_ACTIVE_PREVIEW = 'No image is open in Scientific Image Visualizer. Open an image and run the command again.';
 
-const IMAGE_EXTENSIONS = ['tif', 'tiff', 'exr', 'pfm', 'npy', 'npz', 'nii', 'ppm', 'pgm', 'pbm', 'pam', 'png', 'jpg', 'jpeg', 'hdr', 'tga', 'webp', 'avif', 'bmp', 'ico', 'jxl', 'jxr', 'wdp', 'hdp', 'jp2', 'jpf', 'jpx', 'j2k', 'j2c', 'jpc', 'fits', 'fit', 'fts', 'fz', 'dcm', 'dicom', 'nc', 'nc4', 'cdf', 'czi', 'nd2', 'lif', 'sdt', 'ora', 'kra', 'psd', 'psb', 'xcf', 'afphoto', 'af'];
 const URL_HISTORY_STORAGE_KEY = 'tiffVisualizer.urlHistory';
 const URL_INPUT_CONTEXT = 'tiffVisualizer.urlInputActive';
 const URL_HISTORY_PREVIOUS_COMMAND = 'tiffVisualizer.urlHistoryPrevious';
@@ -120,10 +123,7 @@ function uriBasename(uri: vscode.Uri): string {
 
 /** True if the URI's extension is one of the supported image formats. */
 function isImageUri(uri: vscode.Uri): boolean {
-	const name = uriBasename(uri).toLowerCase();
-	if (name.endsWith('.nii.gz')) { return true; }
-	const ext = name.split('.').pop() ?? '';
-	return IMAGE_EXTENSIONS.includes(ext);
+	return isImageFileName(uriBasename(uri));
 }
 
 /**
@@ -355,6 +355,7 @@ export function registerImagePreviewCommands(
 				description: option.description,
 				detail: option.detail,
 				format: option.format,
+				colorBar: option.colorBar,
 			})), {
 				title: 'Export image or layered document',
 				placeHolder: 'Choose an export format',
@@ -373,7 +374,7 @@ export function registerImagePreviewCommands(
 				defaultUri: vscode.Uri.file(defaultPath),
 			});
 			if (!saveUri) { return; }
-			const result = await activePreview.exportLayerDocument(selected.format);
+			const result = await activePreview.exportLayerDocument(selected.format, selected.colorBar);
 			if (!result) { return; }
 			if (result.error || !result.payload) {
 				vscode.window.showErrorMessage(`Failed to export ${selected.format.toUpperCase()}: ${result.error || 'No data was returned'}`);
@@ -414,12 +415,25 @@ export function registerImagePreviewCommands(
 			? `[${gammaMin}, ${gammaMax}]`
 			: '0-1 (float) or 0-255/0-65535 (integer)';
 
+		// In these two modes a range is in converted units, not the image's own values.
+		const convertedValues = normalizedFloatModeEnabled || previewManager.appStateManager.imageSettings.rgbAs24BitGrayscale;
+		const imageRange = convertedValues ? undefined : activePreview?.imageRange;
+		// Auto mode draws the image over its own range, not over the stored one.
+		const shownRange: { min: number; max: number } = currentConfig.autoNormalize && imageRange ? imageRange : currentConfig;
+		const centeredRange = (range: { min: number; max: number }) => {
+			const span = Math.max(Math.abs(range.min), Math.abs(range.max));
+			return { min: -span, max: span };
+		};
+		const canCenterOnZero = !convertedValues && (imageRange
+			? imageRange.min < 0 && imageRange.max > 0
+			: formatInfo?.sampleFormat === 2 || formatInfo?.sampleFormat === 3);
+
 		// First show a QuickPick with options
 		const options: Array<vscode.QuickPickItem & { action?: string }> = [
 			{
 				label: (!currentConfig.autoNormalize && !currentConfig.gammaMode) ? '$(check) Manual Range' : '$(square) Manual Range',
 				description: 'Set custom min/max values',
-				detail: `Current: [${currentConfig.min.toFixed(2)}, ${currentConfig.max.toFixed(2)}]`,
+				detail: `Current: ${formatRange(shownRange.min, shownRange.max)}`,
 				action: 'manual'
 			},
 			{
@@ -435,6 +449,24 @@ export function registerImagePreviewCommands(
 				action: 'gamma'
 			}
 		];
+
+		if (!convertedValues) {
+			options.splice(2, 0, {
+				label: '$(square) Range Without Outliers',
+				description: 'Leave out the lowest and highest 0.1% of the pixels',
+				detail: 'For images that a few very bright or dark pixels make look flat',
+				action: 'robust'
+			});
+		}
+
+		if (canCenterOnZero) {
+			options.splice(2, 0, {
+				label: '$(square) Range Centered on Zero',
+				description: imageRange ? formatRange(-centeredRange(imageRange).max, centeredRange(imageRange).max) : undefined,
+				detail: 'For signed data such as differences: zero gets the middle color, which suits the Blue-white-red colormap',
+				action: 'centered'
+			});
+		}
 
 		// Add normalized float mode option for single-channel integer images
 		if (isSingleChannelInteger) {
@@ -501,6 +533,27 @@ export function registerImagePreviewCommands(
 				activePreview.updateStatusBar();
 			}
 			logCommand('setNormalizationRange', 'success', 'Gamma/brightness mode enabled');
+		} else if (selected.action === 'robust') {
+			activePreview?.applyRobustRange();
+			logCommand('setNormalizationRange', 'success', 'Range without outliers');
+		} else if (selected.action === 'centered' && activePreview) {
+			let measured = imageRange;
+			if (!measured) {
+				// The image's own range is only measured for Auto mode.
+				previewManager.setAutoNormalize(true);
+				previewManager.setGammaMode(false);
+				measured = await activePreview.measuredImageRange();
+				if (!measured || previewManager.activePreview !== activePreview) {
+					logCommand('setNormalizationRange', 'error', 'The image range is not known');
+					return;
+				}
+			}
+			const { min, max } = centeredRange(measured);
+			previewManager.setAutoNormalize(false);
+			previewManager.setGammaMode(false);
+			previewManager.setTempNormalization(min, max);
+			activePreview.updateStatusBar();
+			logCommand('setNormalizationRange', 'success', `Range centered on zero: ±${max}`);
 		} else if (selected.action === 'normalizedFloat') {
 			// Toggle normalized float mode
 			const newState = !previewManager.appStateManager.imageSettings.normalizedFloatMode;
@@ -510,10 +563,10 @@ export function registerImagePreviewCommands(
 			}
 			logCommand('setNormalizationRange', 'success', `Normalized float mode ${newState ? 'enabled' : 'disabled'}`);
 		} else {
-			// Manual range setting
+			// Manual range setting, starting from the range on screen
 			const minValue = await vscode.window.showInputBox({
 				prompt: '↓ Enter the minimum value for normalization',
-				value: currentConfig.min.toString(),
+				value: shownRange.min.toString(),
 				validateInput: text => userNumberError(text)
 			});
 
@@ -524,7 +577,7 @@ export function registerImagePreviewCommands(
 
 			const maxValue = await vscode.window.showInputBox({
 				prompt: '↑ Enter the maximum value for normalization',
-				value: currentConfig.max.toString(),
+				value: shownRange.max.toString(),
 				validateInput: text => userNumberError(text, num =>
 					num <= parseUserNumber(minValue) ? 'Maximum must be greater than minimum.' : null)
 			});
@@ -834,7 +887,7 @@ export function registerImagePreviewCommands(
 				canSelectFolders: false,
 				canSelectMany: true,
 				openLabel: 'Add as layer(s)',
-				filters: { 'Images': [...IMAGE_EXTENSIONS, 'nii.gz'] },
+				filters: { 'Images': [...allExtensions(), ...COMPOUND_EXTENSIONS] },
 			});
 			if (!picked || picked.length === 0) {
 				logCommand('addLayer', 'error', 'User cancelled');
@@ -1134,7 +1187,7 @@ export function registerImagePreviewCommands(
 			}
 			// TIFF has a range-backed viewer path. Open the URL itself so a COG
 			// stays on the server and only its directory/visible tiles travel.
-			const suffixSaysTiff = /\.(?:tif|tiff|tf2|tf8|btf|geotiff)$/i.test(parsed.pathname);
+			const suffixSaysTiff = /\.(?:tif|tiff|tf2|tf8|btf|geotiff|svs|qptiff|scn|stk|lsm)$/i.test(parsed.pathname);
 			if (supportsRanges !== false && (detected?.hint === 'tiff' || (!detected && suffixSaysTiff))) {
 				const preview = await openPreviewForResource(vscode.Uri.parse(parsed.toString()), detected?.hint || 'tiff');
 				preview?.resetZoom();
@@ -1224,6 +1277,8 @@ export function registerImagePreviewCommands(
 				throw new Error('Failed to initialize the dataset viewer.');
 			}
 			(preview as any).setDatasetManifest(manifest);
+			const skipped = skippedFilesNote(manifest);
+			if (skipped) { vscode.window.showWarningMessage(`Opened the DICOM dataset.${skipped}`); }
 			logCommand('openDicomFolder', 'success', `${manifest.series.length} series`);
 		} catch (error) {
 			if (String(error).includes('cancelled')) { return; }
@@ -1424,6 +1479,18 @@ export function registerImagePreviewCommands(
 		}
 	}));
 
+	disposables.push(vscode.commands.registerCommand('tiffVisualizer.toggleColorBar', () => {
+		logCommand('toggleColorBar', 'start');
+		const preview = previewManager.activePreview;
+		if (!preview) {
+			vscode.window.showErrorMessage(NO_ACTIVE_PREVIEW);
+			logCommand('toggleColorBar', 'error', 'No active preview');
+			return;
+		}
+		preview.toggleColorBar();
+		logCommand('toggleColorBar', 'success');
+	}));
+
 	disposables.push(vscode.commands.registerCommand('tiffVisualizer.toggleMeasure', () => {
 		logCommand('toggleMeasure', 'start');
 		try {
@@ -1497,17 +1564,7 @@ export function registerImagePreviewCommands(
 		}
 
 		// Step 1: Select colormap
-		const colormapOptions = [
-			{ label: 'Viridis', description: 'Purple-blue-green-yellow perceptually uniform colormap', value: 'viridis' },
-			{ label: 'Plasma', description: 'Purple-pink-orange perceptually uniform colormap', value: 'plasma' },
-			{ label: 'Inferno', description: 'Black-purple-orange-yellow perceptually uniform colormap', value: 'inferno' },
-			{ label: 'Magma', description: 'Black-purple-pink-yellow perceptually uniform colormap', value: 'magma' },
-			{ label: 'Jet', description: 'Rainbow colormap (blue-cyan-green-yellow-red)', value: 'jet' },
-			{ label: 'Hot', description: 'Black-red-orange-yellow-white colormap', value: 'hot' },
-			{ label: 'Cool', description: 'Cyan-magenta colormap', value: 'cool' },
-			{ label: 'Turbo', description: 'Improved rainbow colormap', value: 'turbo' },
-			{ label: 'Gray', description: 'Grayscale colormap', value: 'gray' }
-		];
+		const colormapOptions = [...COLORMAPS];
 
 		const colormapPick = vscode.window.createQuickPick();
 		colormapPick.items = colormapOptions;
@@ -1679,15 +1736,7 @@ export function registerImagePreviewCommands(
 		// Pseudocolor a single-channel image: pick a colormap (or None to clear).
 		const colormapOptions = [
 			{ label: 'None', description: 'Show as grayscale (remove colormap)', value: 'none' },
-			{ label: 'Viridis', description: 'Purple-blue-green-yellow perceptually uniform colormap', value: 'viridis' },
-			{ label: 'Plasma', description: 'Purple-pink-orange perceptually uniform colormap', value: 'plasma' },
-			{ label: 'Inferno', description: 'Black-purple-orange-yellow perceptually uniform colormap', value: 'inferno' },
-			{ label: 'Magma', description: 'Black-purple-pink-yellow perceptually uniform colormap', value: 'magma' },
-			{ label: 'Jet', description: 'Rainbow colormap (blue-cyan-green-yellow-red)', value: 'jet' },
-			{ label: 'Hot', description: 'Black-red-orange-yellow-white colormap', value: 'hot' },
-			{ label: 'Cool', description: 'Cyan-magenta colormap', value: 'cool' },
-			{ label: 'Turbo', description: 'Improved rainbow colormap', value: 'turbo' },
-			{ label: 'Gray', description: 'Grayscale colormap', value: 'gray' }
+			...DISPLAY_COLORMAPS
 		];
 
 		const selected = await vscode.window.showQuickPick(colormapOptions, {

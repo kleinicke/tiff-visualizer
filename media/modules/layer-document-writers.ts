@@ -5,8 +5,9 @@ const productName = (): string => experimentOn('currentNameInExports') ? 'Scient
 import { writePsdUint8Array } from 'ag-psd';
 import { strToU8, zipSync } from 'fflate';
 import UPNG from 'upng-js';
-import { isPassThroughGroup, type Layer, type LayerAdjustment } from './layer-compositor.js';
+import { isDocumentBlendMode, isPassThroughGroup, type Layer, type LayerAdjustment } from './layer-compositor.js';
 import { writeLayerStackAsXcf } from './xcf-writer.js';
+import { droppedBlendMode, exportedSourceMode, type BlendExportFormat } from './document-blend-modes.js';
 
 export type LayerExportFormat = 'png' | 'ora' | 'xcf' | 'kra' | 'psd';
 
@@ -23,8 +24,6 @@ export interface LayerDocumentWriteResult {
 	warnings: string[];
 }
 
-const DOCUMENT_BLEND_MODES = new Set(['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'difference', 'exclusion']);
-const XCF_BLEND_MODES = new Set(['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'difference', 'exclusion']);
 const KRA_FILTERS = new Set(['levels', 'hue/saturation', 'brightness/contrast', 'invert', 'color balance', 'threshold', 'posterize']);
 const XCF_FILTERS = new Set(['levels', 'curves', 'hue/saturation', 'brightness/contrast', 'exposure', 'invert', 'channel mixer', 'color balance', 'black & white', 'threshold', 'posterize']);
 
@@ -92,18 +91,32 @@ function formatList(values: string[]): string {
 	return unique(values).join(', ');
 }
 
-function oraCompositeMode(mode: string | undefined): string {
-	const value = mode || 'normal';
-	return value === 'normal' ? 'svg:src-over' : `svg:${value}`;
+function droppedModes(layers: Layer[], format: BlendExportFormat): string[] {
+	return layers.map(layer => droppedBlendMode(layer, format)).filter(mode => mode !== undefined);
+}
+
+function warnDroppedMode(layer: Layer, format: BlendExportFormat, warnings: string[]): void {
+	const mode = droppedBlendMode(layer, format);
+	if (mode !== undefined) { warnings.push(`“${layer.name || 'Layer'}” blend mode ${mode} was exported as normal`); }
+}
+
+function oraCompositeMode(layer: Layer): string {
+	const source = exportedSourceMode(layer, 'ora');
+	if (source !== undefined) { return String(source); }
+	const value = layer.blendMode || 'normal';
+	return value === 'normal' || !isDocumentBlendMode(value) || droppedBlendMode(layer, 'ora') !== undefined ? 'svg:src-over' : `svg:${value}`;
 }
 
 export function analyzeLayerExports(layers: Layer[]): LayerExportCompatibility[] {
 	const adjustments = layers.filter(layer => layer.kind === 'adjustment' && layer.adjustment).map(layer => layer.adjustment!.type);
-	const hasMasks = layers.some(layer => !!layer.rasterMask);
+	const hasMasks = layers.some(layer => layer.kind !== 'group' && !!layer.rasterMask);
 	const hasClipping = layers.some(layer => !!layer.clipped);
 	const highPrecisionLayers = layers.filter(layer => layer.data && layer.sourceNumericType && layer.sourceNumericType !== 'uint8').length;
-	const unsupportedDocumentModes = layers.map(layer => layer.blendMode || 'normal').filter(mode => !DOCUMENT_BLEND_MODES.has(mode));
-	const unsupportedXcfModes = layers.map(layer => layer.blendMode || 'normal').filter(mode => !XCF_BLEND_MODES.has(mode));
+	const hasGroupMasks = layers.some(layer => layer.kind === 'group' && !!layer.rasterMask);
+	const unsupportedPsdModes = droppedModes(layers, 'psd');
+	const unsupportedKraModes = droppedModes(layers, 'kra');
+	const unsupportedOraModes = droppedModes(layers, 'ora');
+	const unsupportedXcfModes = droppedModes(layers, 'xcf');
 	const unsupportedKraFilters = adjustments.filter(type => !KRA_FILTERS.has(type));
 	const unsupportedXcfFilters = adjustments.filter(type => !XCF_FILTERS.has(type));
 	const partialXcfFilters = layers.filter(layer => {
@@ -118,24 +131,24 @@ export function analyzeLayerExports(layers: Layer[]): LayerExportCompatibility[]
 	return [
 		{ format: 'png', label: 'PNG', description: '✓ Rendered image', detail: 'Exports exactly the current rendered composition.', compatible: true },
 		{
-			format: 'psd', label: 'Photoshop PSD (.psd)', description: highPrecisionLayers ? '◐ Editable layers; high-precision samples reduced to 8-bit' : unsupportedDocumentModes.length ? '◐ Layers and filters editable; some modes approximated' : '✓ Layers and editable adjustment filters',
-			detail: `${lossyPrecision}${unsupportedDocumentModes.length ? `Modes exported as normal: ${formatList(unsupportedDocumentModes)}.` : ''}`.trim() || 'Raster layers, groups, clipping, masks and supported adjustment layers remain editable.',
-			compatible: unsupportedDocumentModes.length === 0 && highPrecisionLayers === 0,
+			format: 'psd', label: 'Photoshop PSD (.psd)', description: highPrecisionLayers ? '◐ Editable layers; high-precision samples reduced to 8-bit' : unsupportedPsdModes.length ? '◐ Layers and filters editable; some modes approximated' : '✓ Layers and editable adjustment filters',
+			detail: `${lossyPrecision}${unsupportedPsdModes.length ? `Modes exported as normal: ${formatList(unsupportedPsdModes)}.` : ''}`.trim() || 'Raster layers, groups, clipping, masks and supported adjustment layers remain editable.',
+			compatible: unsupportedPsdModes.length === 0 && highPrecisionLayers === 0,
 		},
 		{
-			format: 'xcf', label: 'GIMP 3 XCF (.xcf)', description: unsupportedXcfFilters.length ? '◐ Compatible GIMP 3 effects editable; others omitted' : partialXcfFilters.length || unsupportedXcfModes.length ? '◐ Effects editable with listed approximations' : adjustments.length ? '✓ Layers and compatible GIMP 3 effects' : '✓ Raster layers and groups',
-			detail: `${lossyPrecision}${unsupportedXcfFilters.length ? `No native effect mapping for: ${formatList(unsupportedXcfFilters)}. ` : ''}${partialXcfFilters.length ? `Partially mapped parameters: ${formatList(partialXcfFilters)}. ` : ''}${unsupportedXcfModes.length ? `Modes exported as normal: ${formatList(unsupportedXcfModes)}.` : ''}`.trim() || 'Raster layers, groups and compatible filters remain editable; masks and clipping are currently baked.',
-			compatible: unsupportedXcfFilters.length === 0 && partialXcfFilters.length === 0 && unsupportedXcfModes.length === 0 && highPrecisionLayers === 0,
+			format: 'xcf', label: 'GIMP 3 XCF (.xcf)', description: unsupportedXcfFilters.length ? '◐ Compatible GIMP 3 effects editable; others omitted' : partialXcfFilters.length || unsupportedXcfModes.length || hasGroupMasks ? '◐ Effects editable with listed approximations' : adjustments.length ? '✓ Layers and compatible GIMP 3 effects' : '✓ Raster layers and groups',
+			detail: `${lossyPrecision}${unsupportedXcfFilters.length ? `No native effect mapping for: ${formatList(unsupportedXcfFilters)}. ` : ''}${partialXcfFilters.length ? `Partially mapped parameters: ${formatList(partialXcfFilters)}. ` : ''}${unsupportedXcfModes.length ? `Modes exported as normal: ${formatList(unsupportedXcfModes)}. ` : ''}${hasGroupMasks ? 'Group masks are not written. ' : ''}`.trim() || 'Raster layers, groups and compatible filters remain editable; masks and clipping are currently baked.',
+			compatible: unsupportedXcfFilters.length === 0 && partialXcfFilters.length === 0 && unsupportedXcfModes.length === 0 && !hasGroupMasks && highPrecisionLayers === 0,
 		},
 		{
-			format: 'kra', label: 'Krita (.kra)', description: unsupportedKraFilters.length ? '◐ Compatible filters editable; others in merged preview' : adjustments.length ? '✓ Raster layers and compatible filter masks' : '✓ Raster layers and groups',
-			detail: `${sidecarPrecision}${unsupportedKraFilters.length ? `Only the merged preview contains: ${formatList(unsupportedKraFilters)}. ` : ''}${hasMasks ? 'Raster masks are currently baked into alpha. ' : ''}${hasClipping ? 'Clipping is represented by Krita filter masks where possible and otherwise baked.' : ''}`.trim() || 'Layers, groups and supported Krita filter configurations remain editable.',
-			compatible: unsupportedKraFilters.length === 0 && unsupportedDocumentModes.length === 0 && highPrecisionLayers === 0,
+			format: 'kra', label: 'Krita (.kra)', description: unsupportedKraFilters.length ? '◐ Compatible filters editable; others in merged preview' : unsupportedKraModes.length ? '◐ Layers editable; some modes approximated' : adjustments.length ? '✓ Raster layers and compatible filter masks' : '✓ Raster layers and groups',
+			detail: `${sidecarPrecision}${unsupportedKraFilters.length ? `Only the merged preview contains: ${formatList(unsupportedKraFilters)}. ` : ''}${unsupportedKraModes.length ? `Modes exported as normal: ${formatList(unsupportedKraModes)}. ` : ''}${hasMasks ? 'Layer masks are currently baked into alpha. ' : ''}${hasClipping ? 'Clipping is represented by Krita filter masks where possible and otherwise baked.' : ''}`.trim() || 'Layers, groups and supported Krita filter configurations remain editable.',
+			compatible: unsupportedKraFilters.length === 0 && unsupportedKraModes.length === 0 && highPrecisionLayers === 0,
 		},
 		{
-			format: 'ora', label: 'OpenRaster (.ora)', description: adjustments.length || hasMasks || hasClipping ? '◐ Raster structure; effects baked into merged preview' : '✓ Raster layers and groups',
-			detail: `${sidecarPrecision}${adjustments.length ? `Filters represented only by the merged preview: ${formatList(adjustments)}. ` : ''}${hasMasks ? 'Masks are baked into layer alpha. ' : ''}${hasClipping ? 'Clipping is baked into layer alpha.' : ''}`.trim() || 'Raster layers, groups, offsets, visibility, opacity and common blend modes remain editable.',
-			compatible: adjustments.length === 0 && unsupportedDocumentModes.length === 0 && highPrecisionLayers === 0,
+			format: 'ora', label: 'OpenRaster (.ora)', description: adjustments.length || hasMasks || hasClipping ? '◐ Raster structure; effects baked into merged preview' : unsupportedOraModes.length ? '◐ Raster layers and groups; some modes approximated' : '✓ Raster layers and groups',
+			detail: `${sidecarPrecision}${adjustments.length ? `Filters represented only by the merged preview: ${formatList(adjustments)}. ` : ''}${unsupportedOraModes.length ? `Modes exported as normal: ${formatList(unsupportedOraModes)}. ` : ''}${hasMasks ? 'Layer masks are baked into layer alpha. ' : ''}${hasGroupMasks ? 'Group masks are represented only by the merged preview. ' : ''}${hasClipping ? 'Clipping is baked into layer alpha.' : ''}`.trim() || 'Raster layers, groups, offsets, visibility, opacity and common blend modes remain editable.',
+			compatible: adjustments.length === 0 && unsupportedOraModes.length === 0 && !hasGroupMasks && highPrecisionLayers === 0,
 		},
 	];
 }
@@ -244,16 +257,18 @@ function psdAdjustment(value: LayerAdjustment): any {
 	if (value.type === 'gradient map') {
 		return {
 			type: 'gradient map', name: 'Custom', gradientType: 'solid', reverse: !!value.reverse,
-			colorStops: (value.stops || []).map(stop => ({ color: stop.color, location: Math.round(stop.position * 4096), midpoint: 50 })),
-			opacityStops: [{ opacity: 100, location: 0, midpoint: 50 }, { opacity: 100, location: 4096, midpoint: 50 }],
+			colorStops: (value.stops || []).map(stop => ({ color: stop.color, location: stop.position, midpoint: 0.5 })),
+			opacityStops: [{ opacity: 1, location: 0, midpoint: 0.5 }, { opacity: 1, location: 1, midpoint: 0.5 }],
 		};
 	}
 	return JSON.parse(JSON.stringify(value));
 }
 
-function psdBlendMode(mode: string | undefined): string {
-	const supported = new Set(['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'difference', 'exclusion', 'subtract', 'divide']);
-	return supported.has(mode || 'normal') ? (mode || 'normal') : 'normal';
+function psdBlendMode(layer: Layer): string {
+	const source = exportedSourceMode(layer, 'psd');
+	if (source !== undefined) { return String(source); }
+	const mode = layer.blendMode || 'normal';
+	return isDocumentBlendMode(mode) ? mode : 'normal';
 }
 
 /** Groups imported as pass-through keep that mode while their blend mode is unchanged. */
@@ -268,10 +283,10 @@ function writePsd(layers: Layer[], width: number, height: number, rendered: Imag
 	const build = (parentId?: string): any[] => layers.filter(layer => (layer.parentId || undefined) === parentId).map(layer => {
 		const common: any = {
 			name: layer.name || 'Layer', hidden: layer.visible === false, opacity: layer.opacity ?? 1,
-			blendMode: psdBlendMode(layer.blendMode), clipping: !!layer.clipped,
+			blendMode: psdBlendMode(layer), clipping: !!layer.clipped,
 		};
-		if (common.blendMode !== (layer.blendMode || 'normal')) { warnings.push(`“${common.name}” blend mode ${layer.blendMode} was exported as normal`); }
-		if (layer.kind === 'group') { return { ...common, ...(exportsPassThrough(layer) ? { blendMode: 'pass through' } : {}), children: build(layer.id as string), opened: true }; }
+		warnDroppedMode(layer, 'psd', warnings);
+		if (layer.kind === 'group') { return { ...common, ...(exportsPassThrough(layer) ? { blendMode: 'pass through' } : {}), children: build(layer.id as string), opened: true, mask: maskImageData(layer) }; }
 		if (layer.kind === 'adjustment' && layer.adjustment) { return { ...common, adjustment: psdAdjustment(layer.adjustment), mask: maskImageData(layer) }; }
 		const data = layerRgba(layer, warnings, false);
 		return {
@@ -316,8 +331,10 @@ function writeOra(layers: Layer[], width: number, height: number, rendered: Imag
 	const build = (parentId?: string): string => {
 		const content: string[] = [];
 		for (const layer of layers.filter(item => (item.parentId || undefined) === parentId).reverse()) {
+			if (layer.kind !== 'adjustment') { warnDroppedMode(layer, 'ora', warnings); }
 			if (layer.kind === 'group') {
-				content.push(`<stack name="${xml(layer.name || 'Group')}" visibility="${layer.visible === false ? 'hidden' : 'visible'}" opacity="${layer.opacity ?? 1}" composite-op="${xml(oraCompositeMode(layer.blendMode))}" isolation="${exportsPassThrough(layer) ? 'auto' : 'isolate'}">${build(layer.id as string)}</stack>`);
+				if (layer.rasterMask) { warnings.push(`Mask of group “${layer.name || 'Group'}” is represented only by the merged preview in ORA`); }
+				content.push(`<stack name="${xml(layer.name || 'Group')}" visibility="${layer.visible === false ? 'hidden' : 'visible'}" opacity="${layer.opacity ?? 1}" composite-op="${xml(oraCompositeMode(layer))}" isolation="${exportsPassThrough(layer) ? 'auto' : 'isolate'}">${build(layer.id as string)}</stack>`);
 			} else if (layer.kind === 'adjustment') {
 				warnings.push(`“${layer.name || layer.adjustment?.type || 'Filter'}” is represented only by the merged preview in ORA`);
 			} else if (layer.data) {
@@ -325,7 +342,7 @@ function writeOra(layers: Layer[], width: number, height: number, rendered: Imag
 				const data = alphaBakedLayer(layer, layers, warnings);
 				files[path] = encodePngPixels(data, layer.width, layer.height);
 				addNumericLayerSidecar(files, numericManifest, layer, path);
-				content.push(`<layer name="${xml(layer.name || 'Layer')}" src="${path}" x="${Math.round(layer.offsetX || 0)}" y="${Math.round(layer.offsetY || 0)}" visibility="${layer.visible === false ? 'hidden' : 'visible'}" opacity="${layer.opacity ?? 1}" composite-op="${xml(oraCompositeMode(layer.blendMode))}"/>`);
+				content.push(`<layer name="${xml(layer.name || 'Layer')}" src="${path}" x="${Math.round(layer.offsetX || 0)}" y="${Math.round(layer.offsetY || 0)}" visibility="${layer.visible === false ? 'hidden' : 'visible'}" opacity="${layer.opacity ?? 1}" composite-op="${xml(oraCompositeMode(layer))}"/>`);
 				if (layer.rasterMask) { warnings.push(`“${layer.name || 'Layer'}” mask was baked into alpha`); }
 			}
 		}
@@ -336,20 +353,36 @@ function writeOra(layers: Layer[], width: number, height: number, rendered: Imag
 	return { data: zipSync(files, { level: 6 }), warnings: unique(warnings) };
 }
 
-function kraPaintDevice(rgba: Uint8ClampedArray, width: number, height: number): Uint8Array {
+/** A layer mask as one coverage byte per canvas pixel; nothing outside its rectangle. */
+function maskOnCanvas(layer: Layer, width: number, height: number): Uint8ClampedArray {
+	const mask = layer.rasterMask!, channels = Math.max(1, mask.channels || 1);
+	const left = Math.round(mask.offsetX ?? layer.offsetX ?? 0), top = Math.round(mask.offsetY ?? layer.offsetY ?? 0);
+	const output = new Uint8ClampedArray(width * height).fill(mask.invert ? 255 : 0);
+	for (let y = Math.max(0, -top); y < mask.height && y + top < height; y++) {
+		for (let x = Math.max(0, -left); x < mask.width && x + left < width; x++) {
+			const value = Number(mask.data[(y * mask.width + x) * channels]) * 255 / (mask.typeMax || 255);
+			output[(y + top) * width + x + left] = mask.invert ? 255 - value : value;
+		}
+	}
+	return output;
+}
+
+/** An uncompressed Krita paint device of RGBA (stored BGRA) or one-byte mask pixels. */
+function kraPaintDevice(pixels: Uint8ClampedArray, width: number, height: number, pixelSize: 1 | 4 = 4): Uint8Array {
 	const chunks: Uint8Array[] = [];
 	const tilesAcross = Math.ceil(width / 64), tilesDown = Math.ceil(height / 64);
-	chunks.push(strToU8(`VERSION 2\nTILEWIDTH 64\nTILEHEIGHT 64\nPIXELSIZE 4\nDATA ${tilesAcross * tilesDown}\n`));
+	chunks.push(strToU8(`VERSION 2\nTILEWIDTH 64\nTILEHEIGHT 64\nPIXELSIZE ${pixelSize}\nDATA ${tilesAcross * tilesDown}\n`));
 	for (let tileY = 0; tileY < tilesDown; tileY++) for (let tileX = 0; tileX < tilesAcross; tileX++) {
 		// An uncompressed tile (flag 0) holds the pixels interleaved, BGRA for
 		// RGBA/U8; only LZF tiles are split into byte planes.
-		const payload = new Uint8Array(1 + 64 * 64 * 4);
+		const payload = new Uint8Array(1 + 64 * 64 * pixelSize);
 		for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) {
-			const sx = tileX * 64 + x, sy = tileY * 64 + y, target = 1 + (y * 64 + x) * 4;
+			const sx = tileX * 64 + x, sy = tileY * 64 + y, target = 1 + (y * 64 + x) * pixelSize;
 			if (sx >= width || sy >= height) { continue; }
-			const source = (sy * width + sx) * 4;
-			payload[target] = rgba[source + 2]; payload[target + 1] = rgba[source + 1];
-			payload[target + 2] = rgba[source]; payload[target + 3] = rgba[source + 3];
+			const source = (sy * width + sx) * pixelSize;
+			if (pixelSize === 1) { payload[target] = pixels[source]; continue; }
+			payload[target] = pixels[source + 2]; payload[target + 1] = pixels[source + 1];
+			payload[target + 2] = pixels[source]; payload[target + 3] = pixels[source + 3];
 		}
 		chunks.push(strToU8(`${tileX * 64},${tileY * 64},LZF,${payload.length}\n`), payload);
 	}
@@ -406,8 +439,11 @@ function kraFilterConfig(adjustment: LayerAdjustment): { name: string; xml: stri
 }
 
 /** Krita names difference "diff"; the other supported ids match ours. */
-function kraCompositeOp(mode: string | undefined): string {
-	return mode === 'difference' ? 'diff' : mode || 'normal';
+function kraCompositeOp(layer: Layer): string {
+	const source = exportedSourceMode(layer, 'kra');
+	if (source !== undefined) { return String(source); }
+	const mode = layer.blendMode || 'normal';
+	return mode === 'difference' ? 'diff' : isDocumentBlendMode(mode) ? mode : 'normal';
 }
 
 function writeKra(layers: Layer[], width: number, height: number, rendered: ImageData): LayerDocumentWriteResult {
@@ -424,11 +460,19 @@ function writeKra(layers: Layer[], width: number, height: number, rendered: Imag
 		const output: string[] = [];
 		for (const layer of layers.filter(item => (item.parentId || undefined) === parentId).reverse()) {
 			if (layer.kind === 'adjustment' && clippedTarget(layers, layer)) { continue; }
+			warnDroppedMode(layer, 'kra', warnings);
 			const filename = `layer${++index}`;
 			const uuid = `{00000000-0000-4000-8000-${index.toString(16).padStart(12, '0')}}`;
-			const common = `name="${xml(layer.name || 'Layer')}" uuid="${uuid}" filename="${filename}" visible="${layer.visible === false ? 0 : 1}" opacity="${Math.round((layer.opacity ?? 1) * 255)}" compositeop="${xml(kraCompositeOp(layer.blendMode))}"`;
+			const common = `name="${xml(layer.name || 'Layer')}" uuid="${uuid}" filename="${filename}" visible="${layer.visible === false ? 0 : 1}" opacity="${Math.round((layer.opacity ?? 1) * 255)}" compositeop="${xml(kraCompositeOp(layer))}"`;
 			if (layer.kind === 'group') {
-				output.push(`<layer ${common} nodetype="grouplayer" passthrough="${exportsPassThrough(layer) ? 1 : 0}"><layers>${build(layer.id as string)}</layers></layer>`);
+				let masks = '';
+				if (layer.rasterMask) {
+					const maskFilename = `mask${++index}`, maskPath = `${documentName}/layers/${maskFilename}.pixelselection`;
+					files[maskPath] = kraPaintDevice(maskOnCanvas(layer, width, height), width, height, 1);
+					files[`${maskPath}.defaultpixel`] = Uint8Array.from([layer.rasterMask.invert ? 255 : 0]);
+					masks = `<masks><mask name="Transparency Mask" nodetype="transparencymask" filename="${maskFilename}" x="0" y="0" visible="1"/></masks>`;
+				}
+				output.push(`<layer ${common} nodetype="grouplayer" passthrough="${exportsPassThrough(layer) ? 1 : 0}">${masks}<layers>${build(layer.id as string)}</layers></layer>`);
 			} else if (layer.kind === 'adjustment' && layer.adjustment) {
 				const config = kraFilterConfig(layer.adjustment);
 				if (!config) { warnings.push(`“${layer.name || layer.adjustment.type}” is represented only by the merged preview in KRA`); continue; }

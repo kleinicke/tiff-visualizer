@@ -1,0 +1,112 @@
+/**
+ * Keyboard shortcut hints: the key shown beside context-menu entries, and the
+ * complete list opened by the "Keyboard Shortcuts" entry or the `?` key.
+ */
+
+import { experimentOn } from './experiment-flag.js';
+
+type Host = 'vscode' | 'web' | 'jetbrains';
+
+/** Where the viewer runs; the panel toggles are VS Code keybindings only. */
+function host(): Host {
+	if (document.documentElement.classList.contains('jetbrains-host')) return 'jetbrains';
+	return document.body.classList.contains('web-app') ? 'web' : 'vscode';
+}
+
+const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform);
+
+/** Keys of the commands as each host actually binds them. */
+const SHORTCUTS: Record<string, { vscode?: string; browser?: string }> = {
+	'tiffVisualizer.toggleHistogram': { vscode: isMac ? '⌘H' : 'Ctrl+H', browser: 'G' },
+	'tiffVisualizer.toggleMetadata': { vscode: isMac ? '⌘M' : 'Ctrl+M', browser: 'I' },
+	'tiffVisualizer.toggleMeasure': { vscode: isMac ? '⇧⌘M' : 'Ctrl+Shift+M', browser: 'A' },
+	'tiffVisualizer.copyImageInfo': { vscode: isMac ? '⇧⌘I' : 'Ctrl+Shift+I' },
+	'tiffVisualizer.copyImage': { vscode: isMac ? '⌘C' : 'Ctrl+C', browser: isMac ? '⌘C' : 'Ctrl+C' },
+	'tiffVisualizer.pastePosition': { vscode: isMac ? '⌘V' : 'Ctrl+V', browser: isMac ? '⌘V' : 'Ctrl+V' },
+};
+
+/** The key shown beside a menu entry, or undefined when this host binds none. */
+export function menuShortcut(command: string): string | undefined {
+	const entry = SHORTCUTS[command];
+	if (!entry) return undefined;
+	if (host() === 'vscode') return entry.vscode;
+	// G/I/A belong to the design experiment `browserShortcuts`; Ctrl/Cmd+C and V always work.
+	if (entry.browser?.length === 1 && !experimentOn('browserShortcuts')) return undefined;
+	return entry.browser;
+}
+
+function shortcutRows(): [string, string][] {
+	const vscode = host() === 'vscode';
+	const rows: [string, string][] = [];
+	if (vscode) {
+		rows.push(
+			[SHORTCUTS['tiffVisualizer.toggleHistogram'].vscode!, 'Toggle Histogram'],
+			[SHORTCUTS['tiffVisualizer.toggleMetadata'].vscode!, 'Toggle Metadata Panel'],
+			[SHORTCUTS['tiffVisualizer.toggleMeasure'].vscode!, 'Toggle Measure Panel'],
+			[SHORTCUTS['tiffVisualizer.copyImageInfo'].vscode!, 'Copy Image Information'],
+		);
+	} else if (experimentOn('browserShortcuts')) {
+		rows.push(['G', 'Toggle Histogram'], ['I', 'Toggle Metadata Panel'], ['A', 'Toggle Measure Panel']);
+	}
+	rows.push(
+		[isMac ? '⌘C' : 'Ctrl+C', 'Copy image and position'],
+		[isMac ? '⌘V' : 'Ctrl+V', 'Paste position'],
+		[isMac ? '⌥ + wheel' : 'Ctrl + wheel', 'Zoom (plain wheel with Scroll to Zoom on)'],
+		['← / →', 'Previous / next image or page'],
+		['[ / ]', 'Previous / next plane, channel or slice'],
+		['C', 'Switch to the compared image'],
+		['V R E P F L N W B', 'Measure tools (while the Measure panel is open)'],
+		['M / O', 'Mask overlay / ROI outlines (Measure panel open)'],
+		['H (hold)', 'Peek at the image without overlays (Measure panel open)'],
+		['?', 'This list'],
+	);
+	return rows;
+}
+
+let shortcutDialog: HTMLDialogElement | null = null;
+
+/** The complete list of keys, opened by "Keyboard Shortcuts" or `?`. */
+export function showShortcutList(): void {
+	shortcutDialog?.remove();
+	const dialog = document.createElement('dialog');
+	dialog.className = 'shortcut-list';
+	dialog.setAttribute('aria-labelledby', 'shortcut-list-title');
+	const title = document.createElement('h2');
+	title.id = 'shortcut-list-title';
+	title.textContent = 'Keyboard shortcuts';
+	const table = document.createElement('table');
+	for (const [key, label] of shortcutRows()) {
+		const row = table.insertRow();
+		const kbd = document.createElement('kbd');
+		kbd.textContent = key;
+		row.insertCell().append(kbd);
+		row.insertCell().textContent = label;
+	}
+	const close = document.createElement('button');
+	close.type = 'button';
+	close.textContent = 'Close';
+	close.addEventListener('click', () => dialog.close());
+	dialog.addEventListener('close', () => { dialog.remove(); if (shortcutDialog === dialog) shortcutDialog = null; });
+	dialog.append(title, table, close);
+	document.body.append(dialog);
+	shortcutDialog = dialog;
+	dialog.showModal();
+	close.focus();
+}
+
+function isTyping(target: EventTarget | null): boolean {
+	if (!(target instanceof HTMLElement)) return false;
+	if (target.isContentEditable) return true;
+	if (target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return true;
+	return target instanceof HTMLInputElement && !['range', 'checkbox', 'radio', 'button'].includes(target.type);
+}
+
+/** `?` opens the shortcut list unless a text field has focus. */
+export function installShortcutListKey(): void {
+	document.addEventListener('keydown', event => {
+		if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || isTyping(event.target)) return;
+		if (event.key !== '?') return;
+		event.preventDefault();
+		showShortcutList();
+	});
+}

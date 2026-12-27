@@ -30,6 +30,7 @@ export type DecoderKind =
 	| 'tga'
 	| 'sgi'
 	| 'web-image'
+	| 'heic'
 	| 'jxl'
 	| 'jxr'
 	| 'jp2'
@@ -54,6 +55,8 @@ export interface FormatEntry {
 	 * to it; `undefined` for every other kind.
 	 */
 	readonly layeredFormat?: 'ora' | 'kra' | 'psd' | 'psb' | 'xcf' | 'affinity';
+	/** An `npy` entry read by a decoder of its own (see `isTensorFormat`), in ranges when it is large. */
+	readonly volume?: true;
 }
 
 /**
@@ -61,34 +64,45 @@ export interface FormatEntry {
  * entries cannot shadow one another the way the old `if/else` chain could.
  */
 export const FORMATS: readonly FormatEntry[] = [
-	{ kind: 'tiff', label: 'TIFF', extensions: ['tif', 'tiff', 'tf2', 'tf8', 'btf', 'geotiff'] },
+	{ kind: 'tiff', label: 'TIFF', extensions: ['tif', 'tiff', 'tf2', 'tf8', 'btf', 'geotiff', 'svs', 'qptiff', 'scn', 'stk', 'lsm'] },
 	{ kind: 'exr', label: 'OpenEXR', extensions: ['exr'] },
-	{ kind: 'pfm', label: 'PFM', extensions: ['pfm'] },
-	{ kind: 'netpbm', label: 'NetPBM', extensions: ['ppm', 'pgm', 'pbm', 'pam'] },
-	{ kind: 'png', label: 'PNG/JPEG', extensions: ['png', 'jpg', 'jpeg'] },
-	{ kind: 'npy', label: 'NumPy / NIfTI', extensions: ['npy', 'npz', 'nii'] },
+	{ kind: 'pfm', label: 'PFM', extensions: ['pfm', 'phm', 'pf4'] },
+	{ kind: 'netpbm', label: 'NetPBM', extensions: ['ppm', 'pgm', 'pbm', 'pnm', 'pam'] },
+	{ kind: 'png', label: 'PNG/JPEG', extensions: ['png', 'apng', 'jpg', 'jpeg', 'jpe', 'jfif', 'jif', 'jps', 'mpo', 'thm', 'jls'] },
+	{ kind: 'npy', label: 'NumPy', extensions: ['npy', 'npz'] },
+	// Volumes behind a header of their own share NumPy's plane navigation.
+	{ kind: 'npy', label: 'NIfTI', extensions: ['nii'], volume: true },
+	{ kind: 'npy', label: 'NRRD', extensions: ['nrrd'], volume: true },
+	{ kind: 'npy', label: 'MetaImage', extensions: ['mha'], volume: true },
+	{ kind: 'npy', label: 'MRC', extensions: ['mrc', 'mrcs', 'ccp4'], volume: true },
+	// Tensors of machine learning tools and MATLAB variables, listed like the members of an NPZ.
+	{ kind: 'npy', label: 'safetensors', extensions: ['safetensors'], volume: true },
+	{ kind: 'npy', label: 'PyTorch', extensions: ['pt', 'pth'], volume: true },
+	{ kind: 'npy', label: 'MATLAB', extensions: ['mat'], volume: true },
 	{ kind: 'hdr', label: 'Radiance HDR', extensions: ['hdr'] },
 	{ kind: 'sgi', label: 'SGI RGB', extensions: ['rgb', 'rgba', 'sgi', 'bw'] },
-	{ kind: 'tga', label: 'TGA', extensions: ['tga'] },
-	{ kind: 'web-image', label: 'Browser image', extensions: ['webp', 'avif', 'bmp', 'ico'] },
+	{ kind: 'tga', label: 'TGA', extensions: ['tga', 'icb', 'vda'] },
+	{ kind: 'web-image', label: 'Browser image', extensions: ['webp', 'avif', 'bmp', 'dib', 'ico', 'cur'] },
+	// Decoded by the computer's own HEVC decoder; the viewer ships none.
+	{ kind: 'heic', label: 'HEIC', extensions: ['heic', 'heif', 'hif'] },
 	{ kind: 'jxl', label: 'JPEG XL', extensions: ['jxl'] },
 	{ kind: 'jxr', label: 'JPEG XR', extensions: ['jxr', 'wdp', 'hdp'] },
 	// Both spellings: the boxed JP2/JPX container and the bare codestream.
 	// `.jp2` is how every Sentinel-2 band ships inside a .SAFE product.
-	{ kind: 'jp2', label: 'JPEG 2000', extensions: ['jp2', 'jpf', 'jpx', 'j2k', 'j2c', 'jpc'] },
-	{ kind: 'fits', label: 'FITS', extensions: ['fits', 'fit', 'fts', 'fz'] },
+	{ kind: 'jp2', label: 'JPEG 2000', extensions: ['jp2', 'jpf', 'jpx', 'j2k', 'j2c', 'jpc', 'jph', 'jhc'] },
+	{ kind: 'fits', label: 'FITS', extensions: ['fits', 'fit', 'fts', 'fz', 'ftz'] },
 	{ kind: 'dicom', label: 'DICOM', extensions: ['dcm', 'dicom'] },
 	{ kind: 'netcdf', label: 'NetCDF', extensions: ['nc', 'nc4', 'cdf'] },
 	{ kind: 'czi', label: 'Zeiss CZI', extensions: ['czi'] },
 	{ kind: 'nd2', label: 'Nikon ND2', extensions: ['nd2'] },
-	{ kind: 'lif', label: 'Leica LIF', extensions: ['lif'] },
+	{ kind: 'lif', label: 'Leica LIF', extensions: ['lif', 'lof'] },
 	{ kind: 'sdt', label: 'Becker & Hickl SDT', extensions: ['sdt'] },
 	{ kind: 'layered', label: 'OpenRaster', extensions: ['ora'], layeredFormat: 'ora' },
-	{ kind: 'layered', label: 'Krita', extensions: ['kra'], layeredFormat: 'kra' },
-	{ kind: 'layered', label: 'Photoshop', extensions: ['psd'], layeredFormat: 'psd' },
+	{ kind: 'layered', label: 'Krita', extensions: ['kra', 'krz'], layeredFormat: 'kra' },
+	{ kind: 'layered', label: 'Photoshop', extensions: ['psd', 'pdd', 'psdt'], layeredFormat: 'psd' },
 	{ kind: 'layered', label: 'Photoshop Large', extensions: ['psb'], layeredFormat: 'psb' },
 	{ kind: 'layered', label: 'GIMP XCF', extensions: ['xcf'], layeredFormat: 'xcf' },
-	{ kind: 'layered', label: 'Affinity Photo', extensions: ['afphoto', 'af'], layeredFormat: 'affinity' },
+	{ kind: 'layered', label: 'Affinity', extensions: ['afphoto', 'afdesign', 'afpub', 'af'], layeredFormat: 'affinity' },
 ];
 
 const BY_EXTENSION: ReadonlyMap<string, FormatEntry> = (() => {
@@ -107,9 +121,42 @@ const BY_EXTENSION: ReadonlyMap<string, FormatEntry> = (() => {
 	return map;
 })();
 
+/** Gzip-compressed files that open like the format inside, by its extension. */
+const GZIPPED = ['nii', 'fits', 'fit', 'fts'];
+/** The same for the formats whose decoders read only the file inside (`gzip-source.ts`). */
+const GZIP_WRAPPED = ['tif', 'tiff', 'exr', 'pfm', 'ppm', 'pgm', 'pbm', 'pam', 'npy', 'nc', 'dcm', 'mrc', 'xcf'];
+
+/** Two-part suffixes the viewer opens besides `allExtensions()`, such as `nii.gz`. */
+export const COMPOUND_EXTENSIONS: readonly string[] = [...GZIPPED, ...GZIP_WRAPPED].map(extension => `${extension}.gz`);
+
+/** The format a `name.<extension>.gz` file holds, if it is one that opens compressed. */
+function gzippedFormat(path: string): FormatEntry | undefined {
+	const inner = gzippedExtension(path);
+	return GZIPPED.includes(inner) || GZIP_WRAPPED.includes(inner) ? BY_EXTENSION.get(inner) : undefined;
+}
+
+function gzippedExtension(path: string): string {
+	return /\.([a-z]+)\.gz$/i.exec(path)?.[1].toLowerCase() ?? '';
+}
+
+/** Whether the viewer has to unpack this file before a decoder reads it. */
+export function opensUnwrapped(path: string): boolean {
+	return GZIP_WRAPPED.includes(gzippedExtension(path.split(/[?#]/, 1)[0]));
+}
+
+/** `path` without the `.gz` of a file the viewer unpacks. */
+export function unwrappedPath(path: string): string {
+	return opensUnwrapped(path) ? path.replace(/\.gz(?=$|[?#])/i, '') : path;
+}
+
 /** Every extension the viewer claims, sorted — used to check package.json. */
 export function allExtensions(): string[] {
 	return [...BY_EXTENSION.keys()].sort();
+}
+
+/** True for a file name some decoder claims. Extensionless names are not: they could be anything. */
+export function isImageFileName(name: string): boolean {
+	return !!gzippedFormat(name) || BY_EXTENSION.has(extensionOf(name));
 }
 
 /** Extension of `path` without the dot, lower-cased; '' when there is none. */
@@ -148,13 +195,41 @@ export function resolveFormat(path: string, formatHint?: string): FormatEntry | 
 		if (hinted) { return hinted; }
 	}
 	const pathname = path.split(/[?#]/, 1)[0].toLowerCase();
-	if (pathname.endsWith('.nii.gz')) { return BY_EXTENSION.get('nii') || null; }
+	const gzipped = gzippedFormat(pathname);
+	if (gzipped) { return gzipped; }
 	const extension = extensionOf(path);
 	if (!extension) {
 		return FORMATS.find(entry => entry.kind === 'dicom') || null;
 	}
 	return BY_EXTENSION.get(extension) || null;
 }
+
+/** The volume format of `path` (or of its recognised content), or '' for any other file. */
+export function volumeFormatOf(path: string, formatHint?: string): string {
+	const entry = resolveFormat(path, formatHint);
+	return entry?.volume ? entry.label : '';
+}
+
+/** Whether `path` is a volume whose slices can be read without unpacking the file first, as far as its name tells. */
+export function isRawVolume(path: string, formatHint?: string): boolean {
+	return !!volumeFormatOf(path, formatHint) && (!!formatHint || !/\.gz(?:[?#]|$)/i.test(path));
+}
+
+/** Whether `label`, a loaded image's format, is one of the volume formats. */
+export function isVolumeFormat(label: string | null | undefined): boolean {
+	return FORMATS.some(entry => entry.volume && entry.label === label);
+}
+
+/** Whether `label` is a format whose tensors the NumPy decoder lists as arrays. */
+export function isTensorFormat(label: string | null | undefined): boolean {
+	return label === 'safetensors' || label === 'PyTorch' || label === 'MATLAB';
+}
+
+/** Formats whose decoded data can be opened as a point cloud, by settings key. */
+export const POINT_CLOUD_FORMATS: readonly string[] = [
+	'tiff-float', 'tiff-int', 'tiff-int-signed', 'tiff-int-wide', 'tiff-uint16',
+	'pfm', 'npy', 'npy-float', 'npy-uint', 'png',
+];
 
 /**
  * What to tell the user when a file reached the browser's own image decoder

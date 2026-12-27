@@ -1,7 +1,6 @@
 //! `compositePrepared` from `media/modules/layer-compositor.ts`, bit for bit,
-//! for its common RGBA paths: 4-channel layers in the normal and full-canvas
-//! document fast paths, clipping surfaces, and level/curve and hue/saturation
-//! adjustments.
+//! for its common RGBA paths: 4-channel layers in every document mode, with
+//! masks and clipping, and level/curve and hue/saturation adjustments.
 //!
 //! The TypeScript compositor stores samples in `Float32Array`s and computes in
 //! doubles. This does the same (f32 storage, f64 arithmetic with the same
@@ -9,13 +8,16 @@
 //! `Math.min`/`Math.max`'s NaN and signed-zero rules, so every stored sample
 //! equals the TypeScript one. `RgbaLayerCompositor` (f32 arithmetic) is faster
 //! still but only close. The caller decides eligibility and falls back to
-//! TypeScript for everything else (masks, arithmetic modes, other channel
-//! counts, offset document layers, the remaining adjustments).
+//! TypeScript for everything else (arithmetic and mask modes, other channel
+//! counts, the remaining adjustments).
 
+use super::document::{
+    blend_document_color, blend_document_unit, blend_unclamped_unit, is_whole_color, root_of,
+};
 use wasm_bindgen::prelude::*;
 
 /// `Math.max(a, b)`: NaN if either is NaN, and +0 above -0.
-fn js_max(a: f64, b: f64) -> f64 {
+pub(super) fn js_max(a: f64, b: f64) -> f64 {
     if a.is_nan() || b.is_nan() {
         f64::NAN
     } else if a > b {
@@ -29,7 +31,7 @@ fn js_max(a: f64, b: f64) -> f64 {
 }
 
 /// `Math.min(a, b)`: NaN if either is NaN, and -0 below +0.
-fn js_min(a: f64, b: f64) -> f64 {
+pub(super) fn js_min(a: f64, b: f64) -> f64 {
     if a.is_nan() || b.is_nan() {
         f64::NAN
     } else if a < b {
@@ -44,7 +46,7 @@ fn js_min(a: f64, b: f64) -> f64 {
 }
 
 /// `Math.max(0, Math.min(1, value))`.
-fn js_clamp_unit(value: f64) -> f64 {
+pub(super) fn js_clamp_unit(value: f64) -> f64 {
     js_max(0.0, js_min(1.0, value))
 }
 
@@ -90,8 +92,29 @@ fn blend_document_value(below: f64, source: f64, mode: u32, type_max: f64) -> f6
         5 => js_max(below, source),
         6 => (below - source).abs(),
         7 => below + source - 2.0 * below * source / max,
-        _ => source,
+        0 => source,
+        _ => blend_document_unit(below / max, source / max, mode) * max,
     }
+}
+
+/// `compositeWholeColor`: one invalid channel leaves no color to compare.
+fn compose_whole_color(
+    below: [f64; 3],
+    source: [f64; 3],
+    mode: u32,
+    (sa, da, oa): (f64, f64, f64),
+    type_max: f64,
+) -> [f64; 3] {
+    if !below.iter().chain(&source).all(|value| value.is_finite()) {
+        return [f64::NAN; 3];
+    }
+    let blended = blend_document_color(below, source, mode, type_max, false);
+    std::array::from_fn(|channel| {
+        ((1.0 - sa) * da * below[channel]
+            + (1.0 - da) * sa * source[channel]
+            + da * sa * blended[channel])
+            / oa
+    })
 }
 
 #[allow(clippy::too_many_arguments)] // The TypeScript helper's parameter list.
@@ -118,20 +141,21 @@ fn compose_document_channel(
 }
 
 fn sample_lut(table: &[f32], value: f64, type_max: f64) -> f64 {
-    let position = js_max(0.0, js_min(255.0, value * 255.0 / type_max));
+    let last = f64::from(u32::try_from(table.len() - 1).unwrap_or(u32::MAX));
+    let position = js_max(0.0, js_min(last, value * last / type_max));
     if position.is_nan() {
         // `table[NaN]` is undefined in JavaScript, and so is the arithmetic.
         return f64::NAN;
     }
     let low = position.floor();
-    let high = js_min(255.0, low + 1.0);
+    let high = js_min(last, low + 1.0);
     let fraction = position - low;
     let at = |index: f64| f64::from(table[lut_index(index)]);
     at(low) + (at(high) - at(low)) * fraction
 }
 
-/// An integral LUT position in 0..=255 as an index.
-// `sample_lut` clamps to 0..=255 and floors before indexing.
+/// An integral LUT position as an index.
+// `sample_lut` clamps to the table and floors before indexing.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn lut_index(position: f64) -> usize {
     position as usize
@@ -201,7 +225,7 @@ impl HueBand {
 }
 
 /// A prepared hue/saturation adjustment (`PreparedHue`).
-struct Hue {
+pub(crate) struct Hue {
     colorize: Option<(f64, f64, f64)>,
     master: Option<HueBand>,
     bands: Vec<HueBand>,
@@ -209,7 +233,7 @@ struct Hue {
 
 impl Hue {
     /// `[colorize?, hue, saturation, delta, master?, ...band, ...bands]`, each band `HueBand::FIELDS` values.
-    fn read(values: &[f64]) -> Result<Self, JsValue> {
+    pub(crate) fn read(values: &[f64]) -> Result<Self, JsValue> {
         let head = 5 + HueBand::FIELDS;
         if values.len() < head || !(values.len() - head).is_multiple_of(HueBand::FIELDS) {
             return Err(JsValue::from_str("Malformed hue/saturation parameters"));
@@ -234,13 +258,27 @@ impl Hue {
         clippy::float_cmp,
         clippy::manual_midpoint
     )]
-    fn apply(&self, pixel: &mut [f32], type_max: f64, amount: f64) {
+    pub(crate) fn apply(&self, pixel: &mut [f32], type_max: f64, amount: f64) {
         let original_red = f64::from(pixel[0]);
         let original_green = f64::from(pixel[1]);
         let original_blue = f64::from(pixel[2]);
-        let r = original_red / type_max;
-        let g = original_green / type_max;
-        let b = original_blue / type_max;
+        let mut r = original_red / type_max;
+        let mut g = original_green / type_max;
+        let mut b = original_blue / type_max;
+        let master = self.master.as_ref();
+        let veil = match (self.colorize, master) {
+            (None, Some(master)) => master.lightness_step,
+            _ => 0.0,
+        };
+        if veil > 0.0 {
+            r = r * (1.0 - veil) + veil;
+            g = g * (1.0 - veil) + veil;
+            b = b * (1.0 - veil) + veil;
+        } else if veil < 0.0 {
+            r *= 1.0 + veil;
+            g *= 1.0 + veil;
+            b *= 1.0 + veil;
+        }
         let max = js_max(js_max(r, g), b);
         let min = js_min(js_min(r, g), b);
         let delta = max - min;
@@ -271,21 +309,59 @@ impl Hue {
                 lightness + (1.0 - lightness) * shift
             };
         } else {
-            let source_hue = hue;
-            if let Some(master) = &self.master {
-                hue = (hue + master.hue * 1.0 + 360.0) % 360.0;
-                saturation = js_clamp_unit(saturation + master.saturation_step * 1.0);
-                lightness = js_clamp_unit(lightness + master.lightness_step * 1.0);
-            }
+            let (mut turn, mut light, mut vivid) = (0.0, 0.0, 0.0);
             for band in &self.bands {
-                let weight = band.weight(source_hue);
+                let weight = band.weight(hue);
                 if weight <= 0.0 {
                     continue;
                 }
-                hue = (hue + band.hue * weight + 360.0) % 360.0;
-                saturation = js_clamp_unit(saturation + band.saturation_step * weight);
-                lightness = js_clamp_unit(lightness + band.lightness_step * weight);
+                turn += band.hue * weight;
+                light = js_max(-1.0, js_min(1.0, light + band.lightness_step * weight));
+                let step = band.saturation_step * weight;
+                vivid = if vivid > 0.0 && step > 0.0 {
+                    vivid + step - vivid * step
+                } else {
+                    js_max(-1.0, js_min(1.0, vivid + step))
+                };
             }
+            if light != 0.0 {
+                let mut value = lightness + saturation * js_min(lightness, 1.0 - lightness);
+                let mut purity = if value > 0.0 {
+                    2.0 * (1.0 - lightness / value)
+                } else {
+                    0.0
+                };
+                if light > 0.0 {
+                    purity *= 1.0 - light;
+                } else {
+                    value *= 1.0 + light * purity;
+                    let inverse = 1.0 / (purity + 1e-3);
+                    let divisor = -light - inverse + 1e-3;
+                    purity = if divisor == 0.0 {
+                        1.0
+                    } else {
+                        js_clamp_unit(1.0 + (inverse - 1.0) / divisor)
+                    };
+                }
+                lightness = value * (1.0 - purity / 2.0);
+                let room = js_min(lightness, 1.0 - lightness);
+                saturation = if room > 0.0 {
+                    (value - lightness) / room
+                } else {
+                    0.0
+                };
+            }
+            let base = master.map_or(0.0, |master| master.saturation_step);
+            for step in [base, vivid] {
+                saturation = js_clamp_unit(if step > 0.0 {
+                    saturation / (1.0 - step + 0.01)
+                } else {
+                    saturation * (1.0 + step)
+                });
+            }
+            lightness = js_clamp_unit(lightness);
+            let master_hue = master.map_or(0.0, |master| master.hue);
+            hue = ((hue + turn + master_hue) % 360.0 + 360.0) % 360.0;
         }
         let chroma = (1.0 - (2.0 * lightness - 1.0).abs()) * saturation;
         let x = chroma * (1.0 - ((hue / 60.0) % 2.0 - 1.0).abs());
@@ -340,6 +416,178 @@ struct Placement {
     y_end: usize,
 }
 
+/// The mask of the layer that is added next (`rasterMaskFactor`).
+struct Mask {
+    data: Vec<u8>,
+    width: usize,
+    height: usize,
+    channels: usize,
+    type_max: f64,
+    offset_x: i64,
+    offset_y: i64,
+    invert: bool,
+}
+
+impl Mask {
+    fn factor(&self, x: usize, y: usize) -> f64 {
+        let inside = |canvas: usize, offset: i64, size: usize| {
+            usize::try_from(i64::try_from(canvas).ok()? - offset)
+                .ok()
+                .filter(|at| *at < size)
+        };
+        let (Some(x), Some(y)) = (
+            inside(x, self.offset_x, self.width),
+            inside(y, self.offset_y, self.height),
+        ) else {
+            return f64::from(self.invert);
+        };
+        let value = f64::from(self.data[(y * self.width + x) * self.channels]);
+        let factor = js_clamp_unit(value / self.type_max);
+        if self.invert {
+            1.0 - factor
+        } else {
+            factor
+        }
+    }
+}
+
+/// `compositingFlags`: mix by alpha, or blend, in linear light; keep the alpha below.
+const LINEAR_MIX: u32 = 1;
+const LINEAR_BLEND: u32 = 2;
+const KEEP_ALPHA: u32 = 4;
+const LEGACY_ALPHA: u32 = 8;
+const UNCLAMPED: u32 = 16;
+
+/// `legacyWeight`: the share GIMP 2.8 gives a layer over an alpha below.
+fn legacy_weight(weight: f64, alpha: f64, below: f64) -> f64 {
+    let shared = if below < alpha {
+        weight / alpha * below
+    } else {
+        weight
+    };
+    shared / (below + (1.0 - below) * shared)
+}
+
+/// `LayerCompositing` of the next blended layers, with the light tables.
+#[derive(Default)]
+struct Compositing {
+    flags: u32,
+    decode: Vec<f64>,
+    encode: Vec<f64>,
+}
+
+impl Compositing {
+    fn has(&self, flag: u32) -> bool {
+        self.flags & flag != 0
+    }
+
+    /// `lookUpLight`.
+    // The caller passes values from 0 to 1, so the index is in the table.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
+    fn look_up(table: &[f64], value: f64) -> f64 {
+        let steps = table.len() - 1;
+        let position = value * steps as f64;
+        let i = (position as usize).min(steps - 1);
+        table[i] + (table[i + 1] - table[i]) * (position - i as f64)
+    }
+
+    fn decode_light(&self, value: f64, type_max: f64) -> f64 {
+        let unit = value / type_max;
+        type_max
+            * if value < 0.0 {
+                unit / 12.92
+            } else if value <= type_max {
+                Self::look_up(&self.decode, unit)
+            } else {
+                // `brightToLinear`
+                let x = (unit + 0.055) / 1.055;
+                let root = root_of(x, 5);
+                x * x * root * root
+            }
+    }
+
+    fn encode_light(&self, value: f64, type_max: f64) -> f64 {
+        let unit = value / type_max;
+        type_max
+            * if value < 0.0 {
+                unit * 12.92
+            } else if value <= type_max {
+                Self::look_up(&self.encode, unit)
+            } else {
+                // `brightToSrgb`
+                let root = root_of(unit, 3);
+                1.055 * root * root.sqrt().sqrt() - 0.055
+            }
+    }
+
+    /// `compositeWithLight`.
+    fn compose(
+        &self,
+        below: [f64; 3],
+        source: [f64; 3],
+        mode: u32,
+        (sa, da): (f64, f64),
+        type_max: f64,
+    ) -> [f64; 3] {
+        if !below.iter().chain(&source).all(|value| value.is_finite()) {
+            return [f64::NAN; 3];
+        }
+        let (linear_mix, linear_blend) = (self.has(LINEAR_MIX), self.has(LINEAR_BLEND));
+        let light = |color: [f64; 3]| color.map(|value| self.decode_light(value, type_max));
+        let encoded = |color: [f64; 3]| color.map(|value| self.encode_light(value, type_max));
+        let unclamped = self.has(UNCLAMPED);
+        let channel = |b: f64, s: f64| {
+            if !unclamped {
+                return blend_document_value(b, s, mode, type_max);
+            }
+            let (b, s) = (b / type_max, s / type_max);
+            type_max
+                * blend_unclamped_unit(b, s, mode)
+                    .unwrap_or_else(|| blend_document_value(b, s, mode, 1.0))
+        };
+        let blend = |b: [f64; 3], s: [f64; 3]| {
+            if is_whole_color(mode) {
+                blend_document_color(b, s, mode, type_max, unclamped)
+            } else {
+                std::array::from_fn(|i| channel(b[i], s[i]))
+            }
+        };
+        let (light_below, light_source) = (light(below), light(source));
+        let blended = if linear_blend {
+            blend(light_below, light_source)
+        } else {
+            blend(below, source)
+        };
+        let blended = match (linear_blend, linear_mix) {
+            (false, true) => light(blended),
+            (true, false) => encoded(blended),
+            _ => blended,
+        };
+        let (under, over) = if linear_mix {
+            (light_below, light_source)
+        } else {
+            (below, source)
+        };
+        let oa = sa + da * (1.0 - sa);
+        let mixed = std::array::from_fn(|i| {
+            if self.has(KEEP_ALPHA) {
+                under[i] * (1.0 - sa) + blended[i] * sa
+            } else {
+                ((1.0 - sa) * da * under[i] + (1.0 - da) * sa * over[i] + da * sa * blended[i]) / oa
+            }
+        });
+        if linear_mix {
+            encoded(mixed)
+        } else {
+            mixed
+        }
+    }
+}
+
 /// One RGBA `compositePrepared` call: the canvas accumulates layer by layer.
 #[wasm_bindgen]
 pub struct ExactRgbaComposite {
@@ -349,8 +597,10 @@ pub struct ExactRgbaComposite {
     data: Vec<f32>,
     covered: Vec<f32>,
     covered_count: f64,
-    /// The clipping base's alpha (`clippingBase`), for clipped adjustments.
+    /// The clipping base's alpha (`clippingBase`), for clipped layers.
     clip: Option<Vec<f32>>,
+    mask: Option<Mask>,
+    compositing: Compositing,
     min: f64,
     max: f64,
 }
@@ -376,6 +626,8 @@ impl ExactRgbaComposite {
             covered: vec![0.0; pixels],
             covered_count: 0.0,
             clip: None,
+            mask: None,
+            compositing: Compositing::default(),
             min: 0.0,
             max: 0.0,
         })
@@ -476,6 +728,86 @@ impl ExactRgbaComposite {
         Ok(())
     }
 
+    /// The general loop of `compositePrepared`: any document mode and place,
+    /// with the current mask and clipping base.
+    #[allow(clippy::too_many_arguments)] // Mirrors the TypeScript values.
+    fn blended<T: Sample>(
+        &mut self,
+        source: &[T],
+        width: usize,
+        height: usize,
+        offset_x: i32,
+        offset_y: i32,
+        mode: u32,
+        opacity: f64,
+        value_scale: f64,
+        alpha_divisor: f64,
+        clipped: bool,
+    ) -> Result<(), JsValue> {
+        let place = self.placement(source.len(), width, height, offset_x, offset_y)?;
+        let whole_color = is_whole_color(mode);
+        for y in place.y_start..place.y_end {
+            let layer_y = canvas_to_layer(y, place.offset_y);
+            for x in place.x_start..place.x_end {
+                let pixel = y * self.width + x;
+                let di = pixel * 4;
+                let si = (layer_y * place.width + canvas_to_layer(x, place.offset_x)) * 4;
+                let mask = self.mask.as_ref().map_or(1.0, |mask| mask.factor(x, y));
+                let own = source_alpha(source[si + 3].value(), mask * opacity, alpha_divisor);
+                let clip = match &self.clip {
+                    Some(clip) if clipped => f64::from(clip[pixel]),
+                    _ => 1.0,
+                };
+                if own <= 0.0 || clip <= 0.0 {
+                    continue;
+                }
+                if !own.is_finite() || !clip.is_finite() {
+                    self.cover_invalid(pixel);
+                    continue;
+                }
+                let mut sa = own * clip;
+                if sa <= 0.0 {
+                    continue;
+                }
+                let da = f64::from(self.covered[pixel]);
+                let keep_alpha = self.compositing.has(KEEP_ALPHA);
+                if js_falsy(da) && keep_alpha {
+                    continue;
+                }
+                if self.compositing.has(LEGACY_ALPHA) {
+                    sa = legacy_weight(sa, source[si + 3].value() / alpha_divisor, da);
+                }
+                let oa = if keep_alpha { da } else { sa + da * (1.0 - sa) };
+                // `sampleLayer` goes through a `Float32Array`.
+                let color: [f64; 3] = std::array::from_fn(|channel| {
+                    f64::from(store(source[si + channel].value() * value_scale))
+                });
+                let below: [f64; 3] =
+                    std::array::from_fn(|channel| f64::from(self.data[di + channel]));
+                let result = if self.compositing.flags != 0 && da > 0.0 {
+                    self.compositing
+                        .compose(below, color, mode, (sa, da), self.type_max)
+                } else if whole_color && da > 0.0 {
+                    compose_whole_color(below, color, mode, (sa, da, oa), self.type_max)
+                } else {
+                    std::array::from_fn(|channel| {
+                        let (below, color) = (below[channel], color[channel]);
+                        compose_document_channel(below, color, mode, sa, da, oa, self.type_max)
+                    })
+                };
+                for (channel, value) in result.into_iter().enumerate() {
+                    self.data[di + channel] = store(value);
+                }
+                if js_falsy(da) {
+                    self.covered_count += 1.0;
+                }
+                self.covered[pixel] = store(oa);
+                self.data[di + 3] = store(oa);
+            }
+        }
+        Ok(())
+    }
+
     /// `compositeDocumentLayerFast`: a canvas-sized layer at the origin.
     fn document<T: Sample>(
         &mut self,
@@ -488,6 +820,7 @@ impl ExactRgbaComposite {
         if source.len() != self.data.len() {
             return Err(JsValue::from_str("Document layer must cover the canvas"));
         }
+        let whole_color = is_whole_color(mode);
         for pixel in 0..self.covered.len() {
             let offset = pixel * 4;
             let source_alpha = js_clamp_unit(source[offset + 3].value() / maximum * opacity);
@@ -506,6 +839,17 @@ impl ExactRgbaComposite {
                         store(source[offset + channel].value() * value_scale);
                 }
                 self.covered_count += 1.0;
+            } else if whole_color {
+                let result = compose_whole_color(
+                    std::array::from_fn(|channel| f64::from(self.data[offset + channel])),
+                    std::array::from_fn(|channel| source[offset + channel].value() * value_scale),
+                    mode,
+                    (source_alpha, da, oa),
+                    self.type_max,
+                );
+                for channel in 0..3 {
+                    self.data[offset + channel] = store(result[channel]);
+                }
             } else {
                 for channel in 0..3 {
                     let foreground = source[offset + channel].value() * value_scale;
@@ -545,17 +889,12 @@ impl ExactRgbaComposite {
             let layer_y = canvas_to_layer(y, place.offset_y);
             for x in place.x_start..place.x_end {
                 let base = (layer_y * place.width + canvas_to_layer(x, place.offset_x)) * 4;
-                // `sourceAlphaAt`: coverage is the clamped opacity (no mask here).
-                alpha[y * self.width + x] = store(if coverage <= 0.0 {
-                    0.0
-                } else {
-                    let value = source[base + 3].value() / alpha_divisor;
-                    if value.is_finite() {
-                        js_clamp_unit(value * coverage)
-                    } else {
-                        f64::NAN
-                    }
-                });
+                let mask = self.mask.as_ref().map_or(1.0, |mask| mask.factor(x, y));
+                alpha[y * self.width + x] = store(source_alpha(
+                    source[base + 3].value(),
+                    mask * coverage,
+                    alpha_divisor,
+                ));
             }
         }
         self.clip = Some(alpha);
@@ -654,6 +993,137 @@ impl ExactRgbaComposite {
         self.document(source, mode, opacity, maximum, value_scale)
     }
 
+    /// Blend an 8-bit layer that has a mask, a clipping base or a place of its own.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the layer's length does not match `width` × `height` × 4.
+    #[allow(clippy::too_many_arguments)] // Mirrors the TypeScript parameters.
+    pub fn add_blended_u8(
+        &mut self,
+        source: &[u8],
+        width: usize,
+        height: usize,
+        offset_x: i32,
+        offset_y: i32,
+        mode: u32,
+        opacity: f64,
+        value_scale: f64,
+        alpha_divisor: f64,
+        clipped: bool,
+    ) -> Result<(), JsValue> {
+        self.blended(
+            source,
+            width,
+            height,
+            offset_x,
+            offset_y,
+            mode,
+            opacity,
+            value_scale,
+            alpha_divisor,
+            clipped,
+        )
+    }
+
+    /// `add_blended_u8` for a float layer.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the layer's length does not match `width` × `height` × 4.
+    #[allow(clippy::too_many_arguments)] // Mirrors the TypeScript parameters.
+    pub fn add_blended_f32(
+        &mut self,
+        source: &[f32],
+        width: usize,
+        height: usize,
+        offset_x: i32,
+        offset_y: i32,
+        mode: u32,
+        opacity: f64,
+        value_scale: f64,
+        alpha_divisor: f64,
+        clipped: bool,
+    ) -> Result<(), JsValue> {
+        self.blended(
+            source,
+            width,
+            height,
+            offset_x,
+            offset_y,
+            mode,
+            opacity,
+            value_scale,
+            alpha_divisor,
+            clipped,
+        )
+    }
+
+    /// `compositingFlags` for the next blended layers; without flags the tables
+    /// may be empty.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the flags need tables that are not there.
+    pub fn set_compositing(
+        &mut self,
+        flags: u32,
+        decode: Vec<f64>,
+        encode: Vec<f64>,
+    ) -> Result<(), JsValue> {
+        if flags != 0 && (decode.len() < 2 || encode.len() < 2) {
+            return Err(JsValue::from_str("Linear compositing needs its tables"));
+        }
+        self.compositing = Compositing {
+            flags,
+            decode,
+            encode,
+        };
+        Ok(())
+    }
+
+    /// The mask for the next layer or adjustment, until `clear_mask`. Its first
+    /// channel counts.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the mask is shorter than its size says.
+    #[allow(clippy::too_many_arguments)] // Mirrors the TypeScript fields.
+    pub fn set_mask(
+        &mut self,
+        data: Vec<u8>,
+        width: usize,
+        height: usize,
+        channels: usize,
+        type_max: f64,
+        offset_x: i32,
+        offset_y: i32,
+        invert: bool,
+    ) -> Result<(), JsValue> {
+        let needed = width
+            .checked_mul(height)
+            .and_then(|pixels| pixels.checked_mul(channels));
+        if channels == 0 || needed.is_none_or(|needed| data.len() < needed) {
+            return Err(JsValue::from_str("Mask length does not match its size"));
+        }
+        self.mask = Some(Mask {
+            data,
+            width,
+            height,
+            channels,
+            type_max,
+            offset_x: i64::from(offset_x),
+            offset_y: i64::from(offset_y),
+            invert,
+        });
+        Ok(())
+    }
+
+    /// The next layers have no mask.
+    pub fn clear_mask(&mut self) {
+        self.mask = None;
+    }
+
     /// Make an 8-bit layer's alpha the clipping base.
     ///
     /// # Errors
@@ -734,24 +1204,28 @@ impl ExactRgbaComposite {
             }
             _ => 1.0,
         };
-        let amount = opacity * 1.0 * clip_coverage;
+        let mask = self.mask.as_ref().map_or(1.0, |mask| {
+            mask.factor(pixel % self.width, pixel / self.width)
+        });
+        let amount = opacity * mask * clip_coverage;
         (amount > 0.0).then_some(amount)
     }
 
-    /// A levels/curves adjustment: three 256-entry tables (red, green, blue).
+    /// A per-channel adjustment: tables for red, green and blue of one length.
     ///
     /// # Errors
     ///
-    /// Fails unless `tables` holds 768 values.
+    /// Fails unless `tables` holds three tables.
     pub fn apply_lut(
         &mut self,
         tables: &[f32],
         opacity: f64,
         clipped: bool,
     ) -> Result<(), JsValue> {
-        if tables.len() != 768 {
-            return Err(JsValue::from_str("Expected three 256-entry tables"));
+        if tables.is_empty() || !tables.len().is_multiple_of(3) {
+            return Err(JsValue::from_str("Expected three tables of one length"));
         }
+        let size = tables.len() / 3;
         for pixel in 0..self.covered.len() {
             let Some(amount) = self.amount(pixel, opacity, clipped) else {
                 continue;
@@ -759,7 +1233,7 @@ impl ExactRgbaComposite {
             let at = pixel * 4;
             for channel in 0..3 {
                 let original = f64::from(self.data[at + channel]);
-                let table = &tables[channel * 256..channel * 256 + 256];
+                let table = &tables[channel * size..(channel + 1) * size];
                 let adjusted = sample_lut(table, original, self.type_max);
                 self.data[at + channel] = store(original + (adjusted - original) * amount);
             }
@@ -840,6 +1314,19 @@ impl ExactRgbaComposite {
     #[must_use]
     pub fn take_data(&mut self) -> Vec<f32> {
         std::mem::take(&mut self.data)
+    }
+}
+
+/// `sourceAlphaAt` within the layer: its alpha times mask and opacity.
+fn source_alpha(alpha: f64, coverage: f64, alpha_divisor: f64) -> f64 {
+    if coverage <= 0.0 {
+        return 0.0;
+    }
+    let alpha = alpha / alpha_divisor;
+    if alpha.is_finite() {
+        js_clamp_unit(alpha * coverage)
+    } else {
+        f64::NAN
     }
 }
 

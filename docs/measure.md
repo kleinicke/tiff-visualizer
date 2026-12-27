@@ -99,6 +99,15 @@ averages a perpendicular band, which suppresses noise without blurring the
 image. This is the standard way to check an edge response, a gradient, or the
 flatness of a background.
 
+### Plots along slices and time
+
+With one ROI selected in a file with sliders, **Plot along T** (or Z, Frame and
+so on) steps through every position, measures the ROI there and plots its mean:
+the time course of a region, or its intensity through the slices. A point ROI
+gives the values of a single pixel. Click the plot to show a position, and export mean, minimum
+and maximum as CSV. The viewer returns to where it was; moving a slider ends the
+run early.
+
 ## Measurements
 
 The table in the Results tab shows the columns you look at while working:
@@ -187,6 +196,18 @@ spreadsheet. When a pattern matches, the panel also shows a per-group summary
 aggregating on export throws away the rows a reviewer needs to check the
 aggregate.
 
+### Images too large to load whole
+
+Slides, large maps and mosaics open at a smaller stored version and load detail
+as you zoom. Shapes, lines, points and the scale bar still use pixels of the
+whole image, so lengths and areas do not depend on the zoom. Intensities of
+regions up to 16 megapixels are read from the stored pixels, a moment after you
+draw them. For larger regions they come from the smaller version; the
+`intensityReduction` column in exports then says how many stored pixels along
+each axis one measured pixel stands for. Line profiles also come from the
+smaller version. The wand, edge tracing and thresholds need the whole image and
+are not available there.
+
 ## Scale and physical units
 
 The **Scale** tab sets pixel size and unit. It is pre-filled automatically from
@@ -200,6 +221,7 @@ the file where the file says something:
   spacing at all — projection images (CR/DX/MG) only carry the detector-plane
   value. It is reported as such, because for a magnified acquisition it is not
   the size of the anatomy.
+- **CZI, ND2 and LIF** pixel sizes, with the Z step for stacks
 - **OME-TIFF** physical pixel sizes (preferred — the acquisition software wrote
   them deliberately)
 - **TIFF resolution tags** (`XResolution`, `YResolution`, `ResolutionUnit`)

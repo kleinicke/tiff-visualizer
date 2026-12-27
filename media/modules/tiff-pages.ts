@@ -16,6 +16,8 @@
  * was chosen for display speed.
  */
 
+import { omeCoordinatesToIfd, omeIfdToCoordinates, type OmeMetadata } from './ome-tiff.js';
+
 export type TiffPageKind = 'image' | 'overview' | 'mask';
 
 export interface TiffPageEntry {
@@ -102,6 +104,12 @@ export function pageOwningIfd(directory: TiffPageEntry[], ifdIndex: number): num
 	const entry = directory.find(item => item.index === ifdIndex);
 	if (!entry) { return ifdIndex; }
 	return entry.kind === 'image' ? entry.index : (entry.parent ?? entry.index);
+}
+
+/** The full-resolution page a pyramid level reduces, or null for any other IFD. */
+export function overviewParent(directory: TiffPageEntry[], ifdIndex: number): number | null {
+	const entry = Array.isArray(directory) ? directory.find(item => item.index === ifdIndex) : undefined;
+	return entry?.kind === 'overview' ? entry.parent : null;
 }
 
 /** Whether this file stores any page at more than one resolution. */
@@ -217,48 +225,6 @@ export function chooseRemoteOpenLevel(
 	const full = levels[0];
 	if (!full || full.width * full.height <= LARGE_PYRAMID_SCENE_THRESHOLD) { return ordinary; }
 	return [...levels].reverse().find(level => canDisplay(level.width, level.height)) || ordinary;
-}
-
-/**
- * The level to hold as the base for a view, given the one already held, or null
- * to keep what is there.
- *
- * Both directions of a zoom, and the reasons they are not symmetrical:
- *
- * **Finer.** Take the largest level that covers the view, that can be drawn,
- * and that is within `pixelBudget`. The budget is what changes when the viewer
- * can also draw a PATCH of a finer level over the visible area: without patches
- * the decoded level is the only detail there is, so it is worth decoding a large
- * one; with them, a 120-megapixel decode to show 1.6 megapixels is a wait with
- * no visible effect, and the base can stop at a level that is cheap to hold
- * while the patch supplies what is actually on screen.
- *
- * **Coarser.** Only when the view has dropped at least a full level below what
- * is held. Detail already decoded is free to keep, so the only reasons to let it
- * go are memory and the zoom range — and a view sitting near a boundary must not
- * switch back and forth on every small change.
- */
-export function levelForZoom(
-	directory: TiffPageEntry[],
-	pageIndex: number,
-	currentIndex: number,
-	displayWidth: number,
-	canDisplay: (width: number, height: number) => boolean,
-	pixelBudget = Infinity,
-): TiffPageEntry | null {
-	const levels = levelsForPage(directory, pageIndex);
-	const current = levels.find(level => level.index === currentIndex);
-	const wanted = levelForDisplayWidth(directory, pageIndex, displayWidth);
-	if (!current || !wanted) { return null; }
-
-	if (wanted.width > current.width) {
-		const target = levels.find(level =>
-			level.width <= wanted.width
-			&& level.width * level.height <= pixelBudget
-			&& canDisplay(level.width, level.height));
-		return target && target.width > current.width ? target : null;
-	}
-	return wanted.width * 2 <= current.width ? wanted : null;
 }
 
 /**
@@ -394,4 +360,32 @@ export function scheduleDetailAfterGesture(delay: number, refine: () => void): (
 	const timer = window.setTimeout(run, delay);
 	if (delay <= 32) { frame = window.requestAnimationFrame(checkFrame); }
 	return cancel;
+}
+
+export interface TiffPlaneAxis {
+	name: string;
+	/** Position of the page on screen. */
+	current: number;
+	/** The page at each position; null where the file has none. */
+	pages: (number | null)[];
+}
+
+/**
+ * The axes along which the pages of a file are planes of one stack: Z and T as
+ * its OME or ImageJ description says, or the pages themselves when they are
+ * alike and hold one channel. Files with pyramid levels have none.
+ */
+export function tiffPlaneAxes(directory: TiffPageEntry[], ome: OmeMetadata | null, pageIndex: number, pageCount: number): TiffPlaneAxis[] {
+	if (pageCount < 2 || isPyramidal(directory)) { return []; }
+	if (ome) {
+		const at = omeIfdToCoordinates(ome, pageIndex);
+		return ([['Z', ome.sizeZ, at.z], ['T', ome.sizeT, at.t]] as const).filter(([, size]) => size > 1).map(([name, size, current]) => ({
+			name, current,
+			pages: Array.from({ length: size }, (_, index) => omeCoordinatesToIfd(ome, { ...at, [name.toLowerCase()]: index }, pageCount)),
+		}));
+	}
+	const first = directory[0];
+	const alike = directory.length === pageCount && directory.every(page => page.kind === 'image'
+		&& page.width === first.width && page.height === first.height && page.samplesPerPixel === 1);
+	return alike ? [{ name: 'Page', current: pageIndex, pages: directory.map(page => page.index) }] : [];
 }

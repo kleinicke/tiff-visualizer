@@ -7,7 +7,7 @@ remembered between sessions.
 
 | Capability | VS Code desktop | VS Code for the Web | Website | JetBrains IDEs |
 | --- | --- | --- | --- | --- |
-| Formats | All | All (every TIFF codec is pure Rust) | All | All, registered from the same list, including `.nii.gz` |
+| Formats | All | All (every TIFF codec is pure Rust) | All | All, registered from the same list, including `.nii.gz` and `.fits.gz` |
 | Open files | Explorer, Open With, drag and drop | Workspace files | Pick or drop files, or open an https link | Editor tabs |
 | Multi-file OME-TIFF | Yes | Yes, inside the workspace | When all members are picked together | Members in the same folder are read on demand |
 | DICOM folder as one dataset | **Open Folder as DICOM Dataset** | Same command | **More → Open DICOM folder…**, or drop the folder | Single files |
@@ -19,7 +19,7 @@ remembered between sessions.
 | Measurement, channels, layers, histogram | Yes | Yes | Yes | Yes |
 | Display settings between images | Per format, for the session | Per format, for the session | Per format, for the page | Per format, for the IDE session |
 | View state when reopening a file | Restored | Restored | n/a | Restored for the IDE session |
-| Scroll to zoom preference | Setting | Setting | **More → Toggle scroll to zoom**, kept in the browser | Per editor |
+| Scroll to zoom preference | Setting | Setting | **More → Scroll to zoom**, kept in the browser | Per editor |
 | Status bar | Native | Native | Web status strip | IDE status widgets |
 
 The website keeps files on the device: it reads them in the page and never

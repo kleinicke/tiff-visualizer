@@ -32,12 +32,12 @@ function asArrayBuffer(bytes) {
  * (flag 0) is the interleaved pixels, an LZF tile (flag 1) compresses the
  * byte planes (here as LZF literal runs).
  */
-function kraPaintDevice(pixelSize, pixels, lzf = false) {
+function kraPaintDevice(pixelSize, pixels, lzf = false, tileX = 0) {
 	const pixelCount = 64 * 64;
 	const tile = new Uint8Array(pixelCount * pixelSize);
 	if (!lzf) {
 		tile.set(pixels);
-		const header = Buffer.from(`VERSION 2\nTILEWIDTH 64\nTILEHEIGHT 64\nPIXELSIZE ${pixelSize}\nDATA 1\n0,0,LZF,${tile.length + 1}\n`);
+		const header = Buffer.from(`VERSION 2\nTILEWIDTH 64\nTILEHEIGHT 64\nPIXELSIZE ${pixelSize}\nDATA 1\n${tileX},0,LZF,${tile.length + 1}\n`);
 		return Buffer.concat([header, Buffer.from([0]), Buffer.from(tile)]);
 	}
 	for (let source = 0; source < pixels.length; source++) {
@@ -47,7 +47,7 @@ function kraPaintDevice(pixelSize, pixels, lzf = false) {
 	const runs = [];
 	for (let at = 0; at < tile.length; at += 32) { const run = tile.subarray(at, Math.min(tile.length, at + 32)); runs.push(Buffer.from([run.length - 1]), Buffer.from(run)); }
 	const body = Buffer.concat(runs);
-	const header = Buffer.from(`VERSION 2\nTILEWIDTH 64\nTILEHEIGHT 64\nPIXELSIZE ${pixelSize}\nDATA 1\n0,0,LZF,${body.length + 1}\n`);
+	const header = Buffer.from(`VERSION 2\nTILEWIDTH 64\nTILEHEIGHT 64\nPIXELSIZE ${pixelSize}\nDATA 1\n${tileX},0,LZF,${body.length + 1}\n`);
 	return Buffer.concat([header, Buffer.from([1]), body]);
 }
 
@@ -161,7 +161,7 @@ async function main() {
 		'stack.xml': strToU8('<image w="2" h="1"><stack><stack name="Group"><layer name="Pixels" src="data/layer0.png"/></stack></stack></image>'),
 		'data/layer0.png': png,
 	});
-	const oraResult = decodeLayeredPreview('ora', asArrayBuffer(ora));
+	const oraResult = decodeLayeredPreview('ora', asArrayBuffer(ora), { reconstruct: true });
 	assert.deepStrictEqual([oraResult.width, oraResult.height, oraResult.document.layerCount], [2, 1, 2]);
 	assert.strictEqual(oraResult.document.previewIsAuthoritative, true);
 	assert.strictEqual(oraResult.document.root[0].name, 'Group');
@@ -171,8 +171,7 @@ async function main() {
 	assert.strictEqual(oraResult.layerAssets[1].groupIds.length, 1);
 	assert.strictEqual(oraResult.layerAssets[1].parentId, oraResult.layerAssets[0].nodeId);
 	assert.strictEqual(oraResult.layerAssets[1].support, 'native');
-	assert.deepStrictEqual(Array.from(oraResult.reconstructedData), Array.from(oraResult.integratedData));
-	assert.strictEqual(oraResult.document.reconstruction.differentPixelRatio, 0);
+	assert.deepStrictEqual(Array.from(oraResult.reconstructedData), Array.from(oraResult.data));
 	const oraPreviewOnly = decodeLayeredPreview('ora', asArrayBuffer(ora), { previewOnly: true });
 	assert.deepStrictEqual(Array.from(oraPreviewOnly.data), Array.from(oraResult.data));
 	assert.strictEqual(oraPreviewOnly.layerAssets.length, 0);
@@ -180,7 +179,7 @@ async function main() {
 	const oraLayersOnly = decodeLayeredPreview('ora', asArrayBuffer(ora), { layersOnly: true });
 	assert.strictEqual(oraLayersOnly.data.length, 0);
 	assert.strictEqual(oraLayersOnly.layerAssets.length, 2);
-	assert.deepStrictEqual(Array.from(oraLayersOnly.reconstructedData), Array.from(oraResult.reconstructedData));
+	assert.strictEqual(oraLayersOnly.reconstructedData, undefined, 'the layers are composed only when asked for');
 	assert.strictEqual(oraLayersOnly.metadata.layersOnly, true);
 
 	const groupedMerged = rgbaPng(2, 1, [64, 64, 0, 255]);
@@ -192,9 +191,9 @@ async function main() {
 		'data/red.png': rgbaPng(2, 1, [255, 0, 0, 255]),
 		'data/black.png': rgbaPng(2, 1, [0, 0, 0, 255]),
 	});
-	const grouped = decodeLayeredPreview('ora', asArrayBuffer(groupedOra));
+	const grouped = decodeLayeredPreview('ora', asArrayBuffer(groupedOra), { reconstruct: true });
 	assert.deepStrictEqual(Array.from(grouped.reconstructedData), [64, 64, 0, 255, 64, 64, 0, 255], 'group opacity uses an isolated group surface');
-	assert.strictEqual(grouped.document.reconstruction.differentPixelRatio, 0);
+	assert.deepStrictEqual(Array.from(grouped.reconstructedData), Array.from(grouped.data));
 
 	// OpenRaster isolation="auto" (the default) composites a full-opacity
 	// normal stack as pass-through: its multiply child darkens the layers below.
@@ -205,12 +204,12 @@ async function main() {
 		'data/shade.png': rgbaPng(2, 1, [128, 128, 128, 255]),
 		'data/orange.png': rgbaPng(2, 1, [200, 100, 0, 255]),
 	});
-	const autoIsolation = decodeLayeredPreview('ora', asArrayBuffer(passThroughStack('')));
+	const autoIsolation = decodeLayeredPreview('ora', asArrayBuffer(passThroughStack('')), { reconstruct: true });
 	assert.deepStrictEqual(Array.from(autoIsolation.reconstructedData.slice(0, 4)), [100, 50, 0, 255], 'auto isolation multiplies onto the background');
 	assert.strictEqual(autoIsolation.layerAssets.find(asset => asset.kind === 'group').blendMode, 'pass through');
 	assert.strictEqual(autoIsolation.layerAssets.find(asset => asset.kind === 'group').support, 'native');
-	assert.strictEqual(autoIsolation.document.reconstruction.differentPixelRatio, 0);
-	const isolatedStack = decodeLayeredPreview('ora', asArrayBuffer(passThroughStack(' isolation="isolate"')));
+	assert.deepStrictEqual(Array.from(autoIsolation.reconstructedData), Array.from(autoIsolation.data));
+	const isolatedStack = decodeLayeredPreview('ora', asArrayBuffer(passThroughStack(' isolation="isolate"')), { reconstruct: true });
 	assert.deepStrictEqual(Array.from(isolatedStack.reconstructedData.slice(0, 4)), [128, 128, 128, 255], 'an isolated stack multiplies against transparency');
 
 	// Writers keep pass-through groups, and only those, in every layered format.
@@ -238,20 +237,35 @@ async function main() {
 	const kraWithPaint = zipSync({
 		'mimetype': strToU8('application/x-krita'),
 		'mergedimage.png': png,
-		'maindoc.xml': strToU8('<DOC><IMAGE name="Paint Test" colorspacename="RGBA" width="2" height="1"><layers><layer name="Pixels" nodetype="paintlayer" filename="layer2" x="3" y="-2" opacity="255" visible="1" compositeop="multiply"><masks><mask name="Mask" nodetype="transparencymask" filename="mask3" x="1" y="2" visible="1"/></masks></layer></layers></IMAGE></DOC>'),
+		'maindoc.xml': strToU8('<DOC><IMAGE name="Paint Test" colorspacename="RGBA" width="2" height="1"><layers><layer name="Pixels" nodetype="paintlayer" filename="layer2" x="1" y="0" opacity="255" visible="1" compositeop="multiply"><masks><mask name="Mask" nodetype="transparencymask" filename="mask3" x="-1" y="0" visible="1"/></masks></layer></layers></IMAGE></DOC>'),
 		'Paint Test/layers/layer2': kraPaintDevice(4, [0, 0, 255, 255, 0, 255, 0, 255]),
 		'Paint Test/layers/layer2.defaultpixel': Uint8Array.from([0, 0, 0, 0]),
-		'Paint Test/layers/mask3.pixelselection': kraPaintDevice(1, [255, 0]),
+		'Paint Test/layers/mask3.pixelselection': kraPaintDevice(1, [0, 255]),
 		'Paint Test/layers/mask3.pixelselection.defaultpixel': Uint8Array.from([0]),
 	});
 	const paintedKra = decodeLayeredPreview('kra', asArrayBuffer(kraWithPaint));
 	assert.strictEqual(paintedKra.layerAssets.length, 1);
 	assert.strictEqual(paintedKra.layerAssets[0].blendMode, 'multiply');
-	assert.deepStrictEqual([paintedKra.document.root[0].left, paintedKra.document.root[0].top], [3, -2]);
-	assert.deepStrictEqual([paintedKra.layerAssets[0].x, paintedKra.layerAssets[0].y], [0, 0]);
-	assert.deepStrictEqual(Array.from(paintedKra.layerAssets[0].data.slice(0, 8)), [255, 0, 0, 255, 0, 255, 0, 255]);
+	assert.deepStrictEqual([paintedKra.document.root[0].left, paintedKra.document.root[0].top], [1, 0]);
+	// Tiles count from the layer's and the mask's own position (KisPaintDevice
+	// x/y): one pixel to the right for the layer, one to the left for the mask.
+	// A layer has the size of its tiles on the canvas.
+	assert.deepStrictEqual([paintedKra.layerAssets[0].x, paintedKra.layerAssets[0].y, paintedKra.layerAssets[0].width], [1, 0, 1]);
+	assert.deepStrictEqual(Array.from(paintedKra.layerAssets[0].data), [255, 0, 0, 255]);
 	assert.deepStrictEqual([paintedKra.layerAssets[0].rasterMask.x, paintedKra.layerAssets[0].rasterMask.y], [0, 0]);
 	assert.deepStrictEqual(Array.from(paintedKra.layerAssets[0].rasterMask.data.slice(0, 2)), [255, 0]);
+	const kraMoved = (x, tileX) => decodeLayeredPreview('kra', asArrayBuffer(zipSync({
+		'mimetype': strToU8('application/x-krita'),
+		'mergedimage.png': png,
+		'maindoc.xml': strToU8(`<DOC><IMAGE name="Moved" colorspacename="RGBA" width="2" height="1"><layers><layer name="Group" nodetype="grouplayer" opacity="255" visible="1"><layers><layer name="Hue" nodetype="adjustmentlayer" filename="hue" filtername="hsvadjustment" x="${x}" y="0" visible="1" opacity="255"/><layer name="Pixels" nodetype="paintlayer" filename="paint" x="${x}" y="0" opacity="255" visible="1"><masks><mask name="Mask" nodetype="transparencymask" filename="mask" x="${x}" y="0" visible="1"/><mask name="Levels" nodetype="filtermask" filename="levels" filtername="levels" x="${x}" y="0" visible="1"/></masks></layer></layers><masks><mask name="Group mask" nodetype="transparencymask" filename="mask" x="${x}" y="0" visible="1"/></masks></layer></layers></IMAGE></DOC>`),
+		'Moved/layers/paint': kraPaintDevice(4, [0, 0, 255, 255, 0, 255, 0, 255], false, tileX),
+		'Moved/layers/hue.filterconfig': strToU8('<params version="1"><param name="h">45</param></params>'),
+		'Moved/layers/levels.filterconfig': strToU8('<params version="2"><param name="lightness">0.1;0.9;1.2;0;1</param></params>'),
+		...Object.fromEntries(['mask', 'hue', 'levels'].map(name => [`Moved/layers/${name}.pixelselection`, kraPaintDevice(1, [255, 7], false, tileX)])),
+	}))).layerAssets;
+	const inPlace = kraMoved(0, 0);
+	assert.deepStrictEqual(inPlace.map(asset => [asset.name, Array.from(asset.rasterMask.data)]), ['Group', 'Hue', 'Levels', 'Pixels'].map(name => [name, [255, 7]]));
+	assert.deepStrictEqual(kraMoved(64, -64), inPlace, 'moving every device and its tiles in opposite directions changes nothing');
 	// Krita names difference "diff" and stores inherit alpha as a disabled alpha
 	// flag in channelflags (BGRA order, alpha last).
 	const kraKritaIds = (xmlLayers) => decodeLayeredPreview('kra', asArrayBuffer(zipSync({
@@ -282,21 +296,25 @@ async function main() {
 		assert.deepStrictEqual(Array.from(u8.data.slice(0, 8)), [10, 20, 30, 255, 3, 2, 1, 4], `RGBA ${lzf ? 'LZF' : 'raw'}`);
 		assert.strictEqual(u8.support, 'native');
 		const u16 = kraDeep('RGBA16', 8, le('u16', [0, 32896, 65535, 65535, 65535, 0, 0, 32896]), lzf);
-		assert.deepStrictEqual(Array.from(u16.layerAssets[0].data.slice(0, 8)), [255, 128, 0, 255, 0, 0, 255, 128], `RGBA16 ${lzf ? 'LZF' : 'raw'}`);
-		assert.strictEqual(u16.layerAssets[0].support, 'approximate');
-		assert.ok(u16.document.warnings.some(warning => warning.includes('RGBA16 layers are shown')));
+		assert.deepStrictEqual(Array.from(u16.layerAssets[0].data), [65535, 32896, 0, 65535, 0, 0, 65535, 32896], `RGBA16 ${lzf ? 'LZF' : 'raw'}`);
+		assert.strictEqual(u16.layerAssets[0].support, 'native');
+		assert.strictEqual(u16.layerAssets[0].typeMax, 65535);
+		assert.deepStrictEqual(u16.document.warnings, []);
 		const f32 = kraDeep('RGBAF32', 16, le('f32', [1, 0.5, 0, 0.5, 0, 0, 1, 1]), lzf).layerAssets[0];
 		assert.deepStrictEqual(Array.from(f32.data.slice(0, 8)), [255, 188, 0, 128, 0, 0, 255, 255], `RGBAF32 ${lzf ? 'LZF' : 'raw'}`);
 		const grayA = kraDeep('GRAYA', 2, [100, 200, 7, 255], lzf).layerAssets[0];
 		assert.deepStrictEqual(Array.from(grayA.data.slice(0, 8)), [100, 100, 100, 200, 7, 7, 7, 255], `GRAYA ${lzf ? 'LZF' : 'raw'}`);
 		assert.strictEqual(grayA.support, 'native');
 	}
-	const cmyk = kraDeep('CMYKA', 5, [0, 0, 0, 0, 255], false);
-	assert.strictEqual(cmyk.layerAssets.length, 0);
-	assert.ok(cmyk.document.warnings.some(warning => warning.includes('CMYKA is not supported')));
-	const kritaDodge = kraKritaIds('<layer name="Top" nodetype="paintlayer" filename="top" opacity="255" visible="1" compositeop="dodge"/><layer name="Base" nodetype="paintlayer" filename="base" opacity="255" visible="1" compositeop="normal"/>');
-	assert.strictEqual(kritaDodge.layerAssets[0].support, 'approximate');
-	assert.ok(kritaDodge.document.warnings.some(warning => warning.includes("Krita's dodge")), 'unsupported Krita modes warn');
+	const unknownSpace = kraDeep('XYZA16', 8, new Array(8).fill(255), false);
+	assert.strictEqual(unknownSpace.layerAssets.length, 0);
+	assert.ok(unknownSpace.document.warnings.some(warning => warning.includes('XYZA16 is not supported')));
+	const kritaMode = mode => kraKritaIds(`<layer name="Top" nodetype="paintlayer" filename="top" opacity="255" visible="1" compositeop="${mode}"/><layer name="Base" nodetype="paintlayer" filename="base" opacity="255" visible="1" compositeop="normal"/>`);
+	assert.strictEqual(kritaMode('dodge').layerAssets[0].support, 'native');
+	assert.strictEqual(kritaMode('penumbra a').layerAssets[0].support, 'approximate');
+	assert.ok(kritaMode('penumbra a').document.warnings.some(warning => warning.includes("Krita's penumbra a; reconstruction currently approximates it as normal")), 'unsupported Krita modes warn');
+	const kritaPass = kraKritaIds('<layer name="Folder" nodetype="grouplayer" opacity="128" visible="1" passthrough="1"><layers><layer name="Top" nodetype="paintlayer" filename="top" opacity="128" visible="1" compositeop="multiply"/></layers></layer><layer name="Base" nodetype="paintlayer" filename="base" opacity="255" visible="1" compositeop="normal"/>');
+	assert.deepStrictEqual(['Folder', 'Top', 'Base'].map(name => Math.round(kritaPass.layerAssets.find(asset => asset.name === name).opacity * 255)), [255, 64, 255], 'Krita gives the opacity of a pass-through group to its layers');
 	const kraPreviewOnly = decodeLayeredPreview('kra', asArrayBuffer(kraWithPaint), { previewOnly: true });
 	assert.deepStrictEqual(Array.from(kraPreviewOnly.data), Array.from(paintedKra.data));
 	assert.strictEqual(kraPreviewOnly.layerAssets.length, 0);
@@ -363,17 +381,16 @@ async function main() {
 		assert.strictEqual(preview.document.rasterLayerCount, full.layerAssets.filter(asset => asset.kind !== 'group' && !!asset.data).length, 'PSD raster layer count from the structure');
 	}
 	assert.strictEqual(decodeLayeredPreview('psd', asArrayBuffer(structured[0]), { previewOnly: true }).document.rasterLayerCount, 2);
-	// Photoshop modes the compositors lack must not be badged exact, and
-	// "subtract"/"divide" must not become the viewer's raw arithmetic modes.
-	for (const mode of ['color dodge', 'soft light', 'subtract', 'divide', 'hue']) {
+	// Modes the compositors draw are badged exact, the others are not.
+	for (const [mode, support] of [['color dodge', 'native'], ['subtract', 'native'], ['hue', 'native'], ['dissolve', 'approximate']]) {
 		const decoded = decodeLayeredPreview('psd', asArrayBuffer(new Uint8Array(writePsd({ width: 2, height: 1, imageData, children: [
 			{ name: 'Base', left: 0, top: 0, imageData },
 			{ name: 'Top', left: 0, top: 0, imageData, blendMode: mode },
 			{ name: 'Group', blendMode: mode, children: [{ name: 'Inner', left: 0, top: 0, imageData }] },
 		] }))));
-		assert.deepStrictEqual(decoded.layerAssets.filter(asset => asset.name !== 'Base' && asset.name !== 'Inner').map(asset => [asset.name, asset.blendMode, asset.support]), [['Top', mode, 'approximate'], ['Group', mode, 'approximate']], mode);
-		assert.deepStrictEqual(decoded.document.root.filter(node => node.name !== 'Base').map(node => node.support), ['approximate', 'approximate'], `${mode} summary`);
-		assert.ok(decoded.document.warnings.some(warning => warning.includes(`uses ${mode}`)), `${mode} warns`);
+		assert.deepStrictEqual(decoded.layerAssets.filter(asset => asset.name !== 'Base' && asset.name !== 'Inner').map(asset => [asset.name, asset.blendMode, asset.support]), [['Top', mode, support], ['Group', mode, support]], mode);
+		assert.deepStrictEqual(decoded.document.root.filter(node => node.name !== 'Base').map(node => node.support), [support, support], `${mode} summary`);
+		assert.strictEqual(decoded.document.warnings.some(warning => warning.includes(`2 layers (“Top”, “Group”) use ${mode}`)), support !== 'native', `${mode} warning`);
 	}
 	const adjustedPsdBytes = new Uint8Array(writePsd({
 		width: 2, height: 1, imageData,
@@ -402,6 +419,18 @@ async function main() {
 		children: [{ name: 'Base', left: 0, top: 0, imageData }, { name: 'Clipped group', clipping: true, children: [{ name: 'Inside', left: 0, top: 0, imageData }] }],
 	}))));
 	assert.strictEqual(clippedGroupPsd.layerAssets.find(asset => asset.kind === 'group').clipped, true, 'a PSD group clipped to the layer below stays clipped');
+	// A mask on the group itself hides its children, in normal and in
+	// pass-through groups.
+	const maskedGroupPsd = blendMode => decodeLayeredPreview('psd', asArrayBuffer(new Uint8Array(writePsd({
+		width: 2, height: 1, imageData,
+		children: [{ name: 'Masked group', blendMode, mask: { left: 1, top: 0, right: 2, bottom: 1, defaultColor: 255, imageData: { width: 1, height: 1, data: new Uint8ClampedArray([64, 64, 64, 255]) } }, children: [{ name: 'Inside', left: 0, top: 0, imageData }] }],
+	})))).layerAssets;
+	for (const blendMode of ['normal', 'pass through']) {
+		const [maskedGroup, inside] = maskedGroupPsd(blendMode);
+		assert.strictEqual(inside.parentId, maskedGroup.nodeId);
+		assert.deepStrictEqual([maskedGroup.rasterMask.x, maskedGroup.rasterMask.y, maskedGroup.rasterMask.width, Array.from(maskedGroup.rasterMask.data)], [0, 0, 2, [255, 64]], `mask of a ${blendMode} group`);
+		assert.strictEqual(maskedGroup.support, 'native');
+	}
 	const adjustmentMask = maskedPsd(255, { type: 'invert' }).layerAssets[0].rasterMask;
 	assert.deepStrictEqual([adjustmentMask.x, adjustmentMask.width, Array.from(adjustmentMask.data)], [0, 4, [255, 0, 255, 255]], 'an adjustment mask widens to the canvas');
 	assert.strictEqual(adjustmentAsset.adjustment.type, 'levels');
@@ -558,11 +587,11 @@ async function main() {
 	// A linear float mask is coverage: 0.5 stays 0.5 rather than being sRGB-encoded.
 	const floatMask = decodeLayeredPreview('xcf', asArrayBuffer(maskedXcf(true, 600, 4, (v, at, x) => v.setFloat32(at, x))));
 	assert.deepStrictEqual(Array.from(floatMask.layerAssets.find(asset => asset.name === 'Masked').rasterMask.data), [128, 255]);
-	// GIMP 2.10+ layer modes keep their blend; only hard-edged Normal is exact.
+	// GIMP 2.10+ layer modes keep their blend, in linear light where alpha mixes.
 	const modernXcf = (mode, alpha) => {
 		const bytes = writeLayerStackAsXcf([
 			{ id: 'base', kind: 'raster', name: 'Base', data: new Uint8Array([200, 100, 50, 255, 20, 40, 60, 255]), width: 2, height: 1, channels: 4, typeMax: 255, visible: true, opacity: 1, blendMode: 'normal' },
-			{ id: 'top', kind: 'raster', name: 'Top', data: new Uint8Array([128, 128, 128, alpha, 255, 0, 0, 255]), width: 2, height: 1, channels: 4, typeMax: 255, visible: true, opacity: 1, blendMode: 'multiply' },
+			{ id: 'top', kind: 'raster', name: 'Top', data: new Uint8Array([128, 128, 128, alpha, 255, 0, 0, 255]), width: 2, height: 1, channels: 4, typeMax: 255, visible: true, opacity: 1, blendMode: 'multiply', compositing: { keepsAlpha: true, legacyAlpha: true } },
 		], 2, 1).data.slice();
 		// Rewrite the top layer's PROP_MODE (type 7, length 4, legacy multiply 3).
 		const view = new DataView(bytes.buffer);
@@ -571,12 +600,11 @@ async function main() {
 		}
 		throw new Error('PROP_MODE not found');
 	};
-	// A group's own GIMP mode is badged like a layer's: unknown modes render as
-	// normal and 2.10 modes composite in linear light.
+	// A group's own GIMP mode is badged like a layer's: unknown modes render as normal.
 	const groupModeXcf = (mode) => {
 		const bytes = writeLayerStackAsXcf([
 			{ id: 'base', kind: 'raster', name: 'Base', data: new Uint8Array([200, 100, 50, 255, 20, 40, 60, 255]), width: 2, height: 1, channels: 4, typeMax: 255, visible: true, opacity: 1, blendMode: 'normal' },
-			{ id: 'g', kind: 'group', name: 'Group', width: 2, height: 1, channels: 4, typeMax: 255, visible: true, opacity: 1, blendMode: 'multiply' },
+			{ id: 'g', kind: 'group', name: 'Group', width: 2, height: 1, channels: 4, typeMax: 255, visible: true, opacity: 1, blendMode: 'multiply', compositing: { keepsAlpha: true, legacyAlpha: true } },
 			{ id: 'inner', kind: 'raster', name: 'Inner', parentId: 'g', data: new Uint8Array([128, 128, 128, 255, 255, 0, 0, 255]), width: 2, height: 1, channels: 4, typeMax: 255, visible: true, opacity: 1, blendMode: 'normal' },
 		], 2, 1).data.slice();
 		const view = new DataView(bytes.buffer);
@@ -585,24 +613,50 @@ async function main() {
 		}
 		throw new Error('group PROP_MODE not found');
 	};
-	assert.strictEqual(decodeLayeredPreview('xcf', asArrayBuffer(groupModeXcf(3))).document.root.find(node => node.name === 'Group').support, 'native', 'legacy multiply group is exact');
-	for (const mode of [45, 30]) {
+	for (const mode of [3, 30, 45]) {
+		assert.strictEqual(decodeLayeredPreview('xcf', asArrayBuffer(groupModeXcf(mode))).document.root.find(node => node.name === 'Group').support, 'native', `group mode ${mode} is exact`);
+	}
+	for (const mode of [1, 58]) {
 		const decoded = decodeLayeredPreview('xcf', asArrayBuffer(groupModeXcf(mode)));
 		assert.strictEqual(decoded.document.root.find(node => node.name === 'Group').support, 'approximate', `group mode ${mode}`);
 		assert.strictEqual(decoded.layerAssets.find(asset => asset.name === 'Group').support, 'approximate', `group asset mode ${mode}`);
 		assert.ok(decoded.document.warnings.some(warning => warning.includes(`GIMP mode ${mode}`)));
 	}
+	// GIMP writes an item path (property 30) only for layers inside a group, and
+	// lists every layer in one sequence. A second group's children must still
+	// find their parent, whose visibility and mask decide whether they show.
+	const raster = (id, parentId, rgba) => ({ id, parentId, kind: 'raster', name: id, data: new Uint8Array([...rgba, ...rgba]), width: 2, height: 1, channels: 4, typeMax: 255, visible: true, opacity: 1, blendMode: 'normal' });
+	const group = (id, visible) => ({ id, kind: 'group', name: id, width: 2, height: 1, channels: 4, typeMax: 255, visible, opacity: 1, blendMode: 'normal' });
+	const twoGroups = writeLayerStackAsXcf([
+		raster('base', undefined, [10, 20, 30, 255]),
+		group('lower group', false), raster('lower child', 'lower group', [200, 0, 0, 255]),
+		group('upper group', true), raster('upper child', 'upper group', [0, 0, 0, 0]),
+	], 2, 1).data.slice();
+	const twoGroupsView = new DataView(twoGroups.buffer);
+	let paths = 0;
+	for (let offset = 0; offset + 12 <= twoGroups.length; offset++) {
+		if (twoGroupsView.getUint32(offset) === 30 && [4, 8].includes(twoGroupsView.getUint32(offset + 4))) { paths++; }
+	}
+	assert.strictEqual(paths, 2, 'only the children of groups have an item path, or GIMP turns the stack upside down');
+	const gimpGroups = decodeLayeredPreview('xcf', asArrayBuffer(twoGroups));
+	const gimpAsset = name => gimpGroups.layerAssets.find(asset => asset.name === name);
+	for (const position of ['upper', 'lower']) {
+		assert.strictEqual(gimpAsset(`${position} child`).parentId, gimpAsset(`${position} group`).nodeId, `the ${position} group keeps its child`);
+	}
+	assert.deepStrictEqual(gimpGroups.document.root.map(node => node.name), ['upper group', 'lower group', 'base']);
+	assert.deepStrictEqual(Array.from(gimpGroups.data.slice(0, 4)), [10, 20, 30, 255], 'the child of a hidden group stays hidden');
 	const linearMultiply = decodeLayeredPreview('xcf', asArrayBuffer(modernXcf(30, 255)));
 	const top = linearMultiply.layerAssets.find(asset => asset.name === 'Top');
 	assert.strictEqual(top.blendMode, 'multiply', 'GIMP 2.10 Multiply (30) is a multiply layer, not normal');
-	assert.strictEqual(top.support, 'approximate');
-	assert.ok(linearMultiply.document.warnings.some(warning => warning.includes('linear-light multiply')));
-	assert.deepStrictEqual(Array.from(linearMultiply.data.slice(0, 4)), [100, 50, 25, 255], 'multiplied in the preview');
+	assert.strictEqual(top.support, 'native');
+	assert.deepStrictEqual(linearMultiply.document.warnings, []);
+	assert.deepStrictEqual(Array.from(linearMultiply.data.slice(0, 4)), [99, 46, 20, 255], 'multiplied in linear light, as GIMP does');
 	const hardNormal = decodeLayeredPreview('xcf', asArrayBuffer(modernXcf(28, 255)));
 	assert.strictEqual(hardNormal.layerAssets.find(asset => asset.name === 'Top').support, 'native', 'opaque GIMP 2.10 Normal is exact');
 	assert.strictEqual(hardNormal.document.warnings.length, 0);
 	const softNormal = decodeLayeredPreview('xcf', asArrayBuffer(modernXcf(28, 128)));
-	assert.strictEqual(softNormal.layerAssets.find(asset => asset.name === 'Top').support, 'approximate', 'translucent GIMP 2.10 Normal composites in linear light');
+	assert.strictEqual(softNormal.layerAssets.find(asset => asset.name === 'Top').support, 'native');
+	assert.deepStrictEqual(Array.from(softNormal.data.slice(0, 4)), [169, 115, 99, 255], 'translucent GIMP 2.10 Normal composites in linear light');
 
 	const exportLayers = [
 		{ id: 'base', kind: 'raster', name: 'Base', data: new Uint8Array([30, 60, 90, 255, 100, 120, 140, 255]), width: 2, height: 1, channels: 4, typeMax: 255, visible: true, opacity: 0.5, blendMode: 'normal' },
@@ -618,7 +672,7 @@ async function main() {
 	const exportedPng = writeLayerDocument('png', exportLayers, 2, 1, renderedExport);
 	assert.deepStrictEqual(Array.from(exportedPng.data.slice(0, 8)), [137, 80, 78, 71, 13, 10, 26, 10]);
 	const exportedOraDocument = decodeLayeredPreview('ora', asArrayBuffer(writeLayerDocument('ora', exportLayers, 2, 1, renderedExport).data));
-	assert.deepStrictEqual(Array.from(exportedOraDocument.integratedData.slice(0, 4)), [22, 55, 88, 255]);
+	assert.deepStrictEqual(Array.from(exportedOraDocument.data.slice(0, 4)), [22, 55, 88, 255]);
 	assert.strictEqual(exportedOraDocument.layerAssets.filter(asset => asset.kind === 'raster').length, 1);
 	const exportedKraDocument = decodeLayeredPreview('kra', asArrayBuffer(writeLayerDocument('kra', exportLayers, 2, 1, renderedExport).data));
 	assert.deepStrictEqual(Array.from(exportedKraDocument.data.slice(0, 4)), [22, 55, 88, 255]);

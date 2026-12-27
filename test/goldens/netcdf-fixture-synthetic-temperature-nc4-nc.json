@@ -80,6 +80,25 @@
         "value": 0
       }
     ],
+    "attributes": [
+      {
+        "group": "Variable attributes",
+        "entries": [
+          [
+            "_FillValue",
+            -999
+          ],
+          [
+            "long_name",
+            "Synthetic temperature"
+          ],
+          [
+            "units",
+            "K"
+          ]
+        ]
+      }
+    ],
     "selectedIndices": {
       "latitude": 0,
       "longitude": 0,

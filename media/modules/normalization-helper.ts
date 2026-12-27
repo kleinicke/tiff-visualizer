@@ -2,7 +2,8 @@
 
 import { finiteRange, rgbaByteRange } from './finite-range.js';
 import { PerfTrace } from './perf-trace.js';
-import { getColormapLut } from './colormaps.js';
+import { LABEL_COLORMAP } from './colormap-choices.js';
+import { getColormapLut, labelColorIndex } from './colormaps.js';
 import { demosaicPlane, extractViewWithStats, shouldDebayer } from './debayer.js';
 import type { ImageSettings } from './settings-manager.js';
 import { getWasmModuleSync } from './tiff-wasm-wrapper.js';
@@ -359,14 +360,14 @@ export class ImageStatsCalculator {
      * @param channels - Number of channels
      * @returns Statistics
      */
-    static calculateFloatStats(data: Float32Array, width: number, height: number, channels: number): { min: number, max: number } {
+    static calculateFloatStats(data: Float32Array | Uint8Array | Uint16Array, width: number, height: number, channels: number): { min: number, max: number } {
         const perfStart = performance.now();
 
         let minVal = Infinity;
         let maxVal = -Infinity;
 
         const len = width * height;
-        const wasmRange = (channels === 1 || channels === 3) && len * channels >= WASM_RANGE_MIN_SAMPLES
+        const wasmRange = data instanceof Float32Array && (channels === 1 || channels === 3) && len * channels >= WASM_RANGE_MIN_SAMPLES
             ? getWasmModuleSync()?.scalar_range_f32 : undefined;
         if (wasmRange) {
             // Same result as the loop below, including the sign of the first
@@ -474,7 +475,7 @@ export class ImageStatsCalculator {
      * when the panel is opened, using the same first-3-channels scan
      * convention as calculateFloatStats/calculateIntegerStats above.
      */
-    static calculateExtendedStats(data: ArrayLike<number>, width: number, height: number, channels: number): { min: number, max: number, mean: number, std: number, validCount: number, nonFiniteCount: number, totalCount: number } {
+    static calculateExtendedStats(data: ArrayLike<number>, width: number, height: number, channels: number, rgbeScales?: Float32Array): { min: number, max: number, mean: number, std: number, validCount: number, nonFiniteCount: number, totalCount: number } {
         let minVal = Infinity;
         let maxVal = -Infinity;
         let sum = 0;
@@ -485,10 +486,13 @@ export class ImageStatsCalculator {
         const len = width * height;
         // channels === 2 is gray+alpha: scan only the gray sample (channel 0).
         const scanChannels = (channels === 1 || channels === 2) ? 1 : Math.min(channels, 3);
+        // Packed RGBE holds three mantissas and their shared exponent per pixel.
+        const stride = rgbeScales ? 4 : channels;
         for (let i = 0; i < len; i++) {
-            const base = i * channels;
+            const base = i * stride;
+            const scale = rgbeScales ? rgbeScales[data[base + 3]] : 1;
             for (let c = 0; c < scanChannels; c++) {
-                const val = data[base + c];
+                const val = data[base + c] * scale;
                 if (Number.isFinite(val)) {
                     if (val < minVal) minVal = val;
                     if (val > maxVal) maxVal = val;
@@ -860,6 +864,7 @@ export class ImageRenderer {
         if (!lut) { return; }
         const out = imageData.data;
         const n = imageData.width * imageData.height;
+        const labels = colormapName === LABEL_COLORMAP;
         for (let i = 0; i < n; i++) {
             // Only float sources can hold NaN/Inf; integer sources never do.
             if (isFloat && !Number.isFinite(data[i])) { continue; }
@@ -867,7 +872,8 @@ export class ImageRenderer {
             // keeps it, as on the GPU.
             if (data[i] === nodataValue) { continue; }
             const p = i * 4;
-            const ci = out[p] * 3; // grayscale intensity (r === g === b) as index
+            // The grayscale intensity (r === g === b), or the label itself, as index.
+            const ci = (labels ? labelColorIndex(data[i]) : out[p]) * 3;
             out[p] = lut[ci];
             out[p + 1] = lut[ci + 1];
             out[p + 2] = lut[ci + 2];

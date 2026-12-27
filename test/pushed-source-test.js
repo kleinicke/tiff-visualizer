@@ -126,7 +126,49 @@ async function main() {
 	post(chunk('fresh', 0, 100));
 	assert.ok(Buffer.from(await fresh).equals(Buffer.from(file)));
 
-	console.log('Pushed source: assembles, ignores stale chunks, fails on errors, yields to newer switches and aborts, resumes after a stall; prefetches serve their switch');
+	// Byte ranges (a PSD's layer section) of the current image, or of the
+	// page's first image, whose token the bootstrap names.
+	const { pushSourceRange } = await import('../out/media/modules/pushed-source.js');
+	{
+		const rangeChunk = (token, id, offset, end) => ({ type: 'sourceRangeChunk', token, id, offset, bytes: file.slice(offset, end) });
+		const taken = [];
+		const take = bytes => taken.push(...bytes);
+		assert.equal(pushSourceRange('first', 100, 10, 50, take), null, 'no push offered');
+		global.__tiffVisualizerDecoderWarmup = { imageSourceUri: 'first', pushToken: 'page', pushedBytes: 100 };
+		assert.equal(pushSourceRange('first', 99, 10, 50, take), null, 'another size reads otherwise');
+		requests.length = 0;
+		const range = pushSourceRange('first', 100, 10, 50, take);
+		const request = requests.pop();
+		assert.deepEqual({ ...request, id: 0 }, { type: 'sourceRangeRequest', token: 'page', id: 0, offset: 10, length: 50 });
+		post(rangeChunk('page', request.id + 1, 10, 30));
+		post(rangeChunk('page', request.id, 10, 30));
+		post(rangeChunk('other', request.id, 30, 60));
+		post(rangeChunk('page', request.id, 30, 60));
+		await range;
+		assert.deepEqual(taken, [...file.subarray(10, 60)], 'chunks of this request, in order');
+
+		offerPushedSource('switched', 'sw', 100);
+		const failing = pushSourceRange('switched', 100, 0, 100, take);
+		const { id } = requests.pop();
+		post({ type: 'sourceRangeChunk', token: 'sw', id, offset: 0, error: 'the file changed' });
+		await assert.rejects(failing, /changed/);
+
+		const skipped = pushSourceRange('switched', 100, 0, 100, take);
+		const skippedId = requests.pop().id;
+		post(rangeChunk('sw', skippedId, 20, 40));
+		await assert.rejects(skipped, /order/);
+		assert.deepEqual(requests.pop(), { type: 'sourceRangeCancel', token: 'sw', id: skippedId });
+
+		const controller = new AbortController();
+		const aborted = pushSourceRange('switched', 100, 0, 100, take, controller.signal);
+		const abortedId = requests.pop().id;
+		controller.abort();
+		await assert.rejects(aborted, error => error.name === 'AbortError');
+		assert.deepEqual(requests.pop(), { type: 'sourceRangeCancel', token: 'sw', id: abortedId });
+		delete global.__tiffVisualizerDecoderWarmup;
+	}
+
+	console.log('Pushed source: assembles, ignores stale chunks, fails on errors, yields to newer switches and aborts, resumes after a stall; prefetches serve their switch; byte ranges arrive in order or fail');
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1; });

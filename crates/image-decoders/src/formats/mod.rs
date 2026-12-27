@@ -1,14 +1,33 @@
+#[cfg(feature = "bmp")]
+pub(crate) mod bmp;
 pub(crate) mod compression;
 #[cfg(feature = "czi")]
 pub(crate) mod czi;
 #[cfg(feature = "dicom")]
 pub(crate) mod dicom;
+#[cfg(feature = "dicom")]
+pub(crate) mod dicom_dictionary;
+#[cfg(feature = "dicom")]
+pub(crate) mod dicom_frames;
+#[cfg(feature = "dicom")]
+pub(crate) mod dicom_items;
+#[cfg(feature = "dicom")]
+pub(crate) mod dicom_ranged;
+#[cfg(feature = "dicom")]
+pub(crate) mod dicom_tags;
+#[cfg(feature = "dicom")]
+pub(crate) mod dicom_uptake;
+pub(crate) mod exif;
 #[cfg(feature = "exr")]
 pub(crate) mod exr;
 #[cfg(feature = "exr")]
 pub(crate) mod exr_htj2k;
 #[cfg(feature = "exr")]
 pub(crate) mod exr_subsampled;
+#[cfg(feature = "exr")]
+pub(crate) mod exr_table;
+#[cfg(feature = "exr")]
+pub(crate) mod exr_tags;
 #[cfg(feature = "exr")]
 pub(crate) mod exr_zstd;
 #[cfg(feature = "fits")]
@@ -21,14 +40,33 @@ pub(crate) mod fits_tiles;
 pub(crate) mod hdr;
 // Needed by both the TIFF strip decoders and the microscopy formats, with no
 // feature implying both; ungated so there is exactly one implementation.
+#[cfg(feature = "netcdf")]
+pub(crate) mod cf_time;
 pub(crate) mod external_codec;
+#[cfg(any(feature = "fits", feature = "npy"))]
+pub(crate) mod gzip;
 pub(crate) mod half;
+#[cfg(feature = "codec-hdf5")]
+pub(crate) mod hdf5_filters;
+#[cfg(feature = "heif")]
+pub(crate) mod heif;
 #[cfg(feature = "jpeg2000")]
 pub(crate) mod jpeg2000;
-#[cfg(feature = "codec-jpeg2000")]
-pub(crate) mod jpeg2000_signed;
-#[cfg(all(feature = "codec-jpegls", any(feature = "png", feature = "dicom")))]
+#[cfg(all(
+    feature = "codec-jpeg2000",
+    any(feature = "tiff", feature = "dicom", feature = "exr")
+))]
+pub(crate) mod jpeg2000_embedded;
+#[cfg(all(
+    feature = "codec-jpegls",
+    any(feature = "png", feature = "dicom", feature = "tiff")
+))]
 pub(crate) mod jpeg_extended;
+#[cfg(all(
+    feature = "codec-jpegls",
+    any(feature = "png", feature = "dicom", feature = "tiff")
+))]
+mod jpeg_progressive;
 #[cfg(feature = "jpegxr")]
 pub(crate) mod jpegxr;
 #[cfg(any(
@@ -42,15 +80,22 @@ pub(crate) mod jpegxr;
     feature = "czi",
     feature = "nd2",
     feature = "lif",
-    feature = "sdt"
+    feature = "sdt",
+    feature = "heif"
 ))]
 pub(crate) mod json_value;
 #[cfg(feature = "jxl")]
 pub(crate) mod jxl;
+#[cfg(feature = "jxl")]
+pub(crate) mod jxl_header;
 #[cfg(feature = "lif")]
 pub(crate) mod lif;
-#[cfg(any(feature = "png", feature = "dicom"))]
+#[cfg(any(feature = "png", feature = "dicom", feature = "tiff"))]
 pub(crate) mod ljpeg;
+#[cfg(feature = "codec-jpegls")]
+pub(crate) mod ljpeg_fast;
+#[cfg(feature = "npy")]
+pub(crate) mod mat_files;
 #[cfg(any(
     feature = "tiff",
     feature = "exr",
@@ -65,9 +110,15 @@ pub(crate) mod ljpeg;
     feature = "czi",
     feature = "nd2",
     feature = "lif",
-    feature = "sdt"
+    feature = "sdt",
+    feature = "sgi",
+    feature = "heif"
 ))]
 pub(crate) mod metadata;
+#[cfg(feature = "npy")]
+pub(crate) mod metaimage;
+#[cfg(feature = "npy")]
+pub(crate) mod mrc;
 #[cfg(feature = "nd2")]
 pub(crate) mod nd2;
 #[cfg(feature = "netcdf")]
@@ -79,13 +130,25 @@ pub(crate) mod nifti;
 #[cfg(feature = "npy")]
 pub(crate) mod npy;
 #[cfg(feature = "npy")]
+pub(crate) mod npy_header;
+#[cfg(feature = "npy")]
+pub(crate) mod npy_sparse;
+#[cfg(feature = "npy")]
+pub(crate) mod nrrd;
+#[cfg(feature = "npy")]
+pub(crate) mod numpy_combine;
+#[cfg(feature = "npy")]
 pub(crate) mod numpy_dataset;
+#[cfg(any(feature = "netpbm", feature = "pfm", feature = "hdr", feature = "sgi"))]
+pub(crate) mod partial;
 #[cfg(feature = "pfm")]
 pub(crate) mod pfm;
 #[cfg(feature = "png")]
 pub(crate) mod png;
 #[cfg(feature = "psd")]
 pub(crate) mod psd;
+#[cfg(feature = "npy")]
+pub(crate) mod raw_volume;
 #[cfg(any(
     feature = "jpeg2000",
     feature = "jpegxr",
@@ -102,6 +165,8 @@ pub(crate) mod psd;
 pub(crate) mod scientific_common;
 #[cfg(feature = "sdt")]
 pub(crate) mod sdt;
+#[cfg(feature = "npy")]
+pub(crate) mod tensor_files;
 #[cfg(feature = "tiff")]
 pub(crate) mod tiff;
 
@@ -109,3 +174,18 @@ pub(crate) mod tiff;
 pub(crate) mod sgi;
 #[cfg(feature = "tga")]
 pub(crate) mod tga;
+#[cfg(any(feature = "czi", feature = "nd2", feature = "lif"))]
+pub(crate) mod xml;
+
+/// A top-down RGBA8 raster plus what the source file declared.
+#[cfg(any(feature = "bmp", feature = "tga"))]
+pub struct RgbaRaster {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+    /// Bits per pixel as stored (the index size for colour-mapped images).
+    pub pixel_depth: u32,
+    pub is_grey: bool,
+    pub run_length: bool,
+    pub has_alpha: bool,
+}

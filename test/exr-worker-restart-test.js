@@ -36,7 +36,7 @@ async function main() {
 			}
 			return { ok: true, result: { width: 1, height: 1, data: new Float32Array([1, 2, 3]), channels: 3,
 				displayedChannels: ['R', 'G', 'B'], channelNames: ['R', 'G', 'B'], stats: { min: 1, max: 3 },
-				flipY: false, decodedWith: 'rust-exr-wasm (worker)', decodeTimings: [] } };
+				decodedWith: 'rust-exr-wasm (worker)', decodeTimings: [] } };
 		})(),
 	};
 	const settings = { settings: { normalization: {} } };

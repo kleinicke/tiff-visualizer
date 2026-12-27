@@ -15,6 +15,11 @@ async function main() {
   assert.ok(Number.isNaN(layer.data[1]));
   assert.equal(layer.data[2], Infinity);
   assert.equal(imageLayer({ raster: null }, 'streamed', 'url'), null);
+  // Integers shown as float32 join a layer stack as the f32 they stand for.
+  const words = { ...raster, data: new Uint16Array([0, 1, 4095, 65535]), sourceNumericType: 'uint16' };
+  const widened = imageLayer({ raster: words, readPixel: () => '', pixelDisplay: 'float' }, 'source', 'file://source').data;
+  assert.deepEqual(widened, new Float32Array([0, 1, 4095, 65535]));
+  assert.equal(imageLayer({ raster: words, readPixel: () => '', pixelDisplay: 'float' }, 'again', 'file://source').data, widened, 'widened once');
 
   for (const [file, name, extra] of [
     ['pfm', 'PfmProcessor', {}], ['hdr', 'HdrProcessor', {}],
@@ -124,7 +129,7 @@ async function main() {
     const exrModule = await import(moduleUrl('exr-processor'));
     const exr = Object.create(exrModule.ExrProcessor.prototype);
     const rgb = new Float32Array([0.25, NaN, -1, 2, Infinity, 0.5]);
-    exr.rawExrData = { width: 2, height: 1, data: rgb, channels: 3, type: 1015, format: 1023, isFloat: true, channelNames: ['B', 'G', 'R'], flipY: false, impliedAlpha: true };
+    exr.rawExrData = { width: 2, height: 1, data: rgb, channels: 3, type: 1015, format: 1023, isFloat: true, channelNames: ['B', 'G', 'R'], impliedAlpha: true };
     const active = exr.activeImage;
     assert.equal(active.raster.data, rgb, 'the stored carrier is not padded');
     assert.equal(active.raster.channels, 3);

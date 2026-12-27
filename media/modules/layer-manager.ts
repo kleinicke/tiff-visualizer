@@ -28,6 +28,7 @@ export interface LayerInput {
 	sourceNodeId?: string;
 	sourceSupport?: Layer['sourceSupport'];
 	sourceBlendMode?: string;
+	compositing?: Layer['compositing'];
 	sourceNumericType?: Layer['sourceNumericType'];
 	kind?: Layer['kind'];
 	adjustment?: LayerAdjustment;
@@ -328,6 +329,22 @@ export class LayerManager {
 		}
 	}
 
+	/**
+	 * Give every layer of the file `uri` other pixels: the next slice of its
+	 * volume. Not an edit, so undo keeps the new pixels.
+	 */
+	replacePixels(uri: string, input: LayerInput, exceptId?: string): void {
+		const { data, width, height, channels, isFloat, typeMax, sourceNumericType } = input;
+		for (const stack of [this.layers, ...[...this._undoStack, ...this._redoStack].map(snapshot => snapshot.layers)]) {
+			for (const layer of stack) {
+				if (layer.uri === uri && layer.id !== exceptId && layer.data) {
+					Object.assign(layer, { data, width, height, channels, isFloat, typeMax, sourceNumericType });
+				}
+			}
+		}
+		this._lastComposite = null;
+	}
+
 	/** Toggle a layer between solo and an all-visible stack. */
 	showOnlyLayer(id: string): void {
 		const target = this.layers.find(layer => layer.id === id);
@@ -532,6 +549,7 @@ export class LayerManager {
 		l.sourceNodeId = settings.sourceNodeId ?? input.sourceNodeId;
 		l.sourceSupport = settings.sourceSupport ?? input.sourceSupport;
 		l.sourceBlendMode = settings.sourceBlendMode ?? input.sourceBlendMode;
+		l.compositing = settings.compositing ?? input.compositing;
 		l.kind = settings.kind ?? input.kind ?? 'raster';
 		l.adjustment = settings.adjustment ?? input.adjustment;
 		l.parentId = settings.parentId ?? input.parentId;
@@ -575,6 +593,7 @@ export class LayerManager {
 			sourceNodeId: layer.sourceNodeId,
 			sourceSupport: layer.sourceSupport,
 			sourceBlendMode: layer.sourceBlendMode,
+			compositing: layer.compositing,
 			sourceNumericType: layer.sourceNumericType,
 			kind: layer.kind ?? 'raster',
 			adjustment: layer.adjustment,

@@ -24,7 +24,7 @@ an English summary; no marketing adjectives or unverifiable claims.
 
 Inspect scientific, HDR and standard images in editor tabs: exact pixel values, normalization, gamma and exposure. Decoding runs locally in Rust compiled to WebAssembly; image data is never uploaded.
 
-Supports TIFF/OME-TIFF (including multi-file OME filesets), OpenEXR, NumPy NPY/NPZ, NIfTI-1/2, FITS, DICOM, NetCDF (classic and NetCDF-4), Zeiss CZI, Nikon ND2, Leica LIF, Becker & Hickl SDT, Radiance HDR, PFM, PPM/PGM/PBM/PAM, SGI RGB, TGA, JPEG XL, JPEG XR, JPEG 2000, PNG, JPEG, WebP, AVIF, BMP and ICO. Layered documents from OpenRaster, Krita, Photoshop PSD/PSB, GIMP XCF and Affinity Photo are previewed too.
+Supports TIFF/OME-TIFF (including multi-file OME filesets), OpenEXR, NumPy NPY/NPZ, NIfTI-1/2, MetaImage, MRC, FITS, DICOM, NetCDF (classic and NetCDF-4), Zeiss CZI, Nikon ND2, Leica LIF and LOF, Becker & Hickl SDT, Radiance HDR, PFM, PPM/PGM/PBM/PAM, SGI RGB, TGA, JPEG XL, JPEG XR, JPEG 2000, PNG, JPEG, WebP, AVIF, BMP and ICO. Layered documents from OpenRaster, Krita, Photoshop PSD/PSB, GIMP XCF and Affinity are previewed too.
 
 ## Sample types
 
@@ -34,7 +34,9 @@ Supports TIFF/OME-TIFF (including multi-file OME filesets), OpenEXR, NumPy NPY/N
 | EXR | No | No | Yes | Yes | HDR floating point |
 | NPY / NPZ | Yes | Yes | Yes | Yes | Also float64 and signed/unsigned integers up to 64 bit |
 | NIfTI-1/2 | Yes | Yes | No | Yes | Scalar and RGB(A) volumes in `.nii` and `.nii.gz` files |
-| FITS / DICOM / NetCDF / CZI / ND2 / LIF / SDT | Yes | Yes | No | Yes | Numeric HDUs, DICOM frames, NetCDF variables, microscopy stacks, FLIM/TCSPC histograms |
+| safetensors | Yes | Yes | Yes | Yes | Every tensor by name |
+| MetaImage / MRC | Yes | Yes | No | Yes | Scalar, vector and RGB(A) `.mha`, `.mrc`, `.mrcs` and `.ccp4` volumes |
+| FITS / DICOM / NetCDF / CZI / ND2 / LIF / SDT | Yes | Yes | No | Yes | Numeric HDUs (also `.fits.gz`), DICOM frames, NetCDF variables, microscopy stacks, FLIM/TCSPC histograms |
 | HDR | No | No | No | Yes | Radiance RGBE, decoded to float32 |
 | PFM | No | No | No | Yes | Portable Float Map |
 | PPM / PGM / PBM / PAM | Yes | Yes | No | No | PBM is 1-bit, shown as 8-bit; PAM greyscale or RGB, with or without alpha |
@@ -44,7 +46,7 @@ Supports TIFF/OME-TIFF (including multi-file OME filesets), OpenEXR, NumPy NPY/N
 | JPEG XL | Yes | Yes | No | Yes | At the file's own sample type |
 | JPEG XR | Yes | Yes | No | Yes | Including scene-referred float |
 | JPEG 2000 | Yes | Yes | No | No | Native precision: a 12-bit band normalizes against 4095 |
-| ORA / KRA / PSD / PSB / XCF / Affinity Photo | Yes | PSD/PSB | No | PSD/PSB | Embedded previews; common layer stacks are composed |
+| ORA / KRA / PSD / PSB / XCF / Affinity | Yes | PSD/PSB | No | PSD/PSB | Embedded previews; common layer stacks are composed |
 
 ## Features
 
@@ -74,7 +76,7 @@ Supports TIFF/OME-TIFF (including multi-file OME filesets), OpenEXR, NumPy NPY/N
 - IDE build 2024.3 or later with JCEF (the default JetBrains Runtime). Tested in PyCharm.
 - PNG, JPEG, BMP, ICO, WebP and AVIF keep the IDE's own image editor by default; switch to this viewer's editor tab to use it.
 - Viewer settings and each file's view are kept for the IDE session, as in VS Code; they are not saved across IDE restarts.
-- Not yet supported: multi-file CZI, compressed and pre-2012 ND2, and DICOM JPEG XR and video transfer syntaxes.
+- Not yet supported: multi-file CZI, lossy-compressed and pre-2012 ND2, and DICOM JPEG XR and video transfer syntaxes.
 - Large supported TIFFs use an overview and load original detail when you zoom. Other large images can exceed the browser’s canvas or memory limits.
 - DICOM folder import, image collections and side-by-side comparison are currently only in the VS Code extension.
 

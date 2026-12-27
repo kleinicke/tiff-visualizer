@@ -28,12 +28,9 @@ assert.equal(new Set(EXPERIMENTS.map(experiment => experiment.key)).size, EXPERI
 assert.deepEqual(experimentsFromQuery(''), {}, 'no query, no experiments');
 assert.deepEqual(experimentsFromQuery('?experiments=panelTiling,nonsense'), { panelTiling: true }, 'unknown names are ignored');
 assert.equal(Object.keys(experimentsFromQuery('?experiments=all')).length, EXPERIMENTS.length, 'all turns every switch on');
-assert.deepEqual(normalizeExperiments({ panelTiling: true, walkthrough: false, other: true, shortcutHints: 'yes' }), { panelTiling: true }, 'only known keys that are exactly true survive');
+assert.deepEqual(normalizeExperiments({ panelTiling: true, pageLandmarks: false, other: true, groupedMoreMenu: 'yes' }), { panelTiling: true }, 'only known keys that are exactly true survive');
 assert.deepEqual(normalizeExperiments(null), {});
 assert.ok(experimentsForHost('web').every(experiment => experiment.hosts.includes('web')));
 
-const walkthrough = pkg.contributes.walkthroughs.find(entry => entry.id === 'tiffVisualizer.getStarted');
-assert.equal(walkthrough.when, 'config.tiffVisualizer.experiments.walkthrough', 'the walkthrough appears only with its switch on');
-for (const step of walkthrough.steps) assert.ok(fs.existsSync(step.media.markdown), `${step.media.markdown} ships`);
 
-console.log('experiments: registry, settings and walkthrough agree');
+console.log('experiments: registry and settings agree');

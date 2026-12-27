@@ -14,27 +14,26 @@ Used for barcode and QR code scanning (`Scan Barcodes`).
 
 ---
 
-## libjxl (JPEG XL Reference Implementation)
+## jxl-rs (JPEG XL decoder)
 
-Used via `@jsquash/jxl` for decoding JPEG XL (`.jxl`) images.
+Decodes JPEG XL files (`.jxl`) and JPEG XL data in TIFF and DICOM files,
+compiled to WebAssembly.
 
-- **Homepage**: https://github.com/libjxl/libjxl
-- **License**: Apache License 2.0
+- **Homepage**: https://github.com/libjxl/jxl-rs
+- **License**: BSD-3-Clause
 
 Copyright (c) the JPEG XL Project Authors.
 
-The full Apache 2.0 license text can be found at:
-https://www.apache.org/licenses/LICENSE-2.0
-
 ---
 
-## jSquash (@jsquash/jxl)
+## brotli-decompressor (Rust crate)
 
-WebAssembly wrapper around libjxl.
+Unpacks the Exif data of JPEG XL files.
 
-- **Homepage**: https://github.com/jamsinclair/jSquash
-- **Author**: Jamie Sinclair
-- **License**: Apache License 2.0
+- **Homepage**: https://github.com/dropbox/rust-brotli-decompressor
+- **License**: BSD-3-Clause OR MIT
+
+Copyright (c) 2016 Dropbox, Inc.
 
 ---
 
@@ -60,35 +59,37 @@ Pure-Rust decoder for LERC-compressed TIFF strips and tiles (compression 34887).
 
 Pure-Rust JPEG XR decoder, vendored from
 [jpegxr-pure-rs](https://github.com/henriksson-lab/jpegxr-pure-rs) 0.1.0, which
-is a translation of Microsoft's JXRLib. Two changes were made so it can decode
-without a filesystem; they are listed in `crates/jpegxr/VENDORING.md`.
+is a translation of Microsoft's JXRLib. It was changed to decode without a
+filesystem and to fix several decoding errors; the changes are listed in `crates/jpegxr/VENDORING.md`.
 
 - **License**: BSD-3-Clause (New BSD), Copyright (c) 2009 Microsoft. The
   upstream licence text ships verbatim at `crates/jpegxr/LICENSE.md`.
 
 ---
 
-## dicom-toolkit-jpeg2000 (Rust crate)
+## hayro-jpeg2000 (vendored at crates/hayro-jpeg2000)
 
-Pure-Rust JPEG 2000 decoder for JP2-compressed TIFF strips and tiles
-(compressions 34712 and Aperio's 33003/33004/33005), used through its
-native-bit-depth entry point.
+Pure-Rust JPEG 2000 decoder for standalone files, TIFF strips and tiles
+(compressions 34712 and Aperio's 33003/33004/33005), DICOM frames and EXR
+HTJ2K chunks. Its HTJ2K block decoder comes from `dicom-toolkit-jpeg2000`
+0.5.0.
 
-- **Homepage**: https://crates.io/crates/dicom-toolkit-jpeg2000
+- **Homepage**: https://crates.io/crates/hayro-jpeg2000 and
+  https://crates.io/crates/dicom-toolkit-jpeg2000
 - **License**: MIT OR Apache-2.0
+- **Modified**: the changes are listed in `crates/hayro-jpeg2000/VENDORING.md`.
 
 ---
 
 ## pure_jpegls and pure_jpegli (Rust crates)
 
-Pure-Rust JPEG-LS and lossless JPEG decoders, used for the DICOM
-1.2.840.10008.1.2.4.80/.81 and .57/.70 transfer syntaxes.
+Pure-Rust JPEG-LS and lossless JPEG decoders, used for `.jls` and lossless
+`.jpg` files and for the DICOM 1.2.840.10008.1.2.4.80/.81 and .57/.70 transfer
+syntaxes.
 
 - **Homepage**: https://crates.io/crates/pure_jpegls and
   https://crates.io/crates/pure_jpegli
 - **License**: MIT OR Apache-2.0
-- **Modified**: `pure_jpegli` 2.1.0 is vendored at `crates/pure-jpegli` with
-  corrected rounding for predictors 5-7; see its `VENDORING.md`.
 
 ---
 
@@ -163,15 +164,6 @@ Used for zlib/deflate decompression.
 
 ---
 
-## parse-exr
-
-Used for decoding OpenEXR images.
-
-- **Homepage**: https://github.com/nicktindall/parse-exr
-- **License**: MIT
-
----
-
 ## UPNG.js
 
 Used for decoding 16-bit PNG images.
@@ -187,6 +179,18 @@ Used for decoding Photoshop PSD and PSB composite images and document structure.
 
 - **Homepage**: https://github.com/Agamnentzar/ag-psd
 - **License**: MIT
+
+---
+
+## psd-tools
+
+The formulas of several adjustment layers follow the measurements in psd-tools.
+No code of the package is included.
+
+- **Homepage**: https://github.com/psd-tools/psd-tools
+- **License**: MIT
+
+Copyright (c) 2019 Kota Yamaguchi
 
 ---
 

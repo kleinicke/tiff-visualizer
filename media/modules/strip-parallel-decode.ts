@@ -29,7 +29,7 @@ import { sharedTiffModule } from './shared-tiff-module.js';
 import { planHdr, type HdrPlan } from './hdr-plan.js';
 import { cropDetailSamples, isPackedTiffRgb, nativeTiffLayout, nativeTiffRaster, previewCarrier, sampleRawPreview } from './native-tiff.js';
 import { tiffFirstIfdPrefix, tiffMetadataBytes, type TiffImageStream } from './tiff-stream-prefix.js';
-import { cziTileJobs, mergeCziTile } from './czi-tile-merge.js';
+import type { CziTile } from './czi-tiles.js';
 import {
 	MAX_PARALLEL_TIFF_WORKERS,
 	MIN_PARALLEL_TIFF_PIXELS,
@@ -289,10 +289,13 @@ class StripDecodePool {
 		return true;
 	}
 
-	async run(job: Record<string, unknown>, transfer: Transferable[], index: number): Promise<any> {
+	/** Run `job` on worker `index`, or on the one with the least to do. */
+	async run(job: Record<string, unknown>, transfer: Transferable[], index?: number): Promise<any> {
 		// Another load can retire the pool while this range waits for bytes.
 		if (!this.size && !await this.ensure()) { throw new Error('Strip pool unavailable'); }
-		const entry = this._workers[index % this._workers.length];
+		const entry = index === undefined
+			? this._workers.reduce((least, worker) => worker.pending.size < least.pending.size ? worker : least)
+			: this._workers[index % this._workers.length];
 		const id = this._nextId++;
 		return new Promise((resolve, reject) => {
 			entry.pending.set(id, { resolve, reject });
@@ -355,7 +358,7 @@ function isColorPreviewPlan(plan: any): boolean {
 function detailPlan(plan: any, offsets: Float64Array, counts: Float64Array) {
 	if (plan && plan.planar_configuration === 1 && plan.orientation === 1
 		&& ((plan.channels === 1 && ((plan.bits_per_sample === 32 && plan.sample_format === 3)
-			|| (plan.sample_format === 1 && [8, 16].includes(plan.bits_per_sample) && plan.photometric_interpretation === 1)))
+			|| (plan.sample_format === 1 && [8, 16].includes(plan.bits_per_sample) && plan.photometric_interpretation <= 1)))
 			|| isColorPreviewPlan(plan))
 		&& (plan.tile_width || plan.width) * (plan.tile_length || Math.min(plan.rows_per_strip, plan.height)) <= 8_000_000) {
 		return {
@@ -428,7 +431,7 @@ export async function tryParallelTiffDetail(
 	// into a standalone result so neither the cache nor a transfer can
 	// mutate or detach the original file. Byte copies preserve NaN payloads.
 	if (!file && blocks === 1 && job.compression === 1 && job.predictor === 1 && job.littleEndian &&
-		job.channels === 1 && job.photometricInterpretation === 1 && new Uint8Array(Uint16Array.of(1).buffer)[0] === 1 &&
+		job.channels === 1 && job.photometricInterpretation <= 1 && new Uint8Array(Uint16Array.of(1).buffer)[0] === 1 &&
 		count === width * (job.tileWidth ? height : Math.min(height, job.height - row * height)) * size) {
 		const bytes = new Uint8Array(buffer);
 		const data = new Carrier(rect.width * rect.height);
@@ -489,6 +492,7 @@ const EXTENDED_TIFF_COMPRESSIONS = new Set([
 	34925, // LZMA
 	34712, 33003, 33004, 33005, // JPEG 2000 variants
 	34934, 22610, // JPEG XR variants
+	50001, // WebP
 ]);
 
 /** Use the extended build for the same codecs at every resolution. */
@@ -548,7 +552,9 @@ export interface ExrZipBlockPlan {
 	compression?: number;
 	/** Scanlines per block; 16 (ZIP16) when absent. */
 	linesPerBlock?: number;
-	/** The file's headers, which workers need to decode any codec but ZIP16. */
+	/** Blocks side by side: the tiles in a row of tiles, 1 when absent. */
+	blocksAcross?: number;
+	/** The shown part's header; without one the blocks are ZIP16 scanlines. */
 	header?: Uint8Array;
 }
 
@@ -953,7 +959,7 @@ async function decodePreviewPlan(
 	}
 	const previewWidth: number = header.width;
 	const previewHeight: number = header.height;
-	const Carrier = previewCarrier(plan.bits_per_sample);
+	const Carrier = previewCarrier(plan.bits_per_sample, plan.sample_format);
 	const previewChannels: number = header.channels || 1;
 	const data = new Carrier(previewWidth * previewHeight * previewChannels);
 	const tables = plan.compression === 7 ? plan.jpeg_tables : undefined;
@@ -1052,7 +1058,7 @@ export function previewResult(header: any, data: Float32Array | Uint8Array | Uin
 	return result;
 }
 
-/** Decode independently compressed EXR ZIP16 blocks across the shared pool. */
+/** Decode independently compressed EXR blocks across the shared pool. */
 export async function decodeExrZipBlocks(plan: ExrZipBlockPlan): Promise<{
 	data: Float32Array;
 	min: number;
@@ -1061,12 +1067,25 @@ export async function decodeExrZipBlocks(plan: ExrZipBlockPlan): Promise<{
 	durationMs: number;
 	channels: number;
 } | null> {
-	const { width, height, dataY, counts, yCoordinates } = plan;
-	// ZIP16 blocks are inflated by our own Rust code; other codecs by the exr
-	// crate's block decoder, which needs the file's headers in every job.
-	const zip16 = (plan.compression ?? 3) === 3;
+	const { width, height, dataY } = plan;
+	// ZIP16 scanline blocks need nothing but their bytes; every other block
+	// needs the part's header in its job.
+	const zip16 = !plan.header?.length;
+	if (zip16 && (plan.compression ?? 3) !== 3) { return null; }
 	const lines = plan.linesPerBlock ?? 16;
-	if (!zip16 && !plan.header?.length) { return null; }
+	// A row of tiles covers whole rows of the image, so it is handed out as one
+	// block here; `chunkCounts` still has each tile's size.
+	const across = plan.blocksAcross ?? 1;
+	const chunkCounts = plan.counts;
+	if (chunkCounts.length % across !== 0 || chunkCounts.length !== plan.yCoordinates.length) { return null; }
+	const counts = across === 1 ? chunkCounts : new Uint32Array(chunkCounts.length / across);
+	const yCoordinates = across === 1 ? plan.yCoordinates : new Int32Array(counts.length);
+	if (across > 1) {
+		for (let index = 0; index < counts.length; index++) {
+			yCoordinates[index] = plan.yCoordinates[index * across];
+			for (let tile = 0; tile < across; tile++) { counts[index] += chunkCounts[index * across + tile]; }
+		}
+	}
 	let compressed = plan.compressed;
 	const fileOffsets = plan.offsets?.length ? plan.offsets : null;
 	const kinds = plan.channelKinds ?? Uint32Array.of(2);
@@ -1078,7 +1097,8 @@ export async function decodeExrZipBlocks(plan: ExrZipBlockPlan): Promise<{
 	const rowBytes = Array.from(kinds).reduce((sum, kind) => sum + (kind === 1 ? 2 : 4), 0) * width;
 	const outChannels = selection ? selection.length : 1;
 	// Work follows the stored samples: every channel of every pixel is inflated.
-	if (counts.length < MIN_PARALLEL_TIFF_STRIPS || counts.length !== yCoordinates.length
+	// A few tall blocks (DWAB holds 256 rows) are worth splitting as well.
+	if (counts.length < 2 || counts.length * lines < MIN_PARALLEL_TIFF_STRIPS * 16
 		|| width * height * (plan.channelKinds?.length ?? 1) < MIN_PARALLEL_TIFF_PIXELS) { return null; }
 	if (!await pool.ensure() || pool.size < 2) { return null; }
 
@@ -1093,9 +1113,9 @@ export async function decodeExrZipBlocks(plan: ExrZipBlockPlan): Promise<{
 		totalCompressed += counts[index];
 	}
 	if (fileOffsets) {
-		if (fileOffsets.length !== counts.length) { return null; }
-		for (let index = 0; index < counts.length; index++) {
-			if (fileOffsets[index] + counts[index] > compressed.byteLength) { return null; }
+		if (fileOffsets.length !== chunkCounts.length) { return null; }
+		for (let index = 0; index < chunkCounts.length; index++) {
+			if (fileOffsets[index] + chunkCounts[index] > compressed.byteLength) { return null; }
 		}
 	} else if (totalCompressed !== compressed.byteLength) { return null; }
 
@@ -1130,17 +1150,18 @@ export async function decodeExrZipBlocks(plan: ExrZipBlockPlan): Promise<{
 			// Gather this job's blocks out of the file, skipping the block
 			// headers between them, into the same layout as a joined plan.
 			blob = new Uint8Array(blobEnd - blobStart);
-			for (let index = job.first; index <= last; index++) {
+			for (let index = job.first * across, at = 0; index < job.last * across; index++) {
 				const start = fileOffsets[index];
-				blob.set(compressed.subarray(start, start + counts[index]), offsets[index] - blobStart);
+				blob.set(compressed.subarray(start, start + chunkCounts[index]), at);
+				at += chunkCounts[index];
 			}
 		} else {
 			blob = compressed.slice(blobStart, blobEnd);
 		}
-		const jobCounts = counts.slice(job.first, job.last);
+		const jobCounts = chunkCounts.slice(job.first * across, job.last * across);
 		const jobRows = rows.slice(job.first, job.last);
 		const header = zip16 ? undefined : plan.header!.slice();
-		const jobY = zip16 ? undefined : yCoordinates.slice(job.first, job.last);
+		const jobY = zip16 ? undefined : plan.yCoordinates.slice(job.first * across, job.last * across);
 		return pool.run({
 			kind: 'exr-zip',
 			blob: blob.buffer,
@@ -1185,70 +1206,54 @@ export async function decodeExrZipBlocks(plan: ExrZipBlockPlan): Promise<{
 }
 
 /**
- * The tiles of one CZI region (czi-source.ts) decoded one per job across the
- * pool. Each job decodes a single subblock into exactly the output pixels it
- * covers; copying them into the region in plan (directory) order lets later
- * tiles overwrite earlier ones where a mosaic overlaps, as the single-worker
- * composition does, so the result is identical. Null when the pool is not
- * worth it or unavailable; the caller then decodes in one worker.
+ * A decoder for single CZI subblocks (czi-source.ts) on the pool, or null
+ * where no pool of at least two workers can run. `decode` takes the bytes over.
  */
-export async function decodeCziTilesParallel(request: {
-	directory: ArrayBuffer;
-	options: Record<string, any>;
-	codec: boolean;
-	region: { x: number; y: number };
-	factor: number;
-	width: number;
-	height: number;
-	tiles: { position: number; bytes: Uint8Array; rect: [number, number, number, number] }[];
-}): Promise<{ data: Float32Array; channels: number; workers: number } | null> {
-	const { tiles, factor, width, height, region } = request;
-	if (tiles.length < 2) { return null; }
-	let activePool = pool;
+export async function cziTilePool(codec: boolean): Promise<{ size: number, decode: (optionsJson: string, bytes: Uint8Array) => Promise<CziTile> } | null> {
+	const activePool = codec ? codecPool : pool;
 	try {
-		if (request.codec) {
-			const { codecWasmModule } = await import('./codec-wasm-wrapper.js');
-			activePool = codecPool;
-			if (!await activePool.ensure(await codecWasmModule())) { return null; }
-		} else if (!await activePool.ensure()) { return null; }
+		const module = codec ? await (await import('./codec-wasm-wrapper.js')).codecWasmModule() : undefined;
+		if (!await activePool.ensure(module)) { return null; }
 	} catch { return null; }
 	if (activePool.size < 2) { return null; }
-
-	const tileJobs = cziTileJobs(region, factor, width, height, tiles.map(tile => tile.rect));
-	const jobs = tiles.map((tile, index) => {
-		const job = tileJobs[index];
-		if (!job) { return null; }
-		const options = { ...request.options, factor, rect: job.rect, positions: [tile.position] };
-		const blob = tile.bytes.slice().buffer;
-		return { job, result: activePool.run({ kind: 'czi-tile', directory: request.directory, optionsJson: JSON.stringify(options), blob }, [blob], index) };
-	});
-	let output: Float32Array | null = null;
-	let channels = 0;
-	try {
-		// Settle all, then merge strictly in plan order.
-		const parts = await Promise.all(jobs.map(entry => entry?.result ?? null));
-		for (let index = 0; index < parts.length; index++) {
-			const part = parts[index];
-			const entry = jobs[index];
-			if (!part || !entry) { continue; }
-			if (!output) {
-				channels = part.channels;
-				output = new Float32Array(width * height * channels);
-			}
-			if (!mergeCziTile(output, width, channels, entry.job, part)) { return null; }
-		}
-	} catch (error) {
-		console.warn('[StripPool] CZI tile failed, decoding in one worker:', error);
-		return null;
-	}
-	return output ? { data: output, channels, workers: Math.min(activePool.size, tiles.length) } : null;
+	return {
+		size: activePool.size,
+		decode: async (optionsJson, bytes) => {
+			const blob = (bytes.byteLength === bytes.buffer.byteLength ? bytes : bytes.slice()).buffer;
+			return (await activePool.run({ kind: 'czi-tile', optionsJson, blob }, [blob])).tile;
+		},
+	};
 }
+
+/**
+ * The pool for the bands of one tile-compressed FITS picture (fits-bands.ts),
+ * or null when it is unavailable. `done` ends the picture: a large one leaves
+ * expanded heaps, which are released before the upload as for TIFF.
+ */
+export async function fitsBandPool() {
+	if (!await pool.ensure() || pool.size < 2) { return null; }
+	return {
+		size: pool.size,
+		run: (job: Record<string, unknown>, transfer: Transferable[], index: number) => pool.run({ kind: 'fits-band', ...job }, transfer, index),
+		done: (bytes: number) => { if (bytes >= 32 * 1024 * 1024) { pool.retire(); } },
+	};
+}
+
+/** Whether the JPEG 2000 decoder named a reason, rather than its worker failing. */
+export const isJpeg2000Refusal = (error: unknown): boolean =>
+	/^(?:JPEG 2000|Not a JPEG 2000)/.test(error instanceof Error ? error.message : String(error));
 
 /** Below this a JPEG 2000 decodes faster in one go than the pool boots. */
 const MIN_PARALLEL_JPEG2000_BYTES = 1024 * 1024;
 
+/** The threshold in use; tests lower it to run the committed (small) samples this way. */
+export function minParallelJpeg2000Bytes(): number {
+	return (globalThis as any).__tiffVisualizerJp2SharesMinBytes ?? MIN_PARALLEL_JPEG2000_BYTES;
+}
+
 /**
- * Decode a standalone JPEG 2000 on the codec pool.
+ * Decode a standalone JPEG 2000 on the codec pool, or with `dicom` the frame
+ * of a DICOM file, whose header then says what the samples mean.
  *
  * Tier-1 decoding is nearly all of the time and every code block is
  * independent, so worker `k` of `n` decodes the blocks at positions `k`, `k +
@@ -1258,19 +1263,23 @@ const MIN_PARALLEL_JPEG2000_BYTES = 1024 * 1024;
  * the single-call decode's. That last step needs ~19 bytes of WASM heap per
  * sample, which never shrinks: in a pool worker it is released when the pool
  * retires, where on the page it stayed until the viewer closed. Null when the
- * file is small, the pool is unavailable, or a share or the finish fails
- * (HTJ2K, a damaged stream): the caller then decodes in one call, which also
- * reports any error.
+ * file is small, or the pool is unavailable or lost a worker: the caller then
+ * decodes in one call. What the decoder itself refuses is thrown, because the
+ * one call would only refuse it again.
  */
-export async function decodeJpeg2000BlocksParallel(buffer: ArrayBuffer): Promise<{
+export async function decodeJpeg2000BlocksParallel(buffer: ArrayBuffer, options: {
+	view?: number;
+	/** Halvings of the picture. */
+	reduction?: number;
+	dicom?: { header: Uint8Array; frameIndex: number };
+} = {}): Promise<{
 	decoded: any;
 	workers: number;
 	slowestWorkerMs: number;
 	finishMs: number;
 } | null> {
-	// Tests lower the threshold to run the committed (small) samples this way.
-	const minBytes = (globalThis as any).__tiffVisualizerJp2SharesMinBytes ?? MIN_PARALLEL_JPEG2000_BYTES;
-	if (buffer.byteLength < minBytes) { return null; }
+	const { view, reduction, dicom } = options;
+	if (buffer.byteLength < minParallelJpeg2000Bytes()) { return null; }
 	try {
 		const { codecWasmModule } = await import('./codec-wasm-wrapper.js');
 		if (!await codecPool.ensure(await codecWasmModule())) { return null; }
@@ -1282,9 +1291,10 @@ export async function decodeJpeg2000BlocksParallel(buffer: ArrayBuffer): Promise
 		// Every worker reads the whole codestream; each gets its own copy.
 		shares = await Promise.all(Array.from({ length: parts }, (_, part) => {
 			const blob = buffer.slice(0);
-			return codecPool.run({ kind: 'jp2-blocks', blob, part, parts }, [blob], part);
+			return codecPool.run({ kind: 'jp2-blocks', blob, part, parts, view, reduction }, [blob], part);
 		}));
 	} catch (error) {
+		if (isJpeg2000Refusal(error)) { throw error; }
 		console.warn('[StripPool] JPEG 2000 code-block share failed, decoding in one call:', error);
 		return null;
 	}
@@ -1303,8 +1313,9 @@ export async function decodeJpeg2000BlocksParallel(buffer: ArrayBuffer): Promise
 		// The shares move on to the finishing worker without a copy here.
 		const blob = buffer.slice(0);
 		const shareBuffers = shares.map(share => share.coefficients.buffer);
-		finished = await codecPool.run({ kind: 'jp2-finish', blob, parts: shareBuffers }, [blob, ...shareBuffers], 0);
+		finished = await codecPool.run({ kind: 'jp2-finish', blob, parts: shareBuffers, view, reduction, dicom }, [blob, ...shareBuffers], 0);
 	} catch (error) {
+		if (isJpeg2000Refusal(error)) { throw error; }
 		console.warn('[StripPool] JPEG 2000 finish failed, decoding in one call:', error);
 		return null;
 	} finally {
@@ -1343,7 +1354,7 @@ export async function tryStreamingStripParallelDecode(
 			try {
 				if (!header) { return null; }
 				if (header.compression !== 1) { warmDetailPool(); }
-				const Carrier = previewCarrier(header.bits_per_sample);
+				const Carrier = previewCarrier(header.bits_per_sample, header.sample_format);
 				const size = Carrier.BYTES_PER_ELEMENT;
 				if (pixels.byteLength !== header.width * header.height * (header.channels || 1) * size) { return null; }
 				const data = pixels.byteOffset % size || !(pixels.buffer instanceof ArrayBuffer) ? new Carrier(pixels.slice().buffer)
@@ -1422,14 +1433,26 @@ export async function decodeCompleteTiffStrips(buffer: ArrayBuffer, metadata: Ui
 	} finally { plan.free(); }
 }
 
+/** The smallest and largest finite sample; the workers' own range is of float32 samples. */
+function finiteRange(samples: TiffExactSamples): { min: number, max: number } {
+	let min = Infinity;
+	let max = -Infinity;
+	for (const value of samples) {
+		if (!Number.isFinite(value)) { continue; }
+		if (value < min) { min = value; }
+		if (value > max) { max = value; }
+	}
+	return { min, max };
+}
+
 /**
  * One page of a complete multi-image TIFF from that page's own blocks: copied
  * straight out of the file when it is stored contiguous and uncompressed, or
  * packed into ranges for the strip pool. The ordinary page decode hands the
  * decode worker a copy of the whole file, which WebAssembly copies again into
- * memory that never shrinks, for every page the viewer steps to. Null when the
- * page has no strip plan or the pool would not pay; the caller then decodes it
- * the ordinary way.
+ * memory that never shrinks, for every page the viewer steps to. A page too
+ * small to split goes to one pool worker whole. Null when the page has no strip
+ * plan; the caller then decodes it the ordinary way.
  */
 export async function decodeTiffPageStrips(buffer: ArrayBuffer, metadata: Uint8Array, wasm: any, pageIndex: number) {
 	if (typeof wasm?.tiff_float_strip_plan_page !== 'function' || typeof wasm.tiff_strip_metadata_page !== 'function') { return null; }
@@ -1443,8 +1466,20 @@ export async function decodeTiffPageStrips(buffer: ArrayBuffer, metadata: Uint8A
 		if (native) { return native; }
 		let encoded = 0;
 		for (const count of plan.counts as Float64Array) { encoded += count; }
-		if (!shouldUseParallelTiffPlan(plan, encoded)) { return null; }
-		return await decodeStripPlan(new Uint8Array(buffer), metadata, wasm, plan, started, undefined, undefined, pageIndex);
+		if (shouldUseParallelTiffPlan(plan, encoded)) {
+			return await decodeStripPlan(new Uint8Array(buffer), metadata, wasm, plan, started, undefined, undefined, pageIndex);
+		}
+		// A strip outside the file would be decoded from zeros; the ordinary
+		// decode reports it.
+		const { offsets, counts }: { offsets: Float64Array, counts: Float64Array } = plan;
+		if (offsets.some((offset, i) => offset + counts[i] > buffer.byteLength)) { return null; }
+		const decoded = await decodeStripPlan(new Uint8Array(buffer), metadata, wasm, plan, started, undefined, undefined, pageIndex, 1);
+		if (!decoded) { return null; }
+		// Keep the range such a page has always had. For the extended codecs it
+		// covers every stored sample, alpha included and unrounded; for the
+		// others the viewer computes it, without alpha.
+		if (!EXTENDED_TIFF_COMPRESSIONS.has(plan.compression)) { return { ...decoded, min: NaN, max: NaN }; }
+		return decoded.exactData ? { ...decoded, ...finiteRange(decoded.exactData) } : decoded;
 	} finally { plan.free(); }
 }
 
@@ -1471,14 +1506,16 @@ export async function tryStripParallelDecode(
 	} finally { plan.free(); }
 }
 
+let nextPageWorker = 0;
+
 async function decodeStripPlan(
 	bytes: Uint8Array, metadata: Uint8Array, wasm: any, plan: any, planStart: number,
 	stream?: TiffImageStream, onDispatched?: () => void, pageIndex = 0,
+	desiredWorkers = parallelTiffWorkerCount(plan),
 ): Promise<StripParallelResult | null> {
 	const stripCount: number = plan.strip_count;
 	const width: number = plan.width;
 	const height: number = plan.height;
-	const desiredWorkers = parallelTiffWorkerCount(plan);
 
 	const activePool = await tiffPool(plan.compression, desiredWorkers);
 	if (!activePool) { return null; }
@@ -1585,6 +1622,8 @@ async function decodeStripPlan(
 	};
 	const dispatchStart = performance.now();
 	let dispatched = 0;
+	// Several small pages or map tiles can decode at once, one worker each.
+	const firstWorker = ranges.length === 1 ? nextPageWorker++ : 0;
 	const jobs = ranges.map(async (range, index) => {
 		// Blocks, not units: a tile row contributes `blocksPerUnit` of them.
 		const firstBlock = range.first * blocksPerUnit;
@@ -1608,7 +1647,7 @@ async function decodeStripPlan(
 			counts: rangeCounts.buffer,
 			firstStrip: range.first,
 			...layout,
-		}, [blob.buffer, rangeCounts.buffer], index);
+		}, [blob.buffer, rangeCounts.buffer], firstWorker + index);
 	});
 
 	// Copy each range in as it ARRIVES rather than after Promise.all: the

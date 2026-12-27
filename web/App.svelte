@@ -31,11 +31,10 @@
       <button type="button" data-web-command="tiffVisualizer.toggleDebayer" data-experiment-only="groupedMoreMenu" hidden>Debayer…</button>
       <button type="button" data-web-command="tiffVisualizer.toggleCells" data-experiment-only="groupedMoreMenu" hidden>Cells…</button>
       <button type="button" data-web-command="tiffVisualizer.toggleNanColor">Cycle no-value colour</button>
-      <button type="button" data-web-command="tiffVisualizer.toggleScrollToZoom">Toggle scroll to zoom</button>
+      <button type="button" data-web-command="tiffVisualizer.toggleScrollToZoom">Scroll to zoom</button>
       <button type="button" data-web-command="tiffVisualizer.resetAllSettings">Reset display settings…</button>
-      <button type="button" data-web-action="theme">Toggle light theme</button>
+      <button type="button" data-web-action="theme">Light theme</button>
       <button type="button" data-web-action="loading-log">Loading log</button>
-      <button type="button" data-web-action="shortcuts" data-experiment-only="shortcutHints" hidden>Keyboard shortcuts <kbd>?</kbd></button>
       <button type="button" data-web-action="experiments">Experiments…</button>
       <a href="https://github.com/kleinicke/tiff-visualizer" target="_blank" rel="noreferrer">Source and documentation</a>
     </div>

@@ -14,7 +14,7 @@ assert.equal(emptyFileMessage('file:///Users/me/data/my%20scan.tif'), 'my scan.t
 assert.equal(emptyFileMessage('vscode-resource://x/a/b.png?version=3'), 'b.png is empty (0 bytes), so there is nothing to display.');
 assert.equal(emptyFileMessage(''), 'This file is empty (0 bytes), so there is nothing to display.');
 
-const notTiff = describeLoadError('Failed to load TIFF: Failed to create decoder: format error: TIFF signature not found (the geotiff.js fallback also failed: Invalid byte order value.)');
+const notTiff = describeLoadError('Failed to load TIFF: Not a TIFF file: no byte order mark (the geotiff.js fallback also failed: Invalid byte order value.)');
 assert.match(notTiff, /not a TIFF file/);
 assert.doesNotMatch(notTiff, /geotiff\.js|byte order/, 'the two decoders\' own wordings are dropped');
 
@@ -32,6 +32,9 @@ for (const browserWording of [
 	assert.ok(message.startsWith(`Failed to load TIFF: ${browserWording.replace(/\.$/, '')}. The host`), 'the original failure stays visible, with one full stop');
 	assert.match(message, /opening the local copy always works/, `${browserWording} gets the next step`);
 }
+
+assert.match(describeLoadError('unreachable'), /stopped unexpectedly.*\(unreachable\)/, 'a crash is explained');
+assert.equal(describeLoadError('The decoder stopped unexpectedly on this file (unreachable)'), 'The decoder stopped unexpectedly on this file (unreachable)');
 
 const untouched = 'Unsupported TIFF compression: 34892';
 assert.equal(describeLoadError(untouched), untouched, 'messages that already explain themselves pass through');

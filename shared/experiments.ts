@@ -22,9 +22,6 @@ export interface ExperimentDefinition {
 }
 
 export const EXPERIMENTS = [
-  { key: 'shortcutHints', title: 'Keyboard shortcut hints',
-    summary: 'Menus show each entry\'s key, and "Keyboard Shortcuts" (also the ? key) lists them all.',
-    hosts: ['vscode', 'web', 'jetbrains'] },
   { key: 'pageLandmarks', title: 'Page heading and landmarks',
     summary: 'Adds a screen-reader heading naming the image and labels the image as one region. Nothing changes visually.',
     hosts: ['vscode', 'web', 'jetbrains'] },
@@ -55,15 +52,9 @@ export const EXPERIMENTS = [
   { key: 'groupedMoreMenu', title: 'Grouped More menu with Debayer and Cells',
     summary: 'The website\'s More menu gets File, Compare, Analyze, View and Help headings and gains Debayer… and Cells… entries.',
     hosts: ['web'] },
-  { key: 'lightHistogramColors', title: 'Light-theme histogram colours',
-    summary: 'In light themes the R, G and B histograms overlap as translucent tints instead of turning black where they meet.',
-    hosts: ['vscode', 'web', 'jetbrains'] },
   { key: 'currentNameInExports', title: 'Current name in exports',
     summary: 'Export warnings and written ORA/KRA documents say "Scientific Image Visualizer" instead of "TIFF Visualizer".',
     hosts: ['vscode', 'web', 'jetbrains'] },
-  { key: 'walkthrough', title: 'Getting-started walkthrough',
-    summary: 'Adds a "Get started with Scientific Image Visualizer" walkthrough to VS Code\'s Welcome page.',
-    hosts: ['vscode'] },
 ] as const satisfies readonly ExperimentDefinition[];
 
 export type ExperimentKey = typeof EXPERIMENTS[number]['key'];

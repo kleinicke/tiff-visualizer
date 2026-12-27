@@ -1401,6 +1401,13 @@ async function main() {
 		close(patient.pixelWidth, 0.4, 1e-12, 'patient-plane pixel width');
 	});
 
+	await test('a scanned film is calibrated by the spacing of the scanner', () => {
+		const film = calibration.calibrationFromDicom({ nominalScannedPixelSpacing: '0.1\\0.2' });
+		assert.strictEqual(film.origin, 'dicom-scanned');
+		close(film.pixelHeight, 0.1, 1e-12, 'row spacing of the scan');
+		close(film.pixelWidth, 0.2, 1e-12, 'column spacing of the scan');
+	});
+
 	await test('missing or malformed DICOM spacing leaves the image uncalibrated', () => {
 		assert.strictEqual(calibration.calibrationFromDicom({}), null);
 		assert.strictEqual(calibration.calibrationFromDicom(null), null);
@@ -1536,6 +1543,89 @@ async function main() {
 		const copy = maskContour({ ...roi, mask: mask.slice() });
 		assert.notStrictEqual(copy, moved);
 		assert.deepStrictEqual([...copy], [...first], 'a new array traces to the same outline');
+	});
+
+	await test('slide scanners and microscopes give their own pixel size', () => {
+		const from = (description, more = []) => {
+			const found = calibration.calibrationFromTagList([{ tag: 270, name: 'ImageDescription', value: description }, { tag: 282, name: 'XResolution', value: '72' },
+				{ tag: 283, name: 'YResolution', value: '72' }, ...more]);
+			return found && [found.pixelWidth, found.pixelHeight, found.pixelDepth, found.unit, found.format].map(value => typeof value === 'number' ? Number(value.toPrecision(6)) : value);
+		};
+		assert.deepStrictEqual(from('Aperio Image Library v11.2.1\r\n46000x32914 [0,100 46000x32914] (256x256) JPEG/RGB Q=70|AppMag = 40|MPP = 0.2508|Left = 25.7'),
+			[0.2508, 0.2508, undefined, 'µm', 'Aperio']);
+		assert.deepStrictEqual(from('<MetaData>\r\n<prop id="Description" type="string" value=""/>\r\n<PlaneInfo>\r\n<prop id="spatial-calibration-state" type="bool" value="on"/>'
+			+ '<prop id="spatial-calibration-x" type="float" value="0.16125"/><prop id="spatial-calibration-y" type="float" value="0.16125"/><prop id="spatial-calibration-units" type="string" value="um"/></PlaneInfo></MetaData>'),
+			[0.16125, 0.16125, undefined, 'µm', 'MetaMorph']);
+		const scn = '<scn xmlns="http://www.leica-microsystems.com/scn/2010/10/01"><collection><image name="macro"><pixels sizeX="1616" sizeY="4668"><dimension sizeX="1616" sizeY="4668" ifd="0"/></pixels>'
+			+ '<view sizeX="26564529" sizeY="76734720"/></image><image name="scan"><pixels sizeX="40000" sizeY="20000"><dimension sizeX="40000" sizeY="20000" r="0" ifd="3"/><dimension sizeX="10000" sizeY="5000" r="1" ifd="4"/></pixels>'
+			+ '<view sizeX="10000000" sizeY="5000000" offsetX="5"/></image></collection></scn>';
+		assert.deepStrictEqual(from(scn, [{ tag: 256, name: 'ImageWidth', value: '10000' }]), [0.25, 0.25, undefined, 'µm', 'Leica SCN']);
+		assert.deepStrictEqual(from('<?xml version="1.0" encoding="UTF-8" ?><DataObject ObjectType="DPUfsImport"><Attribute Name="DICOM_PIXEL_SPACING" Group="0x0028" Element="0x0030" PMSVR="IDoubleArray">'
+			+ '"0.000227273" "0.000226891"</Attribute></DataObject>'), [0.226891, 0.227273, undefined, 'µm', 'Philips']);
+		assert.deepStrictEqual(from('', [{ tag: 34412, name: 'ZeissLSM', value: 'DimensionX = 512, DimensionY = 512, DimensionZ = 9, DimensionChannels = 2, DimensionTime = 1, VoxelSizeX = 1.2e-7 m, VoxelSizeY = 1.2e-7 m, VoxelSizeZ = 5e-7 m' }]),
+			[0.12, 0.12, 0.5, 'µm', 'Zeiss LSM']);
+		assert.strictEqual(from('scanned at 72 dpi')[3], 'inch');
+	});
+
+	await test('an image held as a smaller level is measured in its own pixels', async () => {
+		const { MeasurementResults } = await import(moduleUrl('results.js'));
+		const { scaleRoi } = await import(moduleUrl('reduced.js'));
+		const width = 240, height = 160, reduction = 8;
+		const value = (x, y) => x + 3 * y;
+		const image = { width, height, channels: 1, data: Float32Array.from({ length: width * height }, (_, i) => value(i % width, Math.floor(i / width))), isFloat: true, typeMax: 1 };
+		const level = { width: width / reduction, height: height / reduction, channels: 1, isFloat: true, typeMax: 1,
+			data: Float32Array.from({ length: width * height / reduction ** 2 }, (_, i) => value((i % 30) * reduction + 3.5, Math.floor(i / 30) * reduction + 3.5)) };
+		const reads = [];
+		const source = { ...level, fullSize: { width, height }, readFull: async rect => {
+			reads.push(rect);
+			const data = new Float32Array(rect.width * rect.height);
+			for (let y = 0; y < rect.height; y++) { for (let x = 0; x < rect.width; x++) { data[y * rect.width + x] = value(rect.x + x, rect.y + y); } }
+			return { width: rect.width, height: rect.height, channels: 1, data };
+		} };
+		const mask = new Uint8Array(40 * 30).fill(1); mask[0] = 0;
+		const rois = [
+			{ id: 'rect', kind: 'rect', name: 'r', x: 40, y: 24, width: 80, height: 56 },
+			{ id: 'turned', kind: 'rect', name: 't', x: 60, y: 40, width: 64, height: 32, angle: 0.4 },
+			{ id: 'ellipse', kind: 'ellipse', name: 'e', x: 100.5, y: 40, width: 70, height: 50 },
+			{ id: 'polygon', kind: 'polygon', name: 'p', points: [20, 20, 120, 30, 90, 120, 30, 100] },
+			{ id: 'mask', kind: 'mask', name: 'm', x: 50, y: 60, width: 40, height: 30, mask },
+			{ id: 'line', kind: 'line', name: 'l', points: [10, 10, 210, 110], lineWidth: 3 },
+			{ id: 'point', kind: 'point', name: 'q', points: [17, 33, 100, 90] },
+			{ id: 'tiny', kind: 'rect', name: 'u', x: 101, y: 51, width: 2, height: 2 },
+			{ id: 'edge', kind: 'rect', name: 'v', x: -10, y: 130, width: 40, height: 60 },
+		];
+		const calibration = { pixelWidth: 0.5, pixelHeight: 0.5, unit: 'um', origin: 'ome' };
+		const expected = Object.fromEntries(statistics.measureAll(rois, image, calibration, [0]).map(row => [row.roiId, row]));
+		const geometry = ['pixelCount', 'area', 'perimeter', 'length', 'bx', 'by', 'width', 'height', 'major', 'minor', 'feret', 'centroidX', 'centroidY'];
+		for (const roi of rois) {
+			const row = statistics.measureRoi(roi, source, calibration, 0);
+			assert.strictEqual(row.intensityReduction, reduction, roi.id);
+			for (const key of geometry) {
+				assert.strictEqual(row[key] === undefined, expected[roi.id][key] === undefined, `${roi.id} ${key}`);
+				if (row[key] !== undefined) { close(row[key], expected[roi.id][key], 0.02, `${roi.id} ${key}`); }
+			}
+			assert.ok(Math.abs(row.mean - expected[roi.id].mean) < 3 * reduction, `${roi.id} mean ${row.mean} ${expected[roi.id].mean}`);
+		}
+		const profile = statistics.sampleLineProfile(source, rois[5], 0);
+		close(profile.distance.at(-1), Math.hypot(200, 100), 0.05, 'profile length');
+		assert.strictEqual(scaleRoi({ kind: 'point', points: [17, 33] }, 1 / 8, 1 / 8).points.join(), '2,4');
+
+		// Read from the file, every number is the one of the whole image.
+		const results = new MeasurementResults({ getSource: () => source, getCalibration: () => calibration, getRois: () => rois,
+			provenance: () => ({}), extraColumns: () => ({}), changed() {} });
+		results.measure();
+		await results.measureExactly();
+		for (const row of results.getRows()) {
+			for (const [key, wanted] of Object.entries(expected[row.roiId])) {
+				if (typeof wanted !== 'number' || Number.isNaN(wanted)) { assert.deepStrictEqual(row[key], wanted, `${row.roiId} ${key}`); continue; }
+				assert.ok(Math.abs(row[key] - wanted) <= 1e-6 * Math.max(1, Math.abs(wanted)), `${row.roiId} ${key}: ${row[key]} instead of ${wanted}`);
+			}
+			assert.strictEqual(row.intensityReduction, undefined);
+		}
+		const count = reads.length;
+		results.measure();
+		await results.measureExactly();
+		assert.strictEqual(reads.length, count, 'measured regions are not read again');
 	});
 
 	console.log('\n' + '─'.repeat(60));

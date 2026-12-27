@@ -43,6 +43,8 @@ export interface OverlayHost {
 	/** The <canvas>/<img> currently showing the image, or null while loading. */
 	getImageElement: () => HTMLElement | null;
 	/** Raw image for wand/livewire; null when no measurable image is loaded. */
+	/** Size of the whole image in pixels, also while a smaller level is shown. */
+	getImageSize: () => { width: number; height: number } | null;
 	getSource: () => MeasurementSource | null;
 	/** Scalar view of the image, cached by the caller. */
 	getScalarPlane: () => Float32Array | null;
@@ -228,7 +230,8 @@ export class RoiOverlay {
 		this.cancelPending();
 		this.tool = tool;
 		this.updatePointerEvents();
-		this.host.onHint(TOOL_HINTS[tool] || '');
+		const needsPixels = tool === 'wand' || tool === 'livewire';
+		this.host.onHint(needsPixels && this.host.getSource()?.fullSize ? WHOLE_IMAGE_ONLY : TOOL_HINTS[tool] || '');
 		this.scheduleRedraw();
 	}
 
@@ -411,13 +414,7 @@ export class RoiOverlay {
 	}
 
 	private naturalSize(): { width: number; height: number } | null {
-		const element = this.host.getImageElement() as (HTMLElement & { naturalWidth?: number; width?: number }) | null;
-		if (!element) { return null; }
-		const width = element.naturalWidth || element.width || 0;
-		const height = (element as unknown as { naturalHeight?: number; height?: number }).naturalHeight
-			|| (element as unknown as { height?: number }).height || 0;
-		if (!width || !height) { return null; }
-		return { width, height };
+		return this.host.getImageSize();
 	}
 
 	/** Client point → image pixel coordinates (may be fractional). */
@@ -1565,13 +1562,13 @@ export class RoiOverlay {
 
 	private applyBrush(point: { x: number; y: number }, erase: boolean, from: { x: number; y: number } = point): void {
 		const drag = this.drag;
-		const source = this.host.getSource();
-		if (!drag || !drag.roiId || !source) { return; }
+		const size = this.naturalSize();
+		if (!drag || !drag.roiId || !size) { return; }
 		this.manager.update(drag.roiId, roi => {
 			if (roi.kind !== 'mask') { return roi; }
 			const mask = roi as MaskRoi;
 			const stroked = brushStroke(
-				mask, point.x, point.y, this.brushRadius, erase, source.width, source.height, from.x, from.y,
+				mask, point.x, point.y, this.brushRadius, erase, size.width, size.height, from.x, from.y,
 			);
 			return {
 				...mask,
@@ -1632,6 +1629,9 @@ function mergeMasks(a: MaskRoi, b: { x: number; y: number; width: number; height
 
 	return { ...a, x, y, width, height, mask };
 }
+
+/** Why a tool that follows the pixels does nothing on an image too large to hold whole. */
+export const WHOLE_IMAGE_ONLY = 'This image is too large to load whole, so the wand, edge tracing and thresholds are not available. Shapes, lines and points are.';
 
 const TOOL_HINTS: Record<MeasureTool, string> = {
 	select: 'Click an ROI to select it, drag to move, drag a handle to reshape. Delete removes the selection.',

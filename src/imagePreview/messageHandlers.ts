@@ -3,6 +3,7 @@ import { Utils } from 'vscode-uri';
 import { answerCellRequest, configuredSources, imageSampleName, specFor } from '../cells/cellFiles';
 import { ImagePreview } from './imagePreview';
 import { PreviewState } from '../mediaPreview';
+import type { ViewerToHostMessage } from '../../shared/viewer-protocol';
 import { SizeStatusBarEntry } from './sizeStatusBarEntry';
 
 export interface MessageHandler {
@@ -10,7 +11,7 @@ export interface MessageHandler {
 }
 
 export class MessageRouter {
-	private readonly handlers = new Map<string, MessageHandler>();
+	private readonly handlers = new Map<ViewerToHostMessage['type'], MessageHandler>();
 
 	constructor(
 		private readonly sizeStatusBarEntry: SizeStatusBarEntry,
@@ -25,8 +26,8 @@ export class MessageRouter {
 		this.handlers.set('pixelFocus', new PixelFocusMessageHandler(this.sizeStatusBarEntry));
 		this.handlers.set('pixelBlur', new PixelBlurMessageHandler(this.sizeStatusBarEntry));
 		this.handlers.set('stats', new StatsMessageHandler());
+		this.handlers.set('robustRange', new RobustRangeMessageHandler());
 		this.handlers.set('formatInfo', new FormatInfoMessageHandler());
-		this.handlers.set('ready', new ReadyMessageHandler());
 		this.handlers.set('didGetLayerExportCompatibility', new LayerExportCompatibilityMessageHandler());
 		this.handlers.set('didExportLayerDocument', new ExportLayerDocumentMessageHandler());
 		this.handlers.set('get-initial-data', new InitialDataMessageHandler());
@@ -42,6 +43,7 @@ export class MessageRouter {
 		this.handlers.set('registerDicomFrames', new RegisterDicomFramesMessageHandler());
 		this.handlers.set('restorePeerImage', new RestorePeerImageMessageHandler());
 		this.handlers.set('histogramVisibilityChanged', new HistogramVisibilityChangedMessageHandler());
+		this.handlers.set('metadataVisibilityChanged', new MetadataVisibilityChangedMessageHandler());
 		this.handlers.set('histogramPositionChanged', new HistogramPositionChangedMessageHandler());
 		this.handlers.set('histogramScaleModeChanged', new HistogramScaleModeChangedMessageHandler());
 		this.handlers.set('executeCommand', new ExecuteCommandMessageHandler());
@@ -113,10 +115,27 @@ class PixelBlurMessageHandler implements MessageHandler {
 
 class StatsMessageHandler implements MessageHandler {
 	handle(message: any, preview: ImagePreview): void {
+		preview.setImageStats(message.value);
 		if (!message.value) { return; }
 		// Update stats for any image sending stats (TIFF and non-TIFF float sources)
 		preview.getManager().settingsManager.updateImageStats(message.value.min, message.value.max);
 		preview.getNormalizationStatusBarEntry().updateImageStats(message.value.min, message.value.max);
+		preview.updateStatusBar();
+	}
+}
+
+/** The answer to `requestRobustRange`: the user asked for this range, so it becomes the manual one. */
+class RobustRangeMessageHandler implements MessageHandler {
+	handle(message: any, preview: ImagePreview): void {
+		if (!preview.isPreviewActive()) { return; }
+		if (!message.value) {
+			vscode.window.showInformationMessage('Almost all pixels have the same value, so the display range stays as it is.');
+			return;
+		}
+		const manager = preview.getManager();
+		manager.setAutoNormalize(false);
+		manager.setGammaMode(false);
+		manager.setTempNormalization(message.value.min, message.value.max);
 		preview.updateStatusBar();
 	}
 }
@@ -195,20 +214,6 @@ class FormatInfoMessageHandler implements MessageHandler {
 	}
 }
 
-class ReadyMessageHandler implements MessageHandler {
-	handle(message: any, preview: ImagePreview): void {
-		if (!preview.isPreviewActive()) {
-			return;
-		}
-		preview.getWebview().postMessage({
-			type: 'update',
-			body: {
-				isTiff: preview.isTiff
-			}
-		});
-	}
-}
-
 class LayerExportCompatibilityMessageHandler implements MessageHandler {
 	handle(message: any, preview: ImagePreview): void {
 		preview.fireLayerExportCompatibilityEvent(Array.isArray(message.options) ? message.options : []);
@@ -228,13 +233,6 @@ class ExportLayerDocumentMessageHandler implements MessageHandler {
 
 class InitialDataMessageHandler implements MessageHandler {
 	handle(message: any, preview: ImagePreview): void {
-		preview.getWebview().postMessage({
-			type: 'update',
-			body: {
-				isTiff: preview.isTiff
-			}
-		});
-		
 		// Send global histogram state to new webview
 		const histogramState = preview.getManager().appStateManager.histogramState;
 		preview.getWebview().postMessage({
@@ -242,6 +240,10 @@ class InitialDataMessageHandler implements MessageHandler {
 			isVisible: histogramState.isVisible,
 			position: histogramState.position,
 			scaleMode: histogramState.scaleMode
+		});
+		preview.getWebview().postMessage({
+			type: 'restoreMetadataState',
+			isVisible: preview.getManager().appStateManager.metadataVisible,
 		});
 		// Sync status bar to reflect current global histogram visibility
 		preview.syncHistogramStatusBar(histogramState.isVisible);
@@ -251,7 +253,7 @@ class InitialDataMessageHandler implements MessageHandler {
 
 class RegisterDicomFramesMessageHandler implements MessageHandler {
 	handle(message: any, preview: ImagePreview): void {
-		preview.registerDicomFrames(Number(message.frames || 1), message.frameLabels);
+		preview.registerDicomFrames(Number(message.frames || 1), message.frameLabels, message.frameLayout);
 	}
 }
 
@@ -340,6 +342,12 @@ class HistogramVisibilityChangedMessageHandler implements MessageHandler {
 	handle(message: any, preview: ImagePreview): void {
 		const isVisible = message.isVisible;
 		preview.updateHistogramVisibility(isVisible);
+	}
+}
+
+class MetadataVisibilityChangedMessageHandler implements MessageHandler {
+	handle(message: any, preview: ImagePreview): void {
+		preview.getManager().appStateManager.setMetadataVisible(!!message.isVisible);
 	}
 }
 

@@ -3,7 +3,9 @@ import { afterGpuWork } from './webgl-sync.js';
 
 import { NormalizationHelper } from './normalization-helper.js';
 import { PerfTrace } from './perf-trace.js';
+import { LABEL_COLORMAP } from './colormap-choices.js';
 import { getColormapLut } from './colormaps.js';
+import type { DisplayTransform } from './icc-display.js';
 
 /** Concrete typed-array types actually passed in as pixel data by callers. */
 type TypedPixelData = Uint8Array | Uint16Array | Float32Array;
@@ -20,6 +22,8 @@ interface PixelEncoding {
 	 * shader's arithmetic: a display colormap set on a colour image.
 	 */
 	exactColorTable?: { color: Uint8Array | Uint8ClampedArray; bits: 8 | 16 };
+	/** The file's colour profile, applied to the rendered bytes except a colormap's. */
+	displayTransform?: DisplayTransform;
 }
 
 export interface CanRenderParams extends PixelEncoding {
@@ -46,8 +50,21 @@ export interface RenderParams extends PixelEncoding {
 	nanColor: { r: number; g: number; b: number; a?: number };
 	/** GDAL_NODATA sentinel; drawn in nanColor, as the CPU path does. */
 	nodataValue?: number;
+	/** One-channel samples are painted as `mirrorPivot - v`; the range is given for those. */
+	mirrorPivot?: number;
 	flipY?: boolean;
 }
+
+const isUintCarrier = (data: ArrayBufferView): boolean =>
+	data instanceof Uint16Array || data instanceof Uint8Array || data instanceof Uint8ClampedArray;
+
+/**
+ * `isFloat` picks the display arithmetic, the carrier picks the texture: the
+ * scientific formats show uint8 and uint16 samples like the f32 they were
+ * once widened to, from a texture of a quarter or half the size.
+ */
+const usesFloatTexture = (params: { data: ArrayBufferView, isFloat?: boolean }): boolean =>
+	params.data instanceof Float32Array || (params.isFloat !== false && !isUintCarrier(params.data));
 
 type TextureFormat = 'r32f' | 'rgb32f' | 'rgba32f' | 'r16ui' | 'rgb16ui' | 'rgba16ui' | 'r8ui' | 'rgb8ui' | 'rgba8ui' | '';
 
@@ -155,6 +172,9 @@ export class WebGL2FloatRenderer {
 	/** R8UI, 256 texels per row: output byte per sample value (see `exactColorTable`). */
 	tableTexture: WebGLTexture | null;
 	tableSource: Uint8Array | Uint8ClampedArray | null;
+	/** RGBA32F, 256 texels: `DisplayTransform.curves`. */
+	profileTexture: WebGLTexture | null;
+	profileSource: Float32Array | null;
 	vao: WebGLVertexArrayObject | null;
 	textureData: TypedPixelData | null;
 	textureFormat: TextureFormat;
@@ -189,6 +209,8 @@ export class WebGL2FloatRenderer {
 		this.colormapTexture = null;
 		this.tableTexture = null;
 		this.tableSource = null;
+		this.profileTexture = null;
+		this.profileSource = null;
 		this.vao = null;
 		this.textureData = null;
 		this.textureFormat = '';
@@ -230,23 +252,20 @@ export class WebGL2FloatRenderer {
 			if (this.uintTextureFailed || !params.isFloat || params.channels !== 3 ||
 				!(params.data instanceof Uint8Array) || params.data.length !== params.width * params.height * 4 ||
 				params.rgbeScales.length !== 256) { return false; }
-		} else if (params.isFloat || params.data instanceof Float32Array) {
+		} else if (usesFloatTexture(params)) {
 			if (params.data.BYTES_PER_ELEMENT !== 4) { return false; }
 			if (wantsRgb24 && this.rgb32fFailed) { return false; }
 			if (!wantsScalar && !wantsRgb24 && !wantsColor) { return false; }
 		} else {
 			// Both widths upload as native integer textures; the shader samples a
 			// usampler2D and normalizes with typeMax, so it does not care which.
-			const carrier: ArrayBufferView = params.data;
-			const isUintCarrier = carrier instanceof Uint16Array
-				|| carrier instanceof Uint8Array
-				|| carrier instanceof Uint8ClampedArray;
-			if (this.uintTextureFailed || !isUintCarrier) { return false; }
+			if (this.uintTextureFailed || !isUintCarrier(params.data)) { return false; }
 			if (!wantsScalar && !wantsRgb24 && !wantsColor) { return false; }
 			// The CPU leaves a colour image's colours alone under a colormap. Only
 			// its exact table reproduces those bytes; the shader's float range
-			// arithmetic can round a level differently.
-			if (params.settings?.displayColormap && params.settings.displayColormap !== 'none' && !wantsScalar
+			// arithmetic can round a level differently. Samples shown as float
+			// (`isFloat`) use the shader's arithmetic whatever their carrier.
+			if (!params.isFloat && params.settings?.displayColormap && params.settings.displayColormap !== 'none' && !wantsScalar
 				&& !(wantsColor && this._exactTableFits(params))) { return false; }
 		}
 		return typeof WebGL2RenderingContext !== 'undefined';
@@ -278,6 +297,7 @@ export class WebGL2FloatRenderer {
 			this._uploadTextureIfNeeded(params.data, params.width, params.height, textureFormat);
 			this._uploadColormapIfNeeded(params.settings?.displayColormap || 'none');
 			this._uploadTableIfNeeded(params.exactColorTable);
+			this._uploadProfileIfNeeded(params.displayTransform);
 			this._draw(params);
 			PerfTrace.mark('render-webgl');
 			if (this.pendingUploadCheck) { this._scheduleUploadCheck(params); }
@@ -331,6 +351,7 @@ export class WebGL2FloatRenderer {
 			if (this.dummyUintTexture) { gl.deleteTexture(this.dummyUintTexture); }
 			if (this.colormapTexture) { gl.deleteTexture(this.colormapTexture); }
 			if (this.tableTexture) { gl.deleteTexture(this.tableTexture); }
+			if (this.profileTexture) { gl.deleteTexture(this.profileTexture); }
 			if (this.program) { gl.deleteProgram(this.program); }
 			if (this.premultiplyProgram) { gl.deleteProgram(this.premultiplyProgram); }
 			if (this.vao) { gl.deleteVertexArray(this.vao); }
@@ -347,6 +368,8 @@ export class WebGL2FloatRenderer {
 		this.colormapTexture = null;
 		this.tableTexture = null;
 		this.tableSource = null;
+		this.profileTexture = null;
+		this.profileSource = null;
 		this.vao = null;
 		this.textureData = null;
 		this.textureFormat = '';
@@ -498,7 +521,7 @@ export class WebGL2FloatRenderer {
 		// of R32F took 127 ms instead of 335 ms, and the GPU caught up sooner.
 		const specifyAndUpload = (internal: number, w: number, h: number, format: number, type: number, pixels: TypedPixelData) => {
 			gl.texStorage2D(gl.TEXTURE_2D, 1, internal, w, h);
-			gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, format, type, pixels);
+			uploadRows(gl, 0, w, h, format, type, pixels);
 		};
 		if (packed) {
 			const packedFormat = textureFormat === 'rgb8ui' ? [gl.R8UI, gl.RED_INTEGER, gl.UNSIGNED_BYTE]
@@ -518,7 +541,7 @@ export class WebGL2FloatRenderer {
 				gl.texStorage2D(gl.TEXTURE_2D, 1, internal, linear.width, linear.height);
 				const fullRows = Math.floor(data.length / rowSamples);
 				if (fullRows > 0) {
-					gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, linear.width, fullRows, format, type, data.subarray(0, fullRows * rowSamples));
+					uploadRows(gl, 0, linear.width, fullRows, format, type, data.subarray(0, fullRows * rowSamples));
 				}
 				if (fullRows < linear.height) {
 					const Carrier = data.constructor as { new(length: number): TypedPixelData };
@@ -582,7 +605,7 @@ export class WebGL2FloatRenderer {
 		if (params.rgbeScales) { return 'rgba8ui'; }
 		const channels = params.channels || 1;
 		const wantsRgb24 = params.settings?.rgbAs24BitGrayscale && channels === 3;
-		if (params.isFloat !== false || params.data instanceof Float32Array) {
+		if (!params.data || usesFloatTexture({ data: params.data, isFloat: params.isFloat })) {
 			if (wantsRgb24 || channels === 3) { return 'rgb32f'; }
 			if (channels === 4) { return 'rgba32f'; }
 			return 'r32f';
@@ -615,6 +638,19 @@ export class WebGL2FloatRenderer {
 		this.tableSource = table.color;
 	}
 
+	_uploadProfileIfNeeded(transform: DisplayTransform | undefined): void {
+		if (!transform || this.profileSource === transform.curves) { return; }
+		const gl = this.gl as WebGL2RenderingContext;
+		this.profileTexture ??= gl.createTexture();
+		gl.activeTexture(gl.TEXTURE4);
+		gl.bindTexture(gl.TEXTURE_2D, this.profileTexture);
+		gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+		gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 256, 1, 0, gl.RGBA, gl.FLOAT, transform.curves);
+		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+		this.profileSource = transform.curves;
+	}
+
 	_uploadColormapIfNeeded(colormapName: string): void {
 		if (!colormapName || colormapName === 'none') {
 			this.colormapName = 'none';
@@ -643,7 +679,7 @@ export class WebGL2FloatRenderer {
 		PerfTrace.detail('webgl-colormap-upload', performance.now() - start);
 	}
 
-	_draw(params: PixelEncoding & { min: number; max: number; typeMin?: number; typeMax: number; settings: any; nanColor: { r: number; g: number; b: number }; channels?: number; isFloat?: boolean; flipY?: boolean; nodataValue?: number }): void {
+	_draw(params: PixelEncoding & { min: number; max: number; typeMin?: number; typeMax: number; settings: any; nanColor: { r: number; g: number; b: number }; channels?: number; isFloat?: boolean; flipY?: boolean; nodataValue?: number; mirrorPivot?: number }): void {
 		const gl = this.gl as WebGL2RenderingContext;
 		const program = this.program as WebGLProgram;
 		const settings = params.settings || {};
@@ -702,6 +738,14 @@ export class WebGL2FloatRenderer {
 		gl.activeTexture(gl.TEXTURE3);
 		gl.bindTexture(gl.TEXTURE_2D, this.tableTexture);
 		gl.uniform1i(gl.getUniformLocation(program, 'u_table'), 3);
+		// A sampler must not share a unit with one of another type, used or not.
+		gl.uniform1i(gl.getUniformLocation(program, 'u_profileCurves'), 4);
+		gl.activeTexture(gl.TEXTURE4);
+		gl.bindTexture(gl.TEXTURE_2D, params.displayTransform ? this.profileTexture : this.dummyFloatTexture);
+		gl.uniform1i(gl.getUniformLocation(program, 'u_useProfile'), params.displayTransform ? 1 : 0);
+		if (params.displayTransform) {
+			gl.uniformMatrix3fv(gl.getUniformLocation(program, 'u_profileMatrix'), false, params.displayTransform.matrix);
+		}
 		gl.uniform1f(gl.getUniformLocation(program, 'u_min'), displayMin);
 		gl.uniform1f(gl.getUniformLocation(program, 'u_invRange'), range > 0 ? 1.0 / range : 0.0);
 		gl.uniform1f(gl.getUniformLocation(program, 'u_gammaExponent'), gammaExponent);
@@ -717,7 +761,10 @@ export class WebGL2FloatRenderer {
 		gl.uniform1i(gl.getUniformLocation(program, 'u_linearRgb'), this.textureLinear ? 1 : 0);
 		gl.uniform2i(gl.getUniformLocation(program, 'u_imageSize'), this.textureWidth, this.textureHeight);
 		gl.uniform1i(gl.getUniformLocation(program, 'u_useColormap'), !!settings.displayColormap && settings.displayColormap !== 'none' ? 1 : 0);
-		gl.uniform1f(gl.getUniformLocation(program, 'u_rgb24ChannelDivisor'), textureFormat === 'rgb16ui' ? 257.0 : 1.0);
+		gl.uniform1i(gl.getUniformLocation(program, 'u_labels'), settings.displayColormap === LABEL_COLORMAP ? 1 : 0);
+		gl.uniform1f(gl.getUniformLocation(program, 'u_rgb24ChannelDivisor'), textureFormat === 'rgb16ui' && params.isFloat === false ? 257.0 : 1.0);
+		gl.uniform1i(gl.getUniformLocation(program, 'u_mirror'), params.mirrorPivot === undefined ? 0 : 1);
+		gl.uniform1f(gl.getUniformLocation(program, 'u_pivot'), params.mirrorPivot ?? 0);
 		const nodata = Number(params.nodataValue);
 		gl.uniform1i(gl.getUniformLocation(program, 'u_hasNodata'), Number.isFinite(nodata) ? 1 : 0);
 		gl.uniform1f(gl.getUniformLocation(program, 'u_nodata'), Number.isFinite(nodata) ? nodata : 0);
@@ -822,12 +869,20 @@ uniform float u_alphaMax;
 uniform bool u_flipY;
 uniform int u_renderMode;
 uniform bool u_useColormap;
+uniform bool u_labels;
 uniform vec4 u_nanColor;
 // The file's "no measurement here" sentinel (GDAL_NODATA), or NaN when the
 // file declares none — a NaN uniform never equals a sample, so the test below
 // costs one comparison and changes nothing for files without one.
 uniform float u_nodata;
 uniform bool u_hasNodata;
+// A display-only inversion paints u_pivot - v (see white-is-zero.ts).
+uniform bool u_mirror;
+uniform float u_pivot;
+// Tone curves and matrix of the file's colour profile; see icc-display.ts.
+uniform bool u_useProfile;
+uniform sampler2D u_profileCurves;
+uniform mat3 u_profileMatrix;
 // Three-channel data stored three texels wide per pixel (see the upload).
 uniform bool u_packedRgb;
 uniform bool u_rgbe;
@@ -883,6 +938,11 @@ vec3 sampleUintRgb(vec2 texCoord) {
 		float(texelFetch(u_dataUint, ivec2(x + 1, p.y), 0).r),
 		float(texelFetch(u_dataUint, ivec2(x + 2, p.y), 0).r));
 }
+// As labelColorIndex in colormaps.ts.
+int labelIndex(float value) {
+	int label = int(floor(abs(value) + 0.5));
+	return label == 0 ? 0 : (label - 1) % 255 + 1;
+}
 float applyGamma(float value) {
 	float normalized = clamp((value - u_min) * u_invRange, 0.0, 1.0);
 	if (abs(u_gammaExponent - 1.0) > 0.0001) {
@@ -890,7 +950,7 @@ float applyGamma(float value) {
 	}
 	return normalized;
 }
-void main() {
+void shade() {
 	vec2 texCoord = u_flipY ? vec2(v_texCoord.x, 1.0 - v_texCoord.y) : v_texCoord;
 	if (u_renderMode == 2 || u_renderMode == 4) {
 		vec3 sampleRgb = u_renderMode == 2
@@ -955,7 +1015,11 @@ void main() {
 		outColor = u_nanColor;
 		return;
 	}
-	float normalized = applyGamma(value);
+	if (u_labels) {
+		outColor = vec4(texelFetch(u_colormap, ivec2(labelIndex(value), 0), 0).rgb, 1.0);
+		return;
+	}
+	float normalized = applyGamma(u_mirror ? u_pivot - value : value);
 	if (u_useColormap) {
 		outColor = vec4(texture(u_colormap, vec2(normalized, 0.5)).rgb, 1.0);
 		return;
@@ -964,6 +1028,17 @@ void main() {
 	// Hardware conversion may round intermediate values differently.
 	float byteValue = floor(normalized * 255.0 + 0.5);
 	outColor = vec4(vec3(byteValue / 255.0), 1.0);
+}
+void main() {
+	shade();
+	bool scalar = u_renderMode == 2 || u_renderMode == 4 || (u_useColormap && u_renderMode < 2);
+	if (!u_useProfile || scalar) { return; }
+	ivec3 k = ivec3(floor(outColor.rgb * 255.0 + 0.5));
+	vec3 linear = clamp(u_profileMatrix * vec3(
+		texelFetch(u_profileCurves, ivec2(k.r, 0), 0).r,
+		texelFetch(u_profileCurves, ivec2(k.g, 0), 0).g,
+		texelFetch(u_profileCurves, ivec2(k.b, 0), 0).b), 0.0, 1.0);
+	outColor.rgb = mix(12.92 * linear, 1.055 * pow(linear, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, linear));
 }`);
 	}
 
@@ -997,6 +1072,39 @@ void main() {
 			return null;
 		}
 		return shader;
+	}
+}
+
+/** Rows per `texSubImage2D` call: about 8 MiB of samples. */
+const UPLOAD_BAND_BYTES = 8 * 1024 * 1024;
+/** Below this a texture is uploaded in one call. */
+const BANDED_UPLOAD_MIN_BYTES = 16 * 1024 * 1024;
+
+/**
+ * Uploads `h` rows of `pixels` (tightly packed, `UNPACK_ALIGNMENT` 1) to the
+ * bound texture from row `y`, in bands of about 8 MiB with a flush after
+ * each. One call for the whole image made the GPU process stage all of it
+ * before the copy into the texture: a 10240x10240 R32F upload peaked ~500 MB
+ * above the 400 MB texture (Chromium/ANGLE Metal). Flushed bands let it
+ * recycle the staging as it goes: the GPU process peak of that open in VS Code
+ * fell ~250 MB (~110 MB at 8192x8192). Warm opens took as long as before; the
+ * first large open of a session renders ~50 ms slower (2 MiB bands: ~90 ms,
+ * for the same saving in VS Code). Unflushed bands did not help. The texels
+ * are the same either way.
+ */
+function uploadRows(gl: WebGL2RenderingContext, y: number, w: number, h: number,
+	format: number, type: number, pixels: TypedPixelData): void {
+	if (pixels.byteLength < BANDED_UPLOAD_MIN_BYTES || h < 2) {
+		gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, y, w, h, format, type, pixels);
+		return;
+	}
+	const rowElements = pixels.length / h;
+	const rows = Math.max(1, Math.floor(UPLOAD_BAND_BYTES / (rowElements * pixels.BYTES_PER_ELEMENT)));
+	for (let row = 0; row < h; row += rows) {
+		const band = Math.min(rows, h - row);
+		gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, y + row, w, band, format, type,
+			pixels.subarray(row * rowElements, (row + band) * rowElements));
+		gl.flush();
 	}
 }
 

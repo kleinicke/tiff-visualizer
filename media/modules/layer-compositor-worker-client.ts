@@ -71,8 +71,8 @@ function layerSignature(layer: Layer, dataAssetId?: number, maskAssetId?: number
 	return JSON.stringify({
 		id: layer.id, kind: layer.kind, parentId: layer.parentId, width: layer.width, height: layer.height,
 		channels: layer.channels, isFloat: layer.isFloat, typeMax: layer.typeMax,
-		offsetX: layer.offsetX, offsetY: layer.offsetY, opacity: layer.opacity, blendMode: layer.blendMode,
-		visible: layer.visible, clipped: layer.clipped, maskCondition: layer.maskCondition,
+		offsetX: layer.offsetX, offsetY: layer.offsetY, opacity: layer.opacity, blendMode: layer.blendMode, compositing: layer.compositing,
+		visible: layer.visible, clipped: layer.clipped, mixesBackdrop: layer.mixesBackdrop, maskCondition: layer.maskCondition,
 		adjustment: layer.adjustment, dataAssetId, maskAssetId,
 		rasterMask: layer.rasterMask ? {
 			width: layer.rasterMask.width, height: layer.rasterMask.height, channels: layer.rasterMask.channels,

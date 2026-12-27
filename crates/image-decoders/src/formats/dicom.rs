@@ -31,6 +31,9 @@
 //!
 //! Held equal to the frozen goldens by `test/rust-scientific-conformance-test.js`.
 
+use super::dicom_frames::{frame_layout, segment_names, FrameSequences};
+use super::dicom_items::{items, ItemFields, Nested};
+use super::dicom_uptake::{uptake, RADIOPHARMACEUTICALS};
 use super::json_value::{push_opt, to_json_string, JsonValue};
 use super::scientific_common::{ascii, get_slice, js_number, scaled_domain, ScientificParsed};
 use crate::DecodeError;
@@ -41,29 +44,29 @@ use std::collections::HashMap;
 fn is_long_vr(vr: &str) -> bool {
     matches!(
         vr,
-        "OB" | "OD" | "OF" | "OL" | "OV" | "OW" | "SQ" | "UC" | "UR" | "UT" | "UN"
+        "OB" | "OD" | "OF" | "OL" | "OV" | "OW" | "SQ" | "SV" | "UC" | "UR" | "UT" | "UN" | "UV"
     )
 }
 
 #[derive(Clone, Copy)]
-struct TagEntry {
-    offset: usize,
-    length: u32,
+pub(super) struct TagEntry {
+    pub(super) offset: usize,
+    pub(super) length: u32,
 }
 
-struct Encoding {
+pub(super) struct Encoding {
     explicit: bool,
-    little: bool,
+    pub(super) little: bool,
     /// `Some(_)` for an encapsulated (compressed) transfer syntax, naming the
     /// decoder that handles it.
-    compressed: Option<CompressedCodec>,
+    pub(super) compressed: Option<CompressedCodec>,
 }
 
 /// Which decoder handles an encapsulated transfer syntax. All of them read
 /// the encapsulated fragments directly; see the module note on why none of
 /// this goes through `dicom-pixeldata`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum CompressedCodec {
+pub(super) enum CompressedCodec {
     /// 1.2.840.10008.1.2.4.50 — decoded by the `zune-jpeg` this crate already
     /// links for TIFF's compression 7.
     JpegBaseline,
@@ -80,30 +83,54 @@ enum CompressedCodec {
     JpegLossless,
     /// 1.2.840.10008.1.2.4.110/.111/.112
     JpegXl,
+    /// 1.2.840.10008.1.2.1.98: native frames, one item each.
+    Uncompressed,
+    /// 1.2.840.10008.1.2.8.1: native frames, each its own deflate stream.
+    Deflated,
 }
 
-struct DicomContext<'a> {
-    data: &'a [u8],
-    encoding: Encoding,
-    transfer_syntax: String,
-    tags: HashMap<u32, TagEntry>,
-    pixel_tag: u32,
-    pixel_offset: usize,
-    pixel_length: u32,
+pub(super) struct DicomContext<'a> {
+    pub(super) data: &'a [u8],
+    pub(super) encoding: Encoding,
+    pub(super) transfer_syntax: String,
+    pub(super) tags: HashMap<u32, TagEntry>,
+    /// Where the sequences of `SEQUENCES_READ` are.
+    pub(super) sequences: HashMap<u32, Nested>,
+    pub(super) pixel_tag: u32,
+    pub(super) pixel_offset: usize,
+    pub(super) pixel_length: u32,
     /// Pixel Data written with VR OW. Explicit VR Big Endian then stores
     /// 8-bit samples byte-swapped in 16-bit words.
-    pixel_ow: bool,
+    pub(super) pixel_ow: bool,
 }
 
-struct RawElement {
+/// Shared and Per-Frame Functional Groups of an enhanced multi-frame file.
+const SHARED_GROUPS: u32 = 0x5200_9229;
+const FRAME_GROUPS: u32 = 0x5200_9230;
+const MODALITY_LUT: u32 = 0x0028_3000;
+const ULTRASOUND_REGIONS: u32 = 0x0018_6011;
+
+const SEGMENTS: u32 = 0x0062_0002;
+
+/// The sequences whose items say something about the pixels.
+const SEQUENCES_READ: [u32; 6] = [
+    SHARED_GROUPS,
+    FRAME_GROUPS,
+    MODALITY_LUT,
+    ULTRASOUND_REGIONS,
+    SEGMENTS,
+    RADIOPHARMACEUTICALS,
+];
+
+pub(super) struct RawElement {
     group: u16,
-    tag: u32,
-    length: u32,
-    value_offset: usize,
+    pub(super) tag: u32,
+    pub(super) length: u32,
+    pub(super) value_offset: usize,
     ow: bool,
 }
 
-fn read_u16(data: &[u8], offset: usize, little: bool) -> Option<u16> {
+pub(super) fn read_u16(data: &[u8], offset: usize, little: bool) -> Option<u16> {
     let b = data.get(offset..offset.checked_add(2)?)?;
     Some(if little {
         u16::from_le_bytes([b[0], b[1]])
@@ -112,7 +139,7 @@ fn read_u16(data: &[u8], offset: usize, little: bool) -> Option<u16> {
     })
 }
 
-fn read_u32(data: &[u8], offset: usize, little: bool) -> Option<u32> {
+pub(super) fn read_u32(data: &[u8], offset: usize, little: bool) -> Option<u32> {
     let b = data.get(offset..offset.checked_add(4)?)?;
     Some(if little {
         u32::from_le_bytes([b[0], b[1], b[2], b[3]])
@@ -123,7 +150,12 @@ fn read_u32(data: &[u8], offset: usize, little: bool) -> Option<u32> {
 
 /// Mirrors TS `dicomElement()`: reads one data element header at `offset`.
 /// Returns `None` where the TS returns `null` (not enough bytes remaining).
-fn dicom_element(data: &[u8], offset: usize, explicit: bool, little: bool) -> Option<RawElement> {
+pub(super) fn dicom_element(
+    data: &[u8],
+    offset: usize,
+    explicit: bool,
+    little: bool,
+) -> Option<RawElement> {
     if offset.checked_add(8)? > data.len() {
         return None;
     }
@@ -176,15 +208,15 @@ fn find_sequence_end(data: &[u8], start: usize, little: bool) -> Result<usize, D
     Err(DecodeError::new("Unsupported unterminated DICOM sequence"))
 }
 
-const ITEM: u32 = 0xfffe_e000;
-const ITEM_END: u32 = 0xfffe_e00d;
-const SEQUENCE_END: u32 = 0xfffe_e0dd;
+pub(super) const ITEM: u32 = 0xfffe_e000;
+pub(super) const ITEM_END: u32 = 0xfffe_e00d;
+pub(super) const SEQUENCE_END: u32 = 0xfffe_e0dd;
 
 /// The offset just past an undefined-length sequence whose items start at
 /// `start`, walked item by item so a nested sequence's delimiter does not end
 /// the outer one. Undefined-length UN content is implicit VR (PS3.5 6.2.2).
 /// None when the structure does not parse, for the byte-scan fallback.
-fn skip_undefined_sequence(
+pub(super) fn skip_undefined_sequence(
     data: &[u8],
     start: usize,
     explicit: bool,
@@ -194,40 +226,13 @@ fn skip_undefined_sequence(
     if depth > 64 {
         return None;
     }
-    let tag_at = |i: usize| -> Option<(u32, u32)> {
-        let group = read_u16(data, i, little)? as u32;
-        let element = read_u16(data, i + 2, little)? as u32;
-        Some(((group << 16) | element, read_u32(data, i + 4, little)?))
-    };
     let mut i = start;
     loop {
-        let (tag, length) = tag_at(i)?;
+        let (tag, length) = item_header(data, i, little)?;
         match tag {
             SEQUENCE_END => return Some(i + 8),
             ITEM if length == 0xffff_ffff => {
-                // Elements until the Item Delimitation Item.
-                i += 8;
-                loop {
-                    let (tag, _) = tag_at(i)?;
-                    if tag == ITEM_END {
-                        i += 8;
-                        break;
-                    }
-                    let el = dicom_element(data, i, explicit, little)?;
-                    i = if el.length == 0xffff_ffff {
-                        let un = explicit && data.get(i + 4..i + 6) == Some(b"UN");
-                        skip_undefined_sequence(
-                            data,
-                            el.value_offset,
-                            explicit && !un,
-                            little,
-                            depth + 1,
-                        )?
-                    } else {
-                        let end = el.value_offset.checked_add(el.length as usize)?;
-                        (end <= data.len()).then_some(end)?
-                    };
-                }
+                i = skip_item(data, i + 8, explicit, little, depth)?;
             }
             ITEM => {
                 let end = (i + 8).checked_add(length as usize)?;
@@ -238,17 +243,122 @@ fn skip_undefined_sequence(
     }
 }
 
-fn trim_dicom_string(s: &str) -> &str {
+fn item_header(data: &[u8], offset: usize, little: bool) -> Option<(u32, u32)> {
+    let group = read_u16(data, offset, little)? as u32;
+    let element = read_u16(data, offset + 2, little)? as u32;
+    Some(((group << 16) | element, read_u32(data, offset + 4, little)?))
+}
+
+/// The offset just past the Item Delimitation Item of an undefined-length
+/// item whose first element is at `start`.
+pub(super) fn skip_item(
+    data: &[u8],
+    start: usize,
+    explicit: bool,
+    little: bool,
+    depth: usize,
+) -> Option<usize> {
+    let mut i = start;
+    loop {
+        if item_header(data, i, little)?.0 == ITEM_END {
+            return Some(i + 8);
+        }
+        let el = dicom_element(data, i, explicit, little)?;
+        i = if el.length == 0xffff_ffff {
+            let un = explicit && data.get(i + 4..i + 6) == Some(b"UN");
+            skip_undefined_sequence(data, el.value_offset, explicit && !un, little, depth + 1)?
+        } else {
+            let end = el.value_offset.checked_add(el.length as usize)?;
+            (end <= data.len()).then_some(end)?
+        };
+    }
+}
+
+pub(super) fn trim_dicom_string(s: &str) -> &str {
     s.trim_end_matches(['\0', ' '])
+}
+
+/// Where the File Meta Information starts: after the 128-byte preamble and
+/// `DICM`, or, in files written without the preamble, right after `DICM` or at
+/// byte 0. None for a bare dataset.
+pub(super) fn file_meta_start(data: &[u8]) -> Option<usize> {
+    if data.get(128..132) == Some(b"DICM") {
+        Some(132)
+    } else if data.get(..4) == Some(b"DICM") {
+        Some(4)
+    } else if data.get(..2) == Some(&[0x02, 0x00])
+        && data
+            .get(4..6)
+            .is_some_and(|vr| vr.iter().all(u8::is_ascii_uppercase))
+    {
+        Some(0)
+    } else {
+        None
+    }
+}
+
+/// Whether the two bytes are a VR of the standard. An implicit element has
+/// the low half of its length there instead.
+pub(super) fn is_known_vr(vr: &[u8]) -> bool {
+    const KNOWN: &[u8] = b"AEASATCSDADSDTFDFLISLOLTOBODOFOLOVOWPNSHSLSQSSSTSVTMUCUIULUNURUSUTUV";
+    KNOWN.as_chunks::<2>().0.iter().any(|known| known == vr)
+}
+
+/// Why a file without Pixel Data has none: most hold something else than an
+/// image, which the SOP class names.
+fn no_pixel_data(data: &[u8], tags: &HashMap<u32, TagEntry>) -> DecodeError {
+    let class = tags.get(&0x0008_0016).map(|el| {
+        let uid = ascii(data, el.offset, el.length as usize);
+        trim_dicom_string(&uid).to_string()
+    });
+    // The Media Storage SOP Class of the file meta group.
+    let class = class.or_else(|| {
+        let mut offset = file_meta_start(data)?;
+        loop {
+            let el = dicom_element(data, offset, true, true)?;
+            if el.group != 0x0002 {
+                return None;
+            }
+            if el.tag == 0x0002_0002 {
+                let uid = ascii(data, el.value_offset, el.length as usize);
+                return Some(trim_dicom_string(&uid).to_string());
+            }
+            offset = el.value_offset.checked_add(el.length as usize)?;
+        }
+    });
+    let name = class
+        .as_deref()
+        .and_then(super::dicom_dictionary::uid_name)
+        .map(|name| name.trim_end_matches(" Storage"));
+    DecodeError::new(match name {
+        Some("Media Storage Directory") => {
+            "This is a DICOMDIR, an index of other DICOM files, not an image. \
+             Open the folder it belongs to instead."
+                .to_string()
+        }
+        // An image object that lost its pixels, or was cut before them.
+        Some(name) if name.contains("Image") => {
+            format!("DICOM file has no Pixel Data ({name})")
+        }
+        Some(name) => format!("This DICOM file holds no image, but: {name}"),
+        None => "DICOM file has no Pixel Data".to_string(),
+    })
 }
 
 /// Mirrors TS `parseDicomContext()`.
 fn parse_dicom_context(data: &[u8]) -> Result<DicomContext<'_>, DecodeError> {
-    let has_preamble = data.len() >= 132 && ascii(data, 128, 4) == "DICM";
-    let mut offset: usize = if has_preamble { 132 } else { 0 };
+    parse_header(data, true)
+}
+
+/// [`parse_dicom_context`] of a file, or of the start of one that may go on
+/// behind `data`. Nothing is guessed from where such a start ends.
+pub(super) fn parse_header(data: &[u8], whole: bool) -> Result<DicomContext<'_>, DecodeError> {
+    let meta = file_meta_start(data);
+    let has_meta = meta.is_some();
+    let mut offset: usize = meta.unwrap_or(0);
     let mut transfer_syntax = "1.2.840.10008.1.2".to_string();
 
-    if has_preamble {
+    if has_meta {
         while offset
             .checked_add(8)
             .map(|e| e <= data.len())
@@ -272,7 +382,7 @@ fn parse_dicom_context(data: &[u8]) -> Result<DicomContext<'_>, DecodeError> {
         }
     }
 
-    let mut encoding = if has_preamble {
+    let mut encoding = if has_meta {
         match transfer_syntax.as_str() {
             "1.2.840.10008.1.2" => Encoding {
                 explicit: false,
@@ -293,7 +403,7 @@ fn parse_dicom_context(data: &[u8]) -> Result<DicomContext<'_>, DecodeError> {
             // one raw deflate stream. `decode_dicom_impl` inflates it before
             // parsing, so by the time the body is read it is plain explicit
             // little-endian.
-            "1.2.840.10008.1.2.1.99" => Encoding {
+            "1.2.840.10008.1.2.1.99" if whole => Encoding {
                 explicit: true,
                 little: true,
                 compressed: None,
@@ -303,10 +413,23 @@ fn parse_dicom_context(data: &[u8]) -> Result<DicomContext<'_>, DecodeError> {
                 little: true,
                 compressed: Some(CompressedCodec::JpegBaseline),
             },
-            "1.2.840.10008.1.2.4.51" => Encoding {
+            // Extended, and the retired progressive processes: 8 or 12 bits.
+            "1.2.840.10008.1.2.4.51" | "1.2.840.10008.1.2.4.53" | "1.2.840.10008.1.2.4.55" => {
+                Encoding {
+                    explicit: true,
+                    little: true,
+                    compressed: Some(CompressedCodec::JpegExtended),
+                }
+            }
+            "1.2.840.10008.1.2.1.98" => Encoding {
                 explicit: true,
                 little: true,
-                compressed: Some(CompressedCodec::JpegExtended),
+                compressed: Some(CompressedCodec::Uncompressed),
+            },
+            "1.2.840.10008.1.2.8.1" => Encoding {
+                explicit: true,
+                little: true,
+                compressed: Some(CompressedCodec::Deflated),
             },
             "1.2.840.10008.1.2.5" => Encoding {
                 explicit: true,
@@ -343,8 +466,11 @@ fn parse_dicom_context(data: &[u8]) -> Result<DicomContext<'_>, DecodeError> {
             }
             _ => {
                 return Err(DecodeError::new(format!(
-                    "Compressed or unsupported DICOM Transfer Syntax: {}",
-                    transfer_syntax
+                    "Compressed or unsupported DICOM Transfer Syntax: {}{}",
+                    transfer_syntax,
+                    super::dicom_dictionary::uid_name(&transfer_syntax)
+                        .map(|name| format!(" ({name})"))
+                        .unwrap_or_default()
                 )));
             }
         }
@@ -361,14 +487,18 @@ fn parse_dicom_context(data: &[u8]) -> Result<DicomContext<'_>, DecodeError> {
     // Some writers declare an explicit VR transfer syntax and then write the
     // dataset implicit. A VR is two upper-case letters, so when the first
     // element has none, read the dataset as implicit VR, as pydicom does.
-    if has_preamble && encoding.explicit {
+    if has_meta && encoding.explicit {
         let vr = data.get(offset + 4..offset + 6);
         if vr.is_some_and(|vr| !vr.iter().all(u8::is_ascii_uppercase)) {
             encoding.explicit = false;
         }
+    } else if has_meta && data.get(offset + 4..offset + 6).is_some_and(is_known_vr) {
+        // The reverse mistake: declared implicit, written explicit.
+        encoding.explicit = true;
     }
 
     let mut tags: HashMap<u32, TagEntry> = HashMap::new();
+    let mut sequences: HashMap<u32, Nested> = HashMap::new();
     let mut pixel_tag: u32 = 0;
     let mut pixel_offset: usize = 0;
     let mut pixel_length: u32 = 0;
@@ -400,15 +530,29 @@ fn parse_dicom_context(data: &[u8]) -> Result<DicomContext<'_>, DecodeError> {
         }
         if el.length == 0xffff_ffff {
             let un = encoding.explicit && data.get(offset + 4..offset + 6) == Some(b"UN");
-            offset = skip_undefined_sequence(
+            let end = skip_undefined_sequence(
                 data,
                 el.value_offset,
                 encoding.explicit && !un,
                 encoding.little,
                 0,
             )
-            .or_else(|| find_sequence_end(data, el.value_offset, encoding.little).ok())
+            .or_else(|| {
+                let end = || find_sequence_end(data, el.value_offset, encoding.little).ok();
+                whole.then(end).flatten()
+            })
             .ok_or_else(|| DecodeError::new("Unsupported unterminated DICOM sequence"))?;
+            if SEQUENCES_READ.contains(&el.tag) {
+                sequences.insert(
+                    el.tag,
+                    Nested {
+                        start: el.value_offset,
+                        end,
+                        explicit: encoding.explicit && !un,
+                    },
+                );
+            }
+            offset = end;
             continue;
         }
         let end = el
@@ -417,6 +561,16 @@ fn parse_dicom_context(data: &[u8]) -> Result<DicomContext<'_>, DecodeError> {
             .ok_or_else(|| DecodeError::new("Truncated DICOM element"))?;
         if end > data.len() {
             return Err(DecodeError::new("Truncated DICOM element"));
+        }
+        if SEQUENCES_READ.contains(&el.tag) {
+            sequences.insert(
+                el.tag,
+                Nested {
+                    start: el.value_offset,
+                    end,
+                    explicit: encoding.explicit,
+                },
+            );
         }
         tags.insert(
             el.tag,
@@ -428,13 +582,14 @@ fn parse_dicom_context(data: &[u8]) -> Result<DicomContext<'_>, DecodeError> {
         offset = end;
     }
     if pixel_tag == 0 {
-        return Err(DecodeError::new("DICOM file has no Pixel Data"));
+        return Err(no_pixel_data(data, &tags));
     }
     Ok(DicomContext {
         data,
         encoding,
         transfer_syntax,
         tags,
+        sequences,
         pixel_tag,
         pixel_offset,
         pixel_length,
@@ -442,24 +597,192 @@ fn parse_dicom_context(data: &[u8]) -> Result<DicomContext<'_>, DecodeError> {
     })
 }
 
-struct DicomImageInfo {
-    rows: u32,
-    columns: u32,
-    samples: u32,
+pub(super) struct DicomImageInfo {
+    pub(super) rows: u32,
+    pub(super) columns: u32,
+    pub(super) samples: u32,
     planar: u32,
-    bits_allocated: u32,
+    pub(super) bits_allocated: u32,
     bits_stored: u32,
     signed: bool,
-    frames: u32,
-    photometric: String,
+    pub(super) frames: u32,
+    pub(super) photometric: String,
+    /// The frame shown: the requested one, or the last.
+    pub(super) frame: u32,
     slope: f64,
     intercept: f64,
+    /// Modality LUT, which takes the place of slope and intercept.
+    modality_lut: Option<LookupTable>,
+    /// How far the samples sit above bit 0 by High Bit; see `left_aligned`.
+    high_shift: u32,
+    /// Lowest and highest value that marks a pixel outside the image.
+    padding: Option<(f32, f32)>,
     bits_per_sample: u32,
     sample_format: u32,
     type_min: f64,
     type_max: f64,
     source_numeric_type: String,
     metadata_fields: Vec<(String, JsonValue)>,
+}
+
+impl DicomImageInfo {
+    /// The value a raw stored sample stands for.
+    fn value(&self, raw: f64) -> f64 {
+        match &self.modality_lut {
+            Some(lut) => f64::from(lut.at(raw)),
+            None => raw * self.slope + self.intercept,
+        }
+    }
+}
+
+/// A lookup table with its descriptor (PS3.3 C.11.1.1.1).
+struct LookupTable {
+    first_mapped: i64,
+    /// 8 to 16 significant bits per entry.
+    depth: u32,
+    entries: Vec<u16>,
+}
+
+impl LookupTable {
+    /// The entry for a stored value; values outside the table take its first
+    /// or last entry.
+    fn at(&self, raw: f64) -> u16 {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+        // stored samples are whole numbers of at most 32 bits here
+        let index = (raw as i64 - self.first_mapped).clamp(0, self.entries.len() as i64 - 1);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // clamped above
+        self.entries[index as usize]
+    }
+
+    /// The table of a Modality LUT Sequence item.
+    fn read(item: &ItemFields, little: bool, signed: bool) -> Option<Self> {
+        let descriptor = item.bytes(0x0028_3002)?;
+        let first = read_u16(descriptor, 2, little)?;
+        let depth = u32::from(read_u16(descriptor, 4, little)?);
+        if !(8..=16).contains(&depth) {
+            return None;
+        }
+        let entries = lut_entries(
+            read_u16(descriptor, 0, little)?,
+            depth,
+            item.bytes(0x0028_3006)?,
+            little,
+        )?;
+        Some(LookupTable {
+            first_mapped: if signed {
+                i64::from(first.cast_signed())
+            } else {
+                i64::from(first)
+            },
+            depth,
+            entries,
+        })
+    }
+}
+
+/// The entries of a plain lookup table. A count of 0 means 65536. Eight-bit
+/// entries may be packed one per byte or held in words.
+fn lut_entries(count: u16, depth: u32, table: &[u8], little: bool) -> Option<Vec<u16>> {
+    let count = match count {
+        0 => PALETTE_MAX_ENTRIES,
+        n => usize::from(n),
+    };
+    if depth == 8 && (table.len() == count || table.len() == count + 1) {
+        Some(table[..count].iter().map(|&v| u16::from(v)).collect())
+    } else if table.len() >= count * 2 {
+        (0..count).map(|i| read_u16(table, i * 2, little)).collect()
+    } else {
+        None
+    }
+}
+
+/// The functional groups that apply to one frame of an enhanced multi-frame
+/// file: its own, and those shared by all frames.
+struct FunctionalGroups<'a> {
+    frame: Option<ItemFields<'a>>,
+    shared: Option<ItemFields<'a>>,
+}
+
+impl<'a> FunctionalGroups<'a> {
+    fn read(context: &DicomContext<'a>, frame: u32) -> Self {
+        let little = context.encoding.little;
+        let nth = |tag: u32, index: u32| {
+            let sequence = *context.sequences.get(&tag)?;
+            let item = items(context.data, sequence, little).nth(index as usize)?;
+            Some(ItemFields::read(context.data, item, little))
+        };
+        FunctionalGroups {
+            frame: nth(FRAME_GROUPS, frame),
+            shared: nth(SHARED_GROUPS, 0),
+        }
+    }
+
+    /// The first item of a macro such as Pixel Measures.
+    fn get(&self, tag: u32) -> Option<ItemFields<'a>> {
+        [&self.frame, &self.shared]
+            .into_iter()
+            .flatten()
+            .find_map(|groups| groups.first_item(tag))
+    }
+}
+
+/// Row and column spacing in mm from the Sequence of Ultrasound Regions. Only
+/// when the 2D regions measured in centimetres agree and cover most of the
+/// image: a spectrum or a second image beside them has another scale.
+fn ultrasound_spacing(context: &DicomContext, rows: u32, columns: u32) -> Option<String> {
+    const CENTIMETRES: u16 = 3;
+    const TISSUE_2D: u16 = 1;
+    let little = context.encoding.little;
+    let regions = *context.sequences.get(&ULTRASOUND_REGIONS)?;
+    let mut spacing: Option<(f64, f64)> = None;
+    let mut covered = 0f64;
+    for item in items(context.data, regions, little) {
+        let region = ItemFields::read(context.data, item, little);
+        if region.uint16(0x0018_6012) != Some(TISSUE_2D)
+            || region.uint16(0x0018_6024) != Some(CENTIMETRES)
+            || region.uint16(0x0018_6026) != Some(CENTIMETRES)
+        {
+            continue;
+        }
+        let across = region.double(0x0018_602c)?.abs() * 10.0;
+        let down = region.double(0x0018_602e)?.abs() * 10.0;
+        if !(across > 0.0 && down > 0.0 && across.is_finite() && down.is_finite()) {
+            return None;
+        }
+        let same = |a: f64, b: f64| (a - b).abs() <= 1e-6 * a;
+        if spacing.is_some_and(|(y, x)| !same(y, down) || !same(x, across)) {
+            return None;
+        }
+        spacing = Some((down, across));
+        let side = |low: u32, high: u32| -> Option<f64> {
+            Some(f64::from(region.uint32(high)?) - f64::from(region.uint32(low)?) + 1.0)
+        };
+        covered += side(0x0018_6018, 0x0018_601c)? * side(0x0018_601a, 0x0018_601e)?;
+    }
+    let (down, across) = spacing?;
+    (covered >= 0.5 * f64::from(rows) * f64::from(columns)).then(|| format!("{down}\\{across}"))
+}
+
+/// The unit of the displayed values, where the file states one.
+fn value_unit(modality: &str, declared: &str, rescaled: bool, localizer: bool) -> Option<String> {
+    let unit = match declared {
+        "HU" => "HU",
+        "MGML" => "mg/ml",
+        "PCT" => "%",
+        // PET Units (0054,1001).
+        "BQML" => "Bq/ml",
+        "CNTS" => "counts",
+        "CPS" => "counts/s",
+        "GML" => "g/ml",
+        "CM2ML" => "cm\u{b2}/ml",
+        "PCNT" => "%",
+        // Dose Units (3004,0002).
+        "GY" => "Gy",
+        // Rescale Type may only be left out where it is Hounsfield units.
+        "" if modality == "CT" && rescaled && !localizer => "HU",
+        _ => return None,
+    };
+    Some(unit.to_string())
 }
 
 /// `2 ** exp` computed on f64, matching JS `**` (including negative/fractional
@@ -469,7 +792,11 @@ fn pow2(exp: f64) -> f64 {
 }
 
 /// Mirrors TS `dicomImageInfo()`.
-fn dicom_image_info(context: &DicomContext) -> Result<DicomImageInfo, DecodeError> {
+#[allow(clippy::too_many_lines)] // one field after another
+pub(super) fn dicom_image_info(
+    context: &DicomContext,
+    frame_index: u32,
+) -> Result<DicomImageInfo, DecodeError> {
     let DicomContext {
         data,
         encoding,
@@ -523,6 +850,7 @@ fn dicom_image_info(context: &DicomContext) -> Result<DicomImageInfo, DecodeErro
     let bits_stored = uint16(0x0028_0101, bits_allocated);
     let signed = uint16(0x0028_0103, 0) == 1;
     let frames = 1u32.max(decimal(0x0028_0008, 1.0).floor().max(0.0) as u32);
+    let frame = frame_index.min(frames - 1);
     let photometric = text(
         0x0028_0004,
         if samples == 3 { "RGB" } else { "MONOCHROME2" },
@@ -538,7 +866,10 @@ fn dicom_image_info(context: &DicomContext) -> Result<DicomImageInfo, DecodeErro
     let packed_bits = bits_allocated == 1
         && samples == 1
         && *pixel_tag == PIXEL_DATA
-        && encoding.compressed.is_none();
+        && matches!(
+            encoding.compressed,
+            None | Some(CompressedCodec::Uncompressed | CompressedCodec::Deflated)
+        );
     if !(packed_bits
         || bits_allocated == 8
         || bits_allocated == 16
@@ -551,8 +882,27 @@ fn dicom_image_info(context: &DicomContext) -> Result<DicomImageInfo, DecodeErro
         )));
     }
 
-    let slope = decimal(0x0028_1053, 1.0);
-    let intercept = decimal(0x0028_1052, 0.0);
+    // An enhanced file keeps rescale, window and spacing per frame, in its
+    // functional groups. Those say more than anything at the top level.
+    let groups = FunctionalGroups::read(context, frame);
+    let transform = groups.get(0x0028_9145);
+    let measures = groups.get(0x0028_9110);
+    let frame_window = groups.get(0x0028_9132);
+    let in_group = |group: &Option<ItemFields>, tag: u32| group.as_ref()?.decimal(tag);
+    // Dose files scale by Dose Grid Scaling and have no Rescale Slope.
+    let dose_scaling = Some(decimal(0x3004_000e, 0.0)).filter(|&v| v > 0.0);
+    let slope = in_group(&transform, 0x0028_1053)
+        .unwrap_or_else(|| decimal(0x0028_1053, dose_scaling.unwrap_or(1.0)));
+    let intercept = in_group(&transform, 0x0028_1052).unwrap_or_else(|| decimal(0x0028_1052, 0.0));
+    let modality_item = context
+        .sequences
+        .get(&MODALITY_LUT)
+        .filter(|_| *pixel_tag == PIXEL_DATA && samples == 1 && bits_allocated <= 16)
+        .and_then(|&sequence| items(data, sequence, encoding.little).next())
+        .map(|item| ItemFields::read(data, item, encoding.little));
+    let modality_lut = modality_item
+        .as_ref()
+        .and_then(|item| LookupTable::read(item, encoding.little, signed));
     let sample_format: u32 = if *pixel_tag == 0x7fe0_0008 || *pixel_tag == 0x7fe0_0009 {
         3
     } else if signed {
@@ -574,8 +924,13 @@ fn dicom_image_info(context: &DicomContext) -> Result<DicomImageInfo, DecodeErro
     } else {
         pow2(bits_stored as f64) - 1.0
     };
-    let (type_min, type_max) = scaled_domain(stored_min, stored_max, slope, intercept);
-    let source_numeric_type = if sample_format == 3 {
+    let (type_min, type_max) = match &modality_lut {
+        Some(lut) => (0.0, pow2(f64::from(lut.depth)) - 1.0),
+        None => scaled_domain(stored_min, stored_max, slope, intercept),
+    };
+    let source_numeric_type = if let Some(lut) = &modality_lut {
+        format!("uint{}", if lut.depth <= 8 { 8 } else { 16 })
+    } else if sample_format == 3 {
         if bits_allocated <= 32 {
             "float32".to_string()
         } else {
@@ -586,19 +941,82 @@ fn dicom_image_info(context: &DicomContext) -> Result<DicomImageInfo, DecodeErro
             8
         } else if bits_stored <= 16 {
             16
-        } else {
+        } else if bits_stored <= 32 {
             32
+        } else {
+            64
         };
         format!("{}{}", if signed { "int" } else { "uint" }, width)
     };
 
-    let window_center = decimal(0x0028_1050, f64::NAN);
-    let window_width = decimal(0x0028_1051, f64::NAN);
+    let window_center =
+        in_group(&frame_window, 0x0028_1050).unwrap_or_else(|| decimal(0x0028_1050, f64::NAN));
+    let window_width =
+        in_group(&frame_window, 0x0028_1051).unwrap_or_else(|| decimal(0x0028_1051, f64::NAN));
     let modality = text(0x0008_0060, "");
-    let pixel_spacing = text(0x0028_0030, "");
+    let measured = |tag: u32| -> String {
+        measures
+            .as_ref()
+            .and_then(|group| group.text(tag))
+            .unwrap_or_else(|| text(tag, ""))
+    };
+    let mut pixel_spacing = measured(0x0028_0030);
+    if pixel_spacing.is_empty() {
+        pixel_spacing = ultrasound_spacing(context, rows, columns).unwrap_or_default();
+    }
     let imager_pixel_spacing = text(0x0018_1164, "");
-    let slice_thickness = text(0x0018_0050, "");
-    let spacing_between_slices = text(0x0018_0088, "");
+    let scanned_pixel_spacing = text(0x0018_2010, "");
+    let slice_thickness = measured(0x0018_0050);
+    let spacing_between_slices = measured(0x0018_0088);
+    let declared_unit = [
+        modality_lut
+            .as_ref()
+            .and(modality_item.as_ref())
+            .and_then(|item| item.text(0x0028_3004)),
+        transform.as_ref().and_then(|group| group.text(0x0028_1054)),
+        Some(text(0x0028_1054, "")),
+        Some(text(0x0054_1001, "")),
+        dose_scaling.map(|_| text(0x3004_0002, "")),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|declared| !declared.is_empty())
+    .unwrap_or_default();
+    let unit = (samples == 1 && photometric != "PALETTE COLOR")
+        .then(|| {
+            value_unit(
+                &modality,
+                &declared_unit,
+                transform.is_some() || get(0x0028_1052).is_some(),
+                text(0x0008_0008, "").contains("LOCALIZER"),
+            )
+        })
+        .flatten();
+    let value = |raw: f64| match &modality_lut {
+        Some(lut) => f64::from(lut.at(raw)),
+        None => raw * slope + intercept,
+    };
+    // Pixel Padding Value and Range Limit: pixels that are no part of the
+    // image, in stored units.
+    let padding_at = |tag: u32| -> Option<f64> {
+        let el = get(tag).filter(|el| el.length >= 2)?;
+        let word = u32::from(read_u16(data, el.offset, encoding.little)?);
+        Some(value(stored_value(word, bits_stored, 16, signed)))
+    };
+    #[allow(clippy::cast_possible_truncation)] // compared with the f32 samples
+    let padding = (samples == 1 && photometric.starts_with("MONOCHROME") && bits_allocated <= 16)
+        .then(|| {
+            let first = padding_at(0x0028_0120)? as f32;
+            let last = padding_at(0x0028_0121).map_or(first, |v| v as f32);
+            Some((first.min(last), first.max(last)))
+        })
+        .flatten();
+    let high_bit = uint16(0x0028_0102, bits_stored.saturating_sub(1));
+    let high_shift = if *pixel_tag == PIXEL_DATA && bits_stored > 0 && high_bit < bits_allocated {
+        (high_bit + 1).saturating_sub(bits_stored)
+    } else {
+        0
+    };
     // Frame Label Vector (0018,2002) is the standard top-level mapping from
     // stored frame index to a human-readable frame group.  In particular it
     // lets a multi-frame Secondary Capture retain acquisition/series labels
@@ -631,6 +1049,19 @@ fn dicom_image_info(context: &DicomContext) -> Result<DicomImageInfo, DecodeErro
             "frameLabels".to_string(),
             JsonValue::Arr(frame_labels.into_iter().map(JsonValue::Str).collect()),
         ));
+    }
+    // The viewer builds its slices from the first frame and keeps them, so
+    // stepping through thousands of frames does not read the groups again.
+    let frame_groups = context.sequences.get(&FRAME_GROUPS);
+    if let (0, Some(&frame_groups)) = (frame_index, frame_groups) {
+        let sequences = FrameSequences {
+            shared: context.sequences.get(&SHARED_GROUPS).copied(),
+            frames: frame_groups,
+            segments: context.sequences.get(&SEGMENTS).copied(),
+        };
+        if let Some(layout) = frame_layout(data, &sequences, encoding.little, frames as usize) {
+            fields.push(("frameLayout".to_string(), layout));
+        }
     }
     fields.push(("rescaleSlope".to_string(), JsonValue::Num(slope)));
     fields.push(("rescaleIntercept".to_string(), JsonValue::Num(intercept)));
@@ -668,6 +1099,29 @@ fn dicom_image_info(context: &DicomContext) -> Result<DicomImageInfo, DecodeErro
     );
     push_opt(
         &mut fields,
+        "nominalScannedPixelSpacing",
+        if scanned_pixel_spacing.is_empty() {
+            None
+        } else {
+            Some(JsonValue::Str(scanned_pixel_spacing))
+        },
+    );
+    if unit.as_deref() == Some("Bq/ml") {
+        let tracer = context
+            .sequences
+            .get(&RADIOPHARMACEUTICALS)
+            .and_then(|&sequence| items(data, sequence, encoding.little).next())
+            .map(|item| ItemFields::read(data, item, encoding.little));
+        let uptake = uptake(&|tag| text(tag, ""), tracer.as_ref());
+        fields.push(("uptake".to_string(), uptake));
+    }
+    push_opt(&mut fields, "unit", unit.map(JsonValue::Str));
+    if let Some((low, high)) = padding {
+        fields.push(("paddingMin".to_string(), JsonValue::Num(f64::from(low))));
+        fields.push(("paddingMax".to_string(), JsonValue::Num(f64::from(high))));
+    }
+    push_opt(
+        &mut fields,
         "sliceThickness",
         if slice_thickness.is_empty() {
             None
@@ -684,6 +1138,19 @@ fn dicom_image_info(context: &DicomContext) -> Result<DicomImageInfo, DecodeErro
             Some(JsonValue::Str(spacing_between_slices))
         },
     );
+    // Recommended Display Frame Rate, Cine Rate, or Frame Time in ms.
+    let frame_rate = [
+        decimal(0x0008_2144, 0.0),
+        decimal(0x0018_0040, 0.0),
+        1000.0 / decimal(0x0018_1063, 0.0),
+    ]
+    .into_iter()
+    .find(|rate| (0.1..=1000.0).contains(rate));
+    push_opt(
+        &mut fields,
+        "frameRate",
+        frame_rate.filter(|_| frames > 1).map(JsonValue::Num),
+    );
 
     Ok(DicomImageInfo {
         rows,
@@ -694,11 +1161,23 @@ fn dicom_image_info(context: &DicomContext) -> Result<DicomImageInfo, DecodeErro
         bits_stored,
         signed,
         frames,
+        frame,
         photometric,
         slope,
         intercept,
-        bits_per_sample: if packed_bits { 8 } else { bits_stored },
-        sample_format,
+        bits_per_sample: match &modality_lut {
+            Some(lut) => lut.depth,
+            None if packed_bits => 8,
+            None => bits_stored,
+        },
+        sample_format: if modality_lut.is_some() {
+            1
+        } else {
+            sample_format
+        },
+        modality_lut,
+        high_shift,
+        padding,
         type_min,
         type_max,
         source_numeric_type,
@@ -767,6 +1246,17 @@ fn read_sample(
         }
         return Ok(value);
     }
+    if bits_allocated == 64 {
+        let b: [u8; 8] = get_slice(data, p, 8, "DICOM")?
+            .try_into()
+            .map_err(|_| DecodeError::new("DICOM: short sample"))?;
+        let word = if little {
+            u64::from_le_bytes(b)
+        } else {
+            u64::from_be_bytes(b)
+        };
+        return Ok(stored_value_64(word, bits_stored, signed));
+    }
     // bits_allocated == 32 (validated by the caller's Bits Allocated check)
     let b = get_slice(data, p, 4, "DICOM")?;
     let word = if little {
@@ -795,6 +1285,22 @@ fn stored_value(word: u32, bits_stored: u32, width: u32, signed: bool) -> f64 {
     }
 }
 
+/// `stored_value` for 64-bit samples, rounded to f64.
+#[allow(clippy::cast_precision_loss, clippy::cast_possible_wrap)] // f64 is the widest carrier
+fn stored_value_64(word: u64, bits_stored: u32, signed: bool) -> f64 {
+    let unused = if bits_stored == 0 || bits_stored > 64 {
+        0
+    } else {
+        64 - bits_stored
+    };
+    let top = word << unused;
+    if signed {
+        ((top as i64) >> unused) as f64
+    } else {
+        (top >> unused) as f64
+    }
+}
+
 /// Decode one native (uncompressed) frame's raw (pre Rescale Slope/
 /// Intercept) samples, in row-major pixel*channel order. Mirrors the
 /// relevant part of the TS `parseDicom` loop exactly (sub-byte/sub-word
@@ -808,6 +1314,33 @@ fn decode_native_frame(
         Some(raw) => Ok(raw),
         None => decode_native_frame_per_sample(context, info, safe_frame),
     }
+}
+
+/// JPEG 2000 samples at the width the dataset declares. Where the codestream
+/// and Pixel Representation disagree about the sign (converters that compress
+/// without updating the tags write that), the bits of the codestream's
+/// precision are read as Pixel Representation says, as pydicom does.
+#[cfg(feature = "codec-jpeg2000")]
+fn jpeg2000_samples(
+    raw: &hayro_jpeg2000::RawBitmap,
+    bytes_per_sample: usize,
+    signed: bool,
+) -> Vec<u8> {
+    let stored = usize::from(raw.bytes_per_sample);
+    let unused = 32 - u32::from(raw.bit_depth);
+    let mut out = Vec::with_capacity(raw.data.len() / stored * bytes_per_sample);
+    for sample in raw.data.chunks_exact(stored) {
+        let mut word = [0u8; 4];
+        word[..stored].copy_from_slice(sample);
+        let bits = u32::from_le_bytes(word) << unused;
+        let value = if signed {
+            (bits as i32 >> unused) as u32
+        } else {
+            bits >> unused
+        };
+        out.extend_from_slice(&value.to_le_bytes()[..bytes_per_sample]);
+    }
+    out
 }
 
 /// One native frame of 32-bit integer, float or double samples, converted a
@@ -836,6 +1369,7 @@ fn decode_wide_native_frame(
                 WideKind::U32
             }
         }
+        (PIXEL_DATA, 8) => WideKind::Int64,
         _ => return None,
     };
     let samples = info.samples as usize;
@@ -883,6 +1417,16 @@ fn decode_wide_native_frame(
                     *slot = f64::from_bits(bits);
                 }
             }
+            WideKind::Int64 => {
+                for (slot, c) in slots.zip(bytes.as_chunks::<8>().0) {
+                    let word = if little {
+                        u64::from_le_bytes(*c)
+                    } else {
+                        u64::from_be_bytes(*c)
+                    };
+                    *slot = stored_value_64(word, info.bits_stored, info.signed);
+                }
+            }
             WideKind::I32 | WideKind::U32 => {
                 for (slot, c) in slots.zip(bytes.as_chunks::<4>().0) {
                     let word = if little {
@@ -904,6 +1448,7 @@ enum WideKind {
     F64,
     I32,
     U32,
+    Int64,
 }
 
 /// The per-sample reference path of [`decode_native_frame`], and its fallback
@@ -1011,112 +1556,227 @@ fn native_rescaled_samples(
     )
 }
 
-type FragmentRanges = Vec<(usize, usize)>;
+/// The fragments of encapsulated Pixel Data.
+struct Fragments {
+    /// Basic Offset Table: each frame's first fragment, measured from the
+    /// first fragment's item header. Often empty.
+    offset_table: Vec<u32>,
+    complete: Vec<(usize, usize)>,
+    /// A last fragment that runs past the end of the file.
+    cut: Option<(usize, usize)>,
+    /// Whether the Sequence Delimitation Item was reached.
+    ended: bool,
+}
 
 /// Locate the fragments of encapsulated Pixel Data.
 ///
 /// The value is a sequence of items: a Basic Offset Table first (often empty),
 /// then one or more fragments, ended by a Sequence Delimitation item. Each
 /// item is (FFFE,E000) plus a 4-byte length.
-fn encapsulated_fragments(
-    data: &[u8],
-    pixel_offset: usize,
-) -> Result<(Vec<u32>, FragmentRanges), DecodeError> {
+fn encapsulated_fragments(data: &[u8], pixel_offset: usize) -> Result<Fragments, DecodeError> {
     let mut offset = pixel_offset;
-    let mut offset_table: Vec<u32> = Vec::new();
-    let mut fragments: Vec<(usize, usize)> = Vec::new();
+    let mut found = Fragments {
+        offset_table: Vec::new(),
+        complete: Vec::new(),
+        cut: None,
+        ended: false,
+    };
     let mut first = true;
 
-    while offset
-        .checked_add(8)
-        .map(|e| e <= data.len())
-        .unwrap_or(false)
-    {
-        let group = read_u16(data, offset, true).unwrap_or(0);
-        let element = read_u16(data, offset + 2, true).unwrap_or(0);
-        let length = read_u32(data, offset + 4, true).unwrap_or(0) as usize;
-        if group != 0xfffe {
-            break;
-        }
-        if element == 0xe0dd {
-            break; // Sequence Delimitation
-        }
-        if element != 0xe000 {
+    while let Some((tag, length)) = item_header(data, offset, true) {
+        if tag != ITEM {
+            found.ended = tag == SEQUENCE_END;
             break;
         }
         let start = offset + 8;
-        let end = start
-            .checked_add(length)
+        let Some(end) = start
+            .checked_add(length as usize)
             .filter(|end| *end <= data.len())
-            .ok_or_else(|| DecodeError::new("DICOM: encapsulated fragment runs past the file"))?;
+        else {
+            if !first {
+                found.cut = Some((start, data.len()));
+            }
+            break;
+        };
         if first {
-            // Basic Offset Table: 32-bit offsets of each frame's first
-            // fragment, measured from the end of this item.
             for chunk in data[start..end].as_chunks::<4>().0 {
-                offset_table.push(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+                found.offset_table.push(u32::from_le_bytes(*chunk));
             }
             first = false;
         } else {
-            fragments.push((start, end));
+            found.complete.push((start, end));
         }
         offset = end;
     }
-    if fragments.is_empty() {
-        return Err(DecodeError::new(
-            "DICOM: encapsulated Pixel Data has no fragments",
-        ));
+    if found.complete.is_empty() {
+        return Err(DecodeError::new(if found.cut.is_some() {
+            "DICOM: encapsulated fragment runs past the file"
+        } else {
+            "DICOM: encapsulated Pixel Data has no fragments"
+        }));
     }
-    Ok((offset_table, fragments))
+    Ok(found)
+}
+
+/// Whether a fragment opens a codestream of the JPEG family or JPEG XL.
+fn starts_codestream(fragment: &[u8]) -> bool {
+    [
+        // JPEG and JPEG-LS, JPEG 2000, JPEG XL bare and in its container.
+        &[0xff, 0xd8, 0xff][..],
+        &[0xff, 0x4f, 0xff, 0x51],
+        &[0xff, 0x0a],
+        &[0, 0, 0, 0x0c, b'J', b'X', b'L', b' '],
+    ]
+    .iter()
+    .any(|magic| fragment.starts_with(magic))
 }
 
 /// The compressed bytes of one frame, joining fragments where a frame was
 /// split across several.
 fn encapsulated_frame_bytes(
-    data: &[u8],
-    pixel_offset: usize,
-    frame: u32,
-    frames: u32,
+    context: &DicomContext,
+    info: &DicomImageInfo,
+    codec: CompressedCodec,
 ) -> Result<Vec<u8>, DecodeError> {
-    let (offset_table, fragments) = encapsulated_fragments(data, pixel_offset)?;
-    let frame = frame as usize;
+    let data = context.data;
+    let Fragments {
+        offset_table,
+        complete,
+        cut,
+        ended,
+    } = encapsulated_fragments(data, context.pixel_offset)?;
+    let (frame, frames) = (info.frame as usize, info.frames as usize);
+    let cut_short = || {
+        DecodeError::new(format!(
+            "The DICOM file ends early: frame {} of {frames} is incomplete",
+            frame + 1
+        ))
+    };
+    let join = |fragments: &[(usize, usize)]| -> Vec<u8> {
+        fragments
+            .iter()
+            .flat_map(|&(start, end)| &data[start..end])
+            .copied()
+            .collect()
+    };
 
-    // One fragment per frame is what almost every encoder writes.
-    if fragments.len() == frames as usize {
-        let (start, end) = fragments[frame.min(fragments.len() - 1)];
-        return Ok(data[start..end].to_vec());
-    }
-    // Otherwise the Basic Offset Table says where each frame starts. Its
-    // offsets are relative to the first fragment's item header.
-    if offset_table.len() == frames as usize && frames > 0 {
-        let base = fragments[0].0 - 8;
-        let frame_start = base + offset_table[frame.min(offset_table.len() - 1)] as usize;
-        let frame_end = offset_table
-            .get(frame + 1)
-            .map(|next| base + *next as usize)
-            .unwrap_or(usize::MAX);
-        let mut out = Vec::new();
-        for (start, end) in &fragments {
-            if *start >= frame_start && *start < frame_end {
-                out.extend_from_slice(&data[*start..*end]);
-            }
-        }
-        if !out.is_empty() {
-            return Ok(out);
-        }
-    }
     // A single frame split across fragments is simply their concatenation.
     if frames <= 1 {
-        let mut out = Vec::new();
-        for (start, end) in &fragments {
-            out.extend_from_slice(&data[*start..*end]);
+        return if cut.is_some() {
+            Err(DecodeError::new(
+                "DICOM: encapsulated fragment runs past the file",
+            ))
+        } else {
+            Ok(join(&complete))
+        };
+    }
+    // One fragment per frame is what almost every encoder writes. A file that
+    // ends early has fewer: RLE and files with an Extended Offset Table are
+    // bound to one fragment per frame, others are told apart below.
+    let one_each = if ended {
+        complete.len() == frames
+    } else {
+        codec == CompressedCodec::RleLossless || context.tags.contains_key(&0x7fe0_0001)
+    };
+    if one_each {
+        return complete
+            .get(frame)
+            .map(|&fragment| join(&[fragment]))
+            .ok_or_else(cut_short);
+    }
+    // Otherwise the Basic Offset Table says where each frame starts.
+    if offset_table.len() == frames {
+        let base = complete[0].0 - 8;
+        let from = base + offset_table[frame] as usize;
+        let to = offset_table
+            .get(frame + 1)
+            .map_or(usize::MAX, |next| base + *next as usize);
+        let inside = |&&(start, _): &&(usize, usize)| start >= from && start < to;
+        if cut.as_ref().is_some_and(|fragment| inside(&fragment)) {
+            return Err(cut_short());
         }
-        return Ok(out);
+        let own: Vec<_> = complete.iter().filter(inside).copied().collect();
+        if !own.is_empty() {
+            return Ok(join(&own));
+        }
+        if !ended {
+            return Err(cut_short());
+        }
+    }
+    // Without a table, a fragment that opens a codestream opens a frame.
+    let starts: Vec<usize> = (0..complete.len())
+        .filter(|&i| starts_codestream(&data[complete[i].0..complete[i].1]))
+        .collect();
+    let cut_starts = cut.is_some_and(|(start, end)| starts_codestream(&data[start..end]));
+    let seen = starts.len() + usize::from(cut_starts);
+    if starts.first() == Some(&0) && (seen == frames || (!ended && seen < frames)) {
+        let Some(&from) = starts.get(frame) else {
+            return Err(cut_short());
+        };
+        let next = starts.get(frame + 1).copied();
+        // The cut fragment belongs to the last frame that was begun.
+        if next.is_none() && cut.is_some() && !cut_starts {
+            return Err(cut_short());
+        }
+        return Ok(join(&complete[from..next.unwrap_or(complete.len())]));
+    }
+    if complete.len() == frames && cut.is_none() {
+        return Ok(join(&complete[frame..=frame]));
     }
     Err(DecodeError::new(format!(
         "DICOM: {} fragments for {} frames with no usable offset table",
-        fragments.len(),
+        complete.len(),
         frames
     )))
+}
+
+/// The native bytes of one frame that has its own item (Encapsulated
+/// Uncompressed) or its own deflate stream, with the samples of each pixel
+/// side by side.
+fn decode_native_item(
+    encoded: Vec<u8>,
+    info: &DicomImageInfo,
+    codec: CompressedCodec,
+) -> Result<Vec<u8>, DecodeError> {
+    use std::io::Read;
+
+    let pixels = (info.rows as usize)
+        .checked_mul(info.columns as usize)
+        .ok_or_else(|| DecodeError::new("DICOM: dimensions overflow"))?;
+    let samples = info.samples as usize;
+    let width = (info.bits_allocated / 8) as usize;
+    let needed = if info.bits_allocated == 1 {
+        pixels.div_ceil(8)
+    } else {
+        pixels
+            .checked_mul(samples * width)
+            .ok_or_else(|| DecodeError::new("DICOM: dimensions overflow"))?
+    };
+    let bytes = if codec == CompressedCodec::Deflated {
+        let mut out = Vec::new();
+        flate2::read::DeflateDecoder::new(encoded.as_slice())
+            .take(needed as u64)
+            .read_to_end(&mut out)
+            .map_err(|e| DecodeError::new(format!("DICOM deflated frame: {e}")))?;
+        out
+    } else {
+        encoded
+    };
+    if bytes.len() < needed {
+        return Err(DecodeError::new("Truncated DICOM Pixel Data"));
+    }
+    if info.bits_allocated == 1 {
+        return Ok((0..pixels).map(|i| (bytes[i / 8] >> (i % 8)) & 1).collect());
+    }
+    if info.planar != 1 || samples == 1 {
+        return Ok(bytes);
+    }
+    let mut out = vec![0u8; needed];
+    for (index, sample) in bytes[..needed].chunks_exact(width).enumerate() {
+        let at = ((index % pixels) * samples + index / pixels) * width;
+        out[at..at + width].copy_from_slice(sample);
+    }
+    Ok(out)
 }
 
 /// Decode an RLE Lossless frame (transfer syntax 1.2.840.10008.1.2.5) into
@@ -1247,10 +1907,14 @@ fn interleave_planes<const N: usize>(planes: &[Vec<u8>], destination: &[usize], 
 fn decode_own_codec_frame(
     context: &DicomContext,
     info: &DicomImageInfo,
-    frame: u32,
     codec: CompressedCodec,
+    shares: Option<Jpeg2000Shares>,
+    missing_rows: &mut u32,
 ) -> Result<Vec<u8>, DecodeError> {
-    let encoded = encapsulated_frame_bytes(context.data, context.pixel_offset, frame, info.frames)?;
+    let encoded = match &shares {
+        Some(_) => Vec::new(),
+        None => encapsulated_frame_bytes(context, info, codec)?,
+    };
     let width = info.columns;
     let height = info.rows;
     let bytes_per_sample = ((info.bits_allocated / 8).max(1)) as usize;
@@ -1279,33 +1943,41 @@ fn decode_own_codec_frame(
         }
         #[cfg(feature = "codec-jpeg2000")]
         CompressedCodec::Jpeg2000 => {
-            let settings = dicom_toolkit_jpeg2000::DecodeSettings::default();
-            let image = dicom_toolkit_jpeg2000::Image::new(&encoded, &settings)
-                .map_err(|e| DecodeError::new(format!("DICOM JPEG 2000 header: {:?}", e)))?;
-            let mut raw = image
-                .decode_native()
-                .map_err(|e| DecodeError::new(format!("DICOM JPEG 2000 decode: {:?}", e)))?;
-            // Signed codestream samples become two's complement, which the
-            // dataset's own Pixel Representation then reads.
-            let signed =
-                crate::formats::jpeg2000_signed::restore_signed_components(&encoded, &mut raw);
-            // Already little-endian at the codestream's own width; widen to
-            // Bits Allocated when the two disagree (12-bit in 16, say).
-            if raw.bytes_per_sample as usize == bytes_per_sample {
-                raw.data
-            } else if raw.bytes_per_sample == 1 && bytes_per_sample == 2 {
-                let high = |v: u8| if signed && v & 0x80 != 0 { 0xff } else { 0 };
-                raw.data.iter().flat_map(|v| [*v, high(*v)]).collect()
-            } else {
+            use crate::formats::jpeg2000_embedded::{decode_embedded, decode_embedded_from_parts};
+            let raw = match shares {
+                Some(shares) => decode_embedded_from_parts(
+                    shares.codestream,
+                    shares.coefficients,
+                    shares.part_lengths,
+                    "DICOM",
+                )?,
+                None => decode_embedded(&encoded, "DICOM")?.0,
+            };
+            if raw.width != width
+                || raw.height != height
+                || u32::from(raw.num_components) != info.samples
+            {
                 return Err(DecodeError::new(format!(
-                    "DICOM JPEG 2000: {} bytes per sample, dataset says {}",
-                    raw.bytes_per_sample, bytes_per_sample
+                    "DICOM JPEG 2000: codestream is {}x{}x{}, dataset says {width}x{height}x{}",
+                    raw.width, raw.height, raw.num_components, info.samples
                 )));
+            }
+            let stored = usize::from(raw.bytes_per_sample);
+            if stored > bytes_per_sample {
+                return Err(DecodeError::new(format!(
+                    "DICOM JPEG 2000: {stored} bytes per sample, dataset says {bytes_per_sample}"
+                )));
+            }
+            if stored == bytes_per_sample && raw.signed == info.signed {
+                raw.data
+            } else {
+                jpeg2000_samples(&raw, bytes_per_sample, info.signed)
             }
         }
         #[cfg(feature = "jxl")]
         CompressedCodec::JpegXl => {
-            let decoded = crate::formats::jxl::decode_jxl_impl(&encoded)?;
+            use crate::formats::jxl::{decode, Samples, Wanted};
+            let decoded = decode(&encoded, Wanted::Stored)?;
             if decoded.width != width
                 || decoded.height != height
                 || decoded.channels != info.samples
@@ -1327,62 +1999,35 @@ fn decode_own_codec_frame(
                     decoded.bits_per_sample, info.bits_allocated
                 )));
             }
-            if bytes_per_sample == 1 {
-                decoded.data.into_iter().map(|value| value as u8).collect()
-            } else {
-                decoded
-                    .data
+            if decoded.cut {
+                return Err(DecodeError::new("DICOM: the JPEG XL data is cut short"));
+            }
+            match decoded.samples {
+                Samples::U8(samples) if bytes_per_sample == 1 => samples,
+                Samples::U8(samples) => samples
                     .into_iter()
-                    .flat_map(|value| (value as u16).to_le_bytes())
-                    .collect()
+                    .flat_map(|value| u16::from(value).to_le_bytes())
+                    .collect(),
+                Samples::U16(samples) => samples.into_iter().flat_map(u16::to_le_bytes).collect(),
+                Samples::F32(_) => unreachable!("integers of up to 16 bits, as checked above"),
             }
         }
         #[cfg(feature = "codec-jpegls")]
         CompressedCodec::JpegLs | CompressedCodec::JpegLossless => {
-            let (samples, _, _) = if codec == CompressedCodec::JpegLs && info.samples == 1 {
-                jpegls::decode(&encoded, width, height)
-                    .map_err(|e| DecodeError::new(format!("DICOM JPEG-LS decode: {:?}", e)))?
-            } else if codec == CompressedCodec::JpegLs {
-                // Colour: planar (one scan per component), by line or by
-                // sample. The codec returns planes; frames are interleaved.
-                let pixels = (width as usize) * (height as usize);
-                let options = jpegls::DecodeImageOptions {
-                    max_decoded_bytes: pixels.saturating_mul(info.samples as usize) * 2,
-                };
-                let image = jpegls::decode_image_with_options(&encoded, &options)
-                    .map_err(|e| DecodeError::new(format!("DICOM JPEG-LS decode: {:?}", e)))?;
-                if image.width != width
-                    || image.height != height
-                    || u32::from(image.components) != info.samples
-                {
-                    return Err(DecodeError::new(format!(
-                        "DICOM JPEG-LS: codestream is {}x{}x{}, dataset says {width}x{height}x{}",
-                        image.width, image.height, image.components, info.samples
-                    )));
-                }
-                let components = usize::from(image.components);
-                let mut interleaved = vec![0u16; image.samples.len()];
-                for (c, plane) in image.samples.chunks_exact(pixels).enumerate() {
-                    for (i, value) in plane.iter().enumerate() {
-                        interleaved[i * components + c] = *value;
-                    }
-                }
-                (interleaved, width, height)
+            let image = if codec == CompressedCodec::JpegLs {
+                crate::formats::ljpeg::decode_jpegls(&encoded)
             } else {
-                // Colour frames are one interleaved scan; samples come back
-                // pixel-interleaved, as the other codecs return them.
-                let (samples, w, h, components) =
-                    jpegli::decode_interleaved(&encoded, width, height).map_err(|e| {
-                        DecodeError::new(format!("DICOM lossless JPEG decode: {:?}", e))
-                    })?;
-                if u32::from(components) != info.samples {
-                    return Err(DecodeError::new(format!(
-                        "DICOM lossless JPEG: codestream has {components} components, dataset says {}",
-                        info.samples
-                    )));
-                }
-                (samples, w, h)
-            };
+                crate::formats::ljpeg::decode_lossless(&encoded, true)
+            }
+            .map_err(|e| DecodeError::new(format!("DICOM {}", e.message())))?;
+            if (image.width, image.height, image.components) != (width, height, info.samples) {
+                return Err(DecodeError::new(format!(
+                    "DICOM: the codestream is {}x{}x{}, the dataset says {width}x{height}x{}",
+                    image.width, image.height, image.components, info.samples
+                )));
+            }
+            *missing_rows = image.missing_rows;
+            let samples = image.samples;
             if bytes_per_sample == 1 {
                 samples.iter().map(|v| *v as u8).collect()
             } else {
@@ -1390,12 +2035,15 @@ fn decode_own_codec_frame(
             }
         }
         CompressedCodec::JpegExtended
-            if crate::formats::ljpeg::sequential_precision(&encoded) != Some(8) =>
+            if crate::formats::ljpeg::huffman_dct_precision(&encoded) != Some(8) =>
         {
-            decode_extended_jpeg_frame(&encoded, info, bytes_per_sample)?
+            decode_extended_jpeg_frame(&encoded, info, bytes_per_sample, missing_rows)?
         }
         CompressedCodec::JpegBaseline | CompressedCodec::JpegExtended => {
-            decode_baseline_jpeg_frame(&encoded, info, bytes_per_sample)?
+            decode_baseline_jpeg_frame(&encoded, info, bytes_per_sample, missing_rows)?
+        }
+        CompressedCodec::Uncompressed | CompressedCodec::Deflated => {
+            decode_native_item(encoded, info, codec)?
         }
         CompressedCodec::RleLossless => decode_rle_lossless(
             &encoded,
@@ -1413,6 +2061,7 @@ fn decode_baseline_jpeg_frame(
     encoded: &[u8],
     info: &DicomImageInfo,
     bytes_per_sample: usize,
+    missing_rows: &mut u32,
 ) -> Result<Vec<u8>, DecodeError> {
     let (width, height) = (info.columns, info.rows);
     let marked = untransformed_rgb_jpeg(encoded, info);
@@ -1436,6 +2085,7 @@ fn decode_baseline_jpeg_frame(
     }
     // Baseline JPEG is 8-bit by definition; a dataset claiming 16 Bits
     // Allocated for one still reads samples two bytes apart, so widen.
+    *missing_rows = decoded.missing_rows;
     let samples = decoded.take_data_as_u8();
     Ok(if bytes_per_sample == 1 {
         samples
@@ -1452,6 +2102,7 @@ fn decode_extended_jpeg_frame(
     encoded: &[u8],
     info: &DicomImageInfo,
     bytes_per_sample: usize,
+    missing_rows: &mut u32,
 ) -> Result<Vec<u8>, DecodeError> {
     let mut image = crate::formats::jpeg_extended::decode(encoded)?;
     if image.width != info.columns
@@ -1463,6 +2114,7 @@ fn decode_extended_jpeg_frame(
             image.width, image.height, image.components, info.columns, info.rows, info.samples
         )));
     }
+    *missing_rows = image.missing_rows;
     if image.components == 3 && info.photometric.starts_with("YBR") {
         crate::formats::jpeg_extended::ycc_to_rgb(&mut image.samples, image.precision);
     }
@@ -1478,6 +2130,7 @@ fn decode_extended_jpeg_frame(
     _encoded: &[u8],
     _info: &DicomImageInfo,
     _bytes_per_sample: usize,
+    _missing_rows: &mut u32,
 ) -> Result<Vec<u8>, DecodeError> {
     Err(crate::formats::external_codec::needed(
         "12-bit JPEG",
@@ -1486,7 +2139,7 @@ fn decode_extended_jpeg_frame(
 }
 
 /// Pixel Data stored as words (OW): the tag every integer frame is read as.
-const PIXEL_DATA: u32 = 0x7fe0_0010;
+pub(super) const PIXEL_DATA: u32 = 0x7fe0_0010;
 
 /// The rescaled output sample of every raw 8- or 16-bit code: `read_sample`'s
 /// value times Rescale Slope plus Intercept, as f32 — exactly what the
@@ -1523,7 +2176,7 @@ fn rescaled_lut(info: &DicomImageInfo, little: bool) -> Option<Vec<f32>> {
         )
         .ok()?;
         #[allow(clippy::cast_possible_truncation)] // the f32 output is the decoder's carrier
-        lut.push((raw * info.slope + info.intercept) as f32);
+        lut.push(info.value(raw) as f32);
     }
     Some(lut)
 }
@@ -1597,9 +2250,80 @@ fn read_word(pair: [u8; 2], little: bool) -> u16 {
 /// The general path: each sample through `read_sample`, then rescaled.
 fn rescale(raw: &[f64], info: &DicomImageInfo) -> Vec<f32> {
     #[allow(clippy::cast_possible_truncation)] // the f32 output is the decoder's carrier
-    raw.iter()
-        .map(|&r| (r * info.slope + info.intercept) as f32)
-        .collect()
+    raw.iter().map(|&r| info.value(r) as f32).collect()
+}
+
+/// `rescale`, and the same values in f64 where f32 rounds any of them.
+fn rescale_exactly(raw: &[f64], info: &DicomImageInfo) -> (Vec<f32>, Vec<f64>) {
+    let output = rescale(raw, info);
+    let full = raw.iter().map(|&r| info.value(r)).collect();
+    let exact = crate::exact_if_rounded(full, &output);
+    (output, exact)
+}
+
+/// Move left-aligned samples (High Bit above Bits Stored - 1, as older
+/// editions of the standard allowed) down to bit 0. Many files have a wrong
+/// High Bit and right-aligned samples, so only when the bits below the samples
+/// are zero in the whole frame. Returns whether the bytes were changed.
+fn right_align(frame: &mut [u8], info: &DicomImageInfo, little: bool) -> bool {
+    let shift = info.high_shift;
+    if shift == 0 {
+        return false;
+    }
+    match info.bits_allocated {
+        8 => {
+            let below = (1u8 << shift) - 1;
+            if frame.iter().any(|v| v & below != 0) {
+                return false;
+            }
+            for v in frame {
+                *v >>= shift;
+            }
+        }
+        16 => {
+            let below = (1u16 << shift) - 1;
+            let (words, _) = frame.as_chunks_mut::<2>();
+            if words
+                .iter()
+                .any(|&word| read_word(word, little) & below != 0)
+            {
+                return false;
+            }
+            for word in words {
+                let value = read_word(*word, little) >> shift;
+                *word = if little {
+                    value.to_le_bytes()
+                } else {
+                    value.to_be_bytes()
+                };
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// A copy of the dataset with the shown uncompressed frame right-aligned, or
+/// None when it already is.
+fn right_aligned_frame(context: &DicomContext, info: &DicomImageInfo) -> Option<Vec<u8>> {
+    if info.high_shift == 0 || context.encoding.compressed.is_some() {
+        return None;
+    }
+    let width = (info.bits_allocated / 8) as usize;
+    let length = (info.rows as usize)
+        .checked_mul(info.columns as usize)?
+        .checked_mul(info.samples as usize * width)?;
+    let start = context
+        .pixel_offset
+        .checked_add(length.checked_mul(info.frame as usize)?)?;
+    let end = start.checked_add(length)?;
+    let mut frame = context.data.get(start..end)?.to_vec();
+    if !right_align(&mut frame, info, context.encoding.little) {
+        return None;
+    }
+    let mut bytes = context.data.to_vec();
+    bytes[start..end].copy_from_slice(&frame);
+    Some(bytes)
 }
 
 /// Inflate a Deflated Explicit VR Little Endian dataset (transfer syntax
@@ -1607,13 +2331,10 @@ fn rescale(raw: &[f64], info: &DicomImageInfo) -> Vec<f32> {
 /// inflated body. `None` for every other transfer syntax, and for a stream
 /// that does not inflate — a truncated file should reach the parser and get
 /// its usual error, not a decompression one.
-fn inflate_deflated_dataset(data: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn inflate_deflated_dataset(data: &[u8]) -> Option<Vec<u8>> {
     use std::io::Read;
 
-    if !(data.len() >= 132 && ascii(data, 128, 4) == "DICM") {
-        return None;
-    }
-    let mut offset = 132usize;
+    let mut offset = file_meta_start(data)?;
     let mut deflated = false;
     while offset
         .checked_add(8)
@@ -1642,6 +2363,14 @@ fn inflate_deflated_dataset(data: &[u8]) -> Option<Vec<u8>> {
     out.extend_from_slice(&data[..offset]);
     out.extend_from_slice(&body);
     Some(out)
+}
+
+/// A decoded frame, and the values in it that mark pixels outside the image.
+pub(crate) struct DicomImage {
+    pub(crate) image: ScientificParsed,
+    pub(crate) padding: Option<(f32, f32)>,
+    /// The label numbers of a palette segmentation, one per pixel.
+    pub(crate) labels: Vec<f64>,
 }
 
 /// Decode one DICOM frame — native (uncompressed) or compressed (JPEG
@@ -1681,10 +2410,7 @@ fn palette_lut(context: &DicomContext, signed: bool) -> Option<PaletteLut> {
         if descriptor.len() < 6 {
             return None;
         }
-        let count = match read_u16(descriptor, 0, little)? {
-            0 => PALETTE_MAX_ENTRIES,
-            n => n as usize,
-        };
+        let count = read_u16(descriptor, 0, little)?;
         let first = read_u16(descriptor, 2, little)?;
         first_mapped = if signed {
             first as i16 as i64
@@ -1696,16 +2422,7 @@ fn palette_lut(context: &DicomContext, signed: bool) -> Option<PaletteLut> {
             return None;
         }
         *colour = if let Some(table) = bytes(0x0028_1201 + offset) {
-            // Eight-bit entries may be packed one per byte or held in words.
-            if nominal == 8 && (table.len() == count || table.len() == count + 1) {
-                table[..count].iter().map(|&v| v as u16).collect()
-            } else if table.len() >= count * 2 {
-                (0..count)
-                    .map(|i| read_u16(table, i * 2, little))
-                    .collect::<Option<Vec<u16>>>()?
-            } else {
-                return None;
-            }
+            lut_entries(count, nominal, table, little)?
         } else {
             let segmented = bytes(0x0028_1221 + offset)?;
             let words: Vec<u16> = if nominal == 8 {
@@ -1727,7 +2444,10 @@ fn palette_lut(context: &DicomContext, signed: bool) -> Option<PaletteLut> {
                 &mut budget,
                 &mut lut,
             )?;
-            lut.truncate(count);
+            lut.truncate(match count {
+                0 => PALETTE_MAX_ENTRIES,
+                n => usize::from(n),
+            });
             lut
         };
         if colour.is_empty() {
@@ -1835,21 +2555,24 @@ fn apply_palette(indices: &[f32], palette: &PaletteLut) -> Vec<f32> {
 }
 
 /// YBR_FULL to RGB as PS3.3 C.7.6.3.1.2 gives it, rounded and clamped the
-/// way pydicom's `convert_color_space` does (f32 arithmetic).
-fn ybr_full_to_rgb(samples: &mut [f32]) {
+/// way pydicom's `convert_color_space` does (f32 arithmetic). `bits` is the
+/// depth of a sample, whose middle value stands for no colour.
+fn ybr_full_to_rgb(samples: &mut [f32], bits: u32) {
     let cb_to_g = (-0.114f64 * 1.772 / 0.587) as f32;
     let cr_to_g = (-0.299f64 * 1.402 / 0.587) as f32;
+    #[allow(clippy::cast_precision_loss)] // at most 16 bits
+    let (middle, top) = ((1u32 << (bits - 1)) as f32, ((1u32 << bits) - 1) as f32);
     for pixel in samples.as_chunks_mut::<3>().0 {
         let y = pixel[0];
-        let cb = pixel[1] - 128.0;
-        let cr = pixel[2] - 128.0;
+        let cb = pixel[1] - middle;
+        let cr = pixel[2] - middle;
         let rgb = [
             y + 1.402f32 * cr,
             y + cb_to_g * cb + cr_to_g * cr,
             y + 1.772f32 * cb,
         ];
         for (out, value) in pixel.iter_mut().zip(rgb) {
-            *out = (value + 0.5).floor().clamp(0.0, 255.0);
+            *out = (value + 0.5).floor().clamp(0.0, top);
         }
     }
 }
@@ -1985,17 +2708,87 @@ fn untransformed_rgb_jpeg(encoded: &[u8], info: &DicomImageInfo) -> Option<Vec<u
     Some(marked)
 }
 
-pub(crate) fn decode_dicom_impl(
+/// A JPEG 2000 frame taken out of its file, so several workers can decode it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct DicomJpeg2000Frame {
+    /// The file up to its Pixel Data, which says what the samples mean.
+    pub header: Vec<u8>,
+    pub codestream: Vec<u8>,
+}
+
+/// The codestream of a JPEG 2000 frame of at least `min_bytes`; None for
+/// smaller frames and every other transfer syntax. HTJ2K decodes so fast that
+/// splitting it is not worth it.
+pub(crate) fn dicom_jpeg2000_frame_impl(
     data: &[u8],
     frame_index: u32,
-) -> Result<ScientificParsed, DecodeError> {
+    min_bytes: usize,
+) -> Result<Option<DicomJpeg2000Frame>, DecodeError> {
+    let context = parse_dicom_context(data)?;
+    if data.len() - context.pixel_offset.min(data.len()) < min_bytes {
+        return Ok(None);
+    }
+    let info = dicom_image_info(&context, frame_index)?;
+    jpeg2000_frame(&context, &info, min_bytes)
+}
+
+pub(super) fn jpeg2000_frame(
+    context: &DicomContext,
+    info: &DicomImageInfo,
+    min_bytes: usize,
+) -> Result<Option<DicomJpeg2000Frame>, DecodeError> {
+    let codec = CompressedCodec::Jpeg2000;
+    let classic = ["1.2.840.10008.1.2.4.90", "1.2.840.10008.1.2.4.91"];
+    if context.encoding.compressed != Some(codec)
+        || !classic.contains(&context.transfer_syntax.as_str())
+    {
+        return Ok(None);
+    }
+    let codestream = encapsulated_frame_bytes(context, info, codec)?;
+    if codestream.len() < min_bytes {
+        return Ok(None);
+    }
+    Ok(Some(DicomJpeg2000Frame {
+        header: context.data[..context.pixel_offset].to_vec(),
+        codestream,
+    }))
+}
+
+/// The code blocks of a [`DicomJpeg2000Frame`], already entropy-decoded.
+pub(crate) struct Jpeg2000Shares<'a> {
+    pub(crate) codestream: &'a [u8],
+    pub(crate) coefficients: Vec<f32>,
+    pub(crate) part_lengths: &'a [usize],
+}
+
+pub(crate) fn decode_dicom_impl(data: &[u8], frame_index: u32) -> Result<DicomImage, DecodeError> {
+    decode_dicom_with(data, frame_index, None)
+}
+
+/// Decode a frame. With `shares`, `data` may end where the Pixel Data starts.
+pub(crate) fn decode_dicom_with(
+    data: &[u8],
+    frame_index: u32,
+    shares: Option<Jpeg2000Shares>,
+) -> Result<DicomImage, DecodeError> {
     // Deflated Explicit VR stores the dataset as one deflate stream; every
     // offset below is into the inflated form.
     let inflated = inflate_deflated_dataset(data);
     let data = inflated.as_deref().unwrap_or(data);
 
     let context = parse_dicom_context(data)?;
-    let info = dicom_image_info(&context)?;
+    let info = dicom_image_info(&context, frame_index)?;
+    let shown = info.frame;
+    decode_frame(context, info, shown, shares)
+}
+
+/// Decode frame `info.frame` of `context`, which is frame `shown` of the file.
+pub(super) fn decode_frame(
+    context: DicomContext,
+    mut info: DicomImageInfo,
+    shown: u32,
+    shares: Option<Jpeg2000Shares>,
+) -> Result<DicomImage, DecodeError> {
     let swapped = big_endian_ow_bytes(&context, &info);
     let context = match &swapped {
         Some(bytes) => DicomContext {
@@ -2004,17 +2797,32 @@ pub(crate) fn decode_dicom_impl(
         },
         None => context,
     };
-    let safe_frame = frame_index.min(info.frames.saturating_sub(1));
+    let realigned = right_aligned_frame(&context, &info);
+    let context = match &realigned {
+        Some(bytes) => DicomContext {
+            data: bytes,
+            ..context
+        },
+        None => context,
+    };
+    let safe_frame = info.frame;
 
     let sample_count = (info.columns as usize)
         .checked_mul(info.rows as usize)
         .and_then(|v| v.checked_mul(info.samples as usize))
         .ok_or_else(|| DecodeError::new("DICOM: dimensions overflow"))?;
-    // Full-precision samples where the f32 output rounds them: 32-bit
-    // integers and doubles of uncompressed frames, and their rescaled values.
+    // Full-precision samples where the f32 output rounds them: 32- and 64-bit
+    // integers and doubles, and their rescaled values.
     let mut exact = Vec::new();
+    let mut missing_rows = 0;
     let (output, photometric) = if let Some(codec) = context.encoding.compressed {
-        let bytes = decode_own_codec_frame(&context, &info, safe_frame, codec)?;
+        let mut bytes = decode_own_codec_frame(&context, &info, codec, shares, &mut missing_rows)?;
+        if info.bits_allocated == 1 {
+            // Unpacked to one sample per byte.
+            info.bits_allocated = 8;
+            info.bits_stored = 1;
+        }
+        right_align(&mut bytes, &info, true);
         let output =
             if let Some(output) = rescaled_samples(&info, &bytes, 0, sample_count, true, None) {
                 output
@@ -2032,7 +2840,9 @@ pub(crate) fn decode_dicom_impl(
                         info.signed,
                     )?);
                 }
-                rescale(&raw, &info)
+                let (output, full) = rescale_exactly(&raw, &info);
+                exact = full;
+                output
             };
         // Baseline JPEG stores colour as YCbCr and the decoder converts it, so
         // what comes back is RGB whatever the dataset declared. Every other
@@ -2068,12 +2878,8 @@ pub(crate) fn decode_dicom_impl(
             Some(output) => output,
             None => {
                 let raw = decode_native_frame(&context, &info, safe_frame)?;
-                let output = rescale(&raw, &info);
-                let full = raw
-                    .iter()
-                    .map(|&r| r * info.slope + info.intercept)
-                    .collect();
-                exact = crate::exact_if_rounded(full, &output);
+                let (output, full) = rescale_exactly(&raw, &info);
+                exact = full;
                 output
             }
         };
@@ -2083,9 +2889,14 @@ pub(crate) fn decode_dicom_impl(
     // Uncompressed, RLE and lossless-JPEG YBR_FULL carry no colour transform
     // of their own, so convert here as baseline JPEG's decoder already does.
     let (output, photometric) =
-        if photometric == "YBR_FULL" && info.samples == 3 && info.bits_allocated == 8 {
+        if photometric == "YBR_FULL" && info.samples == 3 && info.bits_allocated <= 16 {
+            let bits = if info.bits_allocated == 8 {
+                8
+            } else {
+                info.bits_stored.clamp(1, 16)
+            };
             let mut rgb = output;
-            ybr_full_to_rgb(&mut rgb);
+            ybr_full_to_rgb(&mut rgb, bits);
             (rgb, "RGB".to_string())
         } else {
             (output, photometric)
@@ -2098,7 +2909,13 @@ pub(crate) fn decode_dicom_impl(
     if let Some(entry) = fields.iter_mut().find(|(k, _)| k == "photometric") {
         entry.1 = JsonValue::Str(photometric.clone());
     }
-    fields.push(("frameIndex".to_string(), JsonValue::Num(safe_frame as f64)));
+    fields.push(("frameIndex".to_string(), JsonValue::Num(shown as f64)));
+    if missing_rows > 0 {
+        fields.push((
+            "decodeWarning".to_string(),
+            JsonValue::Str(crate::formats::ljpeg::cut_short(missing_rows, info.rows)),
+        ));
+    }
 
     // PALETTE COLOR indices are colour keys, not intensities: like TIFF and
     // PNG palettes they expand to RGB in the palette's own entry depth.
@@ -2113,7 +2930,28 @@ pub(crate) fn decode_dicom_impl(
             JsonValue::Num(palette.channels[0].len() as f64),
         ));
         let depth = palette.depth;
-        return Ok(ScientificParsed {
+        // In a segmentation the number is the data and the palette only its
+        // key, so the numbers go along for the readout and measurements.
+        let modality = context.tags.get(&0x0008_0060);
+        let modality = modality
+            .map(|el| ascii(context.data, el.offset, el.length as usize))
+            .unwrap_or_default();
+        let mut labels = Vec::new();
+        if trim_dicom_string(&modality) == "SEG" {
+            labels = output.iter().map(|&index| f64::from(index)).collect();
+            let little = context.encoding.little;
+            let names = context
+                .sequences
+                .get(&SEGMENTS)
+                .map(|&sequence| segment_names(context.data, sequence, little));
+            let mut names: Vec<_> = names.unwrap_or_default().into_iter().collect();
+            names.sort();
+            let names = names
+                .into_iter()
+                .map(|(number, name)| (number.to_string(), JsonValue::Str(name)));
+            fields.push(("labelNames".to_string(), JsonValue::Obj(names.collect())));
+        }
+        let image = ScientificParsed {
             width: info.columns,
             height: info.rows,
             channels: 3,
@@ -2125,11 +2963,16 @@ pub(crate) fn decode_dicom_impl(
             metadata_json: to_json_string(&JsonValue::Obj(fields)),
             data: apply_palette(&output, &palette),
             exact: Vec::new(),
+        };
+        return Ok(DicomImage {
+            image,
+            padding: None,
+            labels,
         });
     }
     let metadata_json = to_json_string(&JsonValue::Obj(fields));
 
-    Ok(ScientificParsed {
+    let image = ScientificParsed {
         width: info.columns,
         height: info.rows,
         channels: info.samples,
@@ -2141,6 +2984,11 @@ pub(crate) fn decode_dicom_impl(
         metadata_json,
         data: output,
         exact,
+    };
+    Ok(DicomImage {
+        image,
+        padding: info.padding,
+        labels: Vec::new(),
     })
 }
 
@@ -2357,8 +3205,12 @@ mod tests {
             signed,
             frames: 1,
             photometric: String::new(),
+            frame: 0,
             slope: 1.5,
             intercept: -3.25,
+            modality_lut: None,
+            high_shift: 0,
+            padding: None,
             bits_per_sample: bits,
             sample_format: 0,
             type_min: 0.0,
@@ -2384,6 +3236,7 @@ mod tests {
             },
             transfer_syntax: String::new(),
             tags: HashMap::new(),
+            sequences: HashMap::new(),
             pixel_tag: tag,
             pixel_offset: offset,
             pixel_length: length,
@@ -2646,7 +3499,7 @@ mod tests {
         implicit(0x0028_0100, &16u16.to_le_bytes());
         implicit(0x0028_0101, &16u16.to_le_bytes());
         implicit(0x7fe0_0010, &[1, 0, 0, 1]);
-        let parsed = decode_dicom_impl(&out, 0).unwrap();
+        let parsed = decode_dicom_impl(&out, 0).unwrap().image;
         assert_eq!(parsed.data, vec![1.0, 256.0]);
     }
 
@@ -2696,7 +3549,7 @@ mod tests {
         element(&mut out, 0x0028_0100, "US", &us(8));
         element(&mut out, 0x0028_0101, "US", &us(8));
         element(&mut out, 0x7fe0_0010, "OB", &[3, 4]);
-        let parsed = decode_dicom_impl(&out, 0).unwrap();
+        let parsed = decode_dicom_impl(&out, 0).unwrap().image;
         assert_eq!(parsed.data, vec![3.0, 4.0]);
     }
 
@@ -2726,11 +3579,11 @@ mod tests {
         element(&mut out, 0x0028_0101, "US", &us(1));
         // Frame 0 is bits 0..3 (1, 0, 1), frame 1 bits 3..6 (1, 1, 0).
         element(&mut out, 0x7fe0_0010, "OB", &[0b0001_1101, 0]);
-        let first = decode_dicom_impl(&out, 0).unwrap();
+        let first = decode_dicom_impl(&out, 0).unwrap().image;
         assert_eq!(first.data, vec![1.0, 0.0, 1.0]);
         assert_eq!((first.type_min, first.type_max), (0.0, 1.0));
         assert_eq!(
-            decode_dicom_impl(&out, 1).unwrap().data,
+            decode_dicom_impl(&out, 1).unwrap().image.data,
             vec![1.0, 1.0, 0.0]
         );
     }
@@ -2795,9 +3648,13 @@ mod tests {
     fn big_endian_ow_bytes_are_read_in_word_order() {
         // OW: each 16-bit word holds two samples, the first in its low byte,
         // which big-endian order writes second. OB bytes are already in order.
-        let ow = decode_dicom_impl(&big_endian_bytes_file("OW", 3, &[20, 10, 0, 30]), 0).unwrap();
+        let ow = decode_dicom_impl(&big_endian_bytes_file("OW", 3, &[20, 10, 0, 30]), 0)
+            .unwrap()
+            .image;
         assert_eq!(ow.data, vec![10.0, 20.0, 30.0]);
-        let ob = decode_dicom_impl(&big_endian_bytes_file("OB", 3, &[10, 20, 30, 0]), 0).unwrap();
+        let ob = decode_dicom_impl(&big_endian_bytes_file("OB", 3, &[10, 20, 30, 0]), 0)
+            .unwrap()
+            .image;
         assert_eq!(ob.data, vec![10.0, 20.0, 30.0]);
     }
 
@@ -2821,7 +3678,7 @@ mod tests {
                 (0x0028_1203, blue),
             ],
         );
-        let parsed = decode_dicom_impl(&file, 0).unwrap();
+        let parsed = decode_dicom_impl(&file, 0).unwrap().image;
         assert_eq!(parsed.channels, 3);
         assert_eq!(parsed.source_numeric_type, "uint16");
         assert_eq!(parsed.type_max, 65535.0);
@@ -2846,7 +3703,7 @@ mod tests {
                 (0x0028_1203, table),
             ],
         );
-        let parsed = decode_dicom_impl(&file, 0).unwrap();
+        let parsed = decode_dicom_impl(&file, 0).unwrap().image;
         assert_eq!(parsed.source_numeric_type, "uint8");
         assert_eq!(parsed.data[..3], [255.0, 255.0, 255.0]);
         assert_eq!(parsed.data[3], 254.0);
@@ -2867,7 +3724,7 @@ mod tests {
                 (0x0028_1223, segments),
             ],
         );
-        let parsed = decode_dicom_impl(&file, 0).unwrap();
+        let parsed = decode_dicom_impl(&file, 0).unwrap().image;
         let red: Vec<f32> = parsed.data.iter().step_by(3).copied().collect();
         assert_eq!(
             red,
@@ -2888,7 +3745,7 @@ mod tests {
                 (0x0028_1223, segments),
             ],
         );
-        let parsed = decode_dicom_impl(&file, 0).unwrap();
+        let parsed = decode_dicom_impl(&file, 0).unwrap().image;
         assert_eq!(parsed.channels, 1);
         assert_eq!(parsed.data, vec![0.0, 1.0]);
     }
@@ -2901,7 +3758,7 @@ mod tests {
         .iter()
         .map(|&v| v as f32)
         .collect();
-        ybr_full_to_rgb(&mut samples);
+        ybr_full_to_rgb(&mut samples, 8);
         let expected: Vec<f32> = [
             254, 0, 0, 0, 255, 1, 0, 0, 254, 128, 128, 128, 0, 135, 0, 255, 121, 255,
         ]
@@ -2909,5 +3766,264 @@ mod tests {
         .map(|&v| v as f32)
         .collect();
         assert_eq!(samples, expected);
+    }
+
+    /// One explicit little-endian element.
+    fn el(tag: u32, vr: &str, value: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&((tag >> 16) as u16).to_le_bytes());
+        out.extend_from_slice(&(tag as u16).to_le_bytes());
+        out.extend_from_slice(vr.as_bytes());
+        if is_long_vr(vr) {
+            out.extend_from_slice(&[0, 0]);
+            out.extend_from_slice(&(value.len() as u32).to_le_bytes());
+        } else {
+            out.extend_from_slice(&(value.len() as u16).to_le_bytes());
+        }
+        out.extend_from_slice(value);
+        out
+    }
+
+    fn item_of(content: &[u8]) -> Vec<u8> {
+        let mut out = vec![0xfe, 0xff, 0x00, 0xe0];
+        out.extend_from_slice(&(content.len() as u32).to_le_bytes());
+        out.extend_from_slice(content);
+        out
+    }
+
+    /// A 16-bit grey file of `rows` x 2 pixels with more elements in front.
+    fn grey_file(syntax: &str, rows: u16, extra: &[Vec<u8>], pixels: &[u8]) -> Vec<u8> {
+        let us = |v: u16| v.to_le_bytes().to_vec();
+        let mut out = vec![0u8; 128];
+        out.extend_from_slice(b"DICM");
+        out.extend(el(0x0002_0010, "UI", syntax.as_bytes()));
+        out.extend(extra.concat());
+        for (tag, value) in [
+            (0x0028_0002, 1),
+            (0x0028_0010, rows),
+            (0x0028_0011, 2),
+            (0x0028_0100, 16),
+            (0x0028_0101, 16),
+        ] {
+            out.extend(el(tag, "US", &us(value)));
+        }
+        out.extend_from_slice(pixels);
+        out
+    }
+
+    const EXPLICIT: &str = "1.2.840.10008.1.2.1";
+
+    #[test]
+    fn ultrasound_regions_give_a_spacing_only_when_they_agree_on_most_of_the_image() {
+        let region = |delta: f64, format: u16, rows: u32| {
+            item_of(
+                &[
+                    el(0x0018_6012, "US", &format.to_le_bytes()),
+                    el(0x0018_6018, "UL", &0u32.to_le_bytes()),
+                    el(0x0018_601a, "UL", &0u32.to_le_bytes()),
+                    el(0x0018_601c, "UL", &1u32.to_le_bytes()),
+                    el(0x0018_601e, "UL", &(rows - 1).to_le_bytes()),
+                    el(0x0018_6024, "US", &3u16.to_le_bytes()),
+                    el(0x0018_6026, "US", &3u16.to_le_bytes()),
+                    el(0x0018_602c, "FD", &delta.to_le_bytes()),
+                    el(0x0018_602e, "FD", &(-0.025f64).to_le_bytes()),
+                ]
+                .concat(),
+            )
+        };
+        let spacing = |regions: &[Vec<u8>]| {
+            let sequence = el(ULTRASOUND_REGIONS, "SQ", &regions.concat());
+            let pixels = el(PIXEL_DATA, "OW", &[0; 16]);
+            let json = decode_dicom_impl(&grey_file(EXPLICIT, 4, &[sequence], &pixels), 0)
+                .unwrap()
+                .image
+                .metadata_json;
+            let found = json.contains(r#""pixelSpacing":"0.25\\0.5""#);
+            assert_eq!(found, json.contains("pixelSpacing"), "{json}");
+            found
+        };
+        assert!(spacing(&[region(0.05, 1, 3)]));
+        assert!(spacing(&[region(0.05, 1, 2), region(0.05, 1, 2)]));
+        assert!(spacing(&[region(0.05, 1, 3), region(0.01, 3, 1)]));
+        // Two scales, a spectrum alone, and a small inset.
+        assert!(!spacing(&[region(0.05, 1, 2), region(0.04, 1, 2)]));
+        assert!(!spacing(&[region(0.05, 3, 4)]));
+        assert!(!spacing(&[region(0.05, 1, 1)]));
+    }
+
+    #[test]
+    fn a_film_says_how_fast_it_plays() {
+        let rate = |frames: &str, extra: &[Vec<u8>]| {
+            let mut elements = extra.to_vec();
+            elements.push(el(0x0028_0008, "IS", frames.as_bytes()));
+            let pixels = el(PIXEL_DATA, "OW", &[0; 32]);
+            let json = decode_dicom_impl(&grey_file(EXPLICIT, 4, &elements, &pixels), 0)
+                .unwrap()
+                .image
+                .metadata_json;
+            let at = json.find(r#""frameRate":"#)?;
+            json[at + 12..]
+                .split([',', '}'])
+                .next()?
+                .parse::<f64>()
+                .ok()
+        };
+        let time = el(0x0018_1063, "DS", b"40");
+        let cine = el(0x0018_0040, "IS", b"15");
+        assert_eq!(rate("2 ", std::slice::from_ref(&time)), Some(25.0));
+        assert_eq!(rate("2 ", &[cine, time.clone()]), Some(15.0));
+        assert_eq!(rate("2 ", &[]), None);
+        assert_eq!(rate("1 ", &[time]), None);
+    }
+
+    /// The frame layout of a file whose frames hold `content`, as JSON.
+    fn layout(content: &[Vec<u8>], extra: &[Vec<u8>]) -> Option<String> {
+        let frames: Vec<u8> = content.iter().flat_map(|c| item_of(c)).collect();
+        let count = format!("{:<4}", content.len());
+        let mut extra = extra.to_vec();
+        extra.push(el(0x0028_0008, "IS", count.as_bytes()));
+        extra.push(el(FRAME_GROUPS, "SQ", &frames));
+        let pixels = el(PIXEL_DATA, "OW", &vec![0; 8 * content.len()]);
+        let json = decode_dicom_impl(&grey_file(EXPLICIT, 2, &extra, &pixels), 0)
+            .unwrap()
+            .image
+            .metadata_json;
+        let start = json.find(r#""frameLayout":"#)? + 14;
+        let end = start + json[start..].find('}')? + 1;
+        Some(json[start..end].to_string())
+    }
+
+    fn position(z: f64) -> Vec<u8> {
+        let text = format!("{:<14}", format!("0\\0\\{z}"));
+        let position = el(0x0020_0032, "DS", text.as_bytes());
+        let axial = el(0x0020_0037, "DS", b"1\\0\\0\\0\\1\\0 ");
+        [
+            el(0x0020_9113, "SQ", &item_of(&position)),
+            el(0x0020_9116, "SQ", &item_of(&axial)),
+        ]
+        .concat()
+    }
+
+    #[test]
+    fn frames_are_ordered_by_position() {
+        let at = |positions: &[f64]| {
+            let content: Vec<_> = positions.iter().map(|&z| position(z)).collect();
+            layout(&content, &[])
+        };
+        assert_eq!(at(&[0.0, 2.0, 4.0, 6.0]), None);
+        assert_eq!(
+            at(&[6.0, 0.0, 4.0, 2.0]).unwrap(),
+            r#"{"groups":[""],"frames":[[0,3,0],[0,0,0],[0,2,0],[0,1,0]]}"#
+        );
+        // Without positions the stored order stays.
+        assert_eq!(layout(&[vec![], vec![], vec![]], &[]), None);
+    }
+
+    #[test]
+    fn repeated_slices_get_an_axis_of_what_differs() {
+        let weighted = |z: f64, b: f64| {
+            let value = el(0x0018_9087, "FD", &b.to_le_bytes());
+            let diffusion = el(0x0018_9117, "SQ", &item_of(&value));
+            [diffusion, position(z)].concat()
+        };
+        let content = [
+            weighted(0.0, 1000.0),
+            weighted(0.0, 0.0),
+            weighted(3.0, 1000.0),
+            weighted(3.0, 0.0),
+        ];
+        assert_eq!(
+            layout(&content, &[]).unwrap(),
+            r#"{"groups":[""],"frames":[[0,0,1],[0,0,0],[0,1,1],[0,1,0]],"repeat":"b-value","repeatValues":["0","1000"]}"#
+        );
+        let same = [position(0.0), position(0.0), position(3.0)];
+        assert_eq!(
+            layout(&same, &[]).unwrap(),
+            r#"{"groups":[""],"frames":[[0,0,0],[0,0,1],[0,1,0]],"repeat":"Repetition"}"#
+        );
+    }
+
+    #[test]
+    fn segments_are_groups_with_their_names() {
+        let segment = |number: u16, z: f64| {
+            let reference = el(0x0062_000b, "US", &number.to_le_bytes());
+            let identification = el(0x0062_000a, "SQ", &item_of(&reference));
+            [position(z), identification].concat()
+        };
+        let described = |number: u16, name: &str| {
+            let number = el(0x0062_0004, "US", &number.to_le_bytes());
+            item_of(&[number, el(0x0062_0005, "LO", name.as_bytes())].concat())
+        };
+        let names = [described(1, "Liver "), described(2, "Tumor ")].concat();
+        let content = [segment(2, 3.0), segment(1, 0.0), segment(1, 3.0)];
+        assert_eq!(
+            layout(&content, &[el(SEGMENTS, "SQ", &names)]).unwrap(),
+            r#"{"groups":["1: Liver","2: Tumor"],"frames":[[1,0,0],[0,0,0],[0,1,0]]}"#
+        );
+    }
+
+    #[test]
+    fn padding_is_left_out_of_the_range_only() {
+        let extra = [
+            el(0x0008_0060, "CS", b"PT"),
+            el(0x0028_0120, "US", &7u16.to_le_bytes()),
+            el(0x0028_1052, "DS", b"0 "),
+            el(0x0028_1053, "DS", b"2 "),
+            el(0x0054_1001, "CS", b"BQML"),
+        ];
+        let pixels = |v: [u16; 4]| el(PIXEL_DATA, "OW", &words(&v));
+        let read =
+            |v| crate::decode_dicom_fast(&grey_file(EXPLICIT, 2, &extra, &pixels(v)), 0).unwrap();
+        let decoded = read([7, 100, 50, 7]);
+        assert_eq!(decoded.data_f32, vec![14.0, 200.0, 100.0, 14.0]);
+        assert_eq!((decoded.data_min, decoded.data_max), (100.0, 200.0));
+        assert!(decoded
+            .metadata_json
+            .contains(r#""unit":"Bq/ml","paddingMin":14"#));
+        // Nothing but padding keeps its own range.
+        let blank = read([7; 4]);
+        assert_eq!((blank.data_min, blank.data_max), (14.0, 14.0));
+    }
+
+    #[test]
+    fn a_file_that_ends_early_still_shows_its_whole_frames() {
+        let pack = |frame: [u8; 4]| {
+            // RLE: two segments of two literal bytes each.
+            let mut out = vec![0u8; 64];
+            out[0] = 2;
+            out[4] = 64;
+            out[8] = 67;
+            out.extend_from_slice(&[1, frame[0], frame[1], 1, frame[2], frame[3]]);
+            item_of(&out)
+        };
+        let mut pixels = el(PIXEL_DATA, "OB", &[]);
+        let length = pixels.len() - 4;
+        pixels[length..].fill(0xff);
+        pixels.extend(item_of(&[]));
+        for frame in [[0, 0, 1, 2], [0, 0, 3, 4], [0, 0, 5, 6]] {
+            pixels.extend(pack(frame));
+        }
+        let frames = [el(0x0028_0008, "IS", b"3 ")];
+        let file = grey_file("1.2.840.10008.1.2.5\0", 1, &frames, &pixels);
+        let whole = |frame| decode_dicom_impl(&file, frame).unwrap().image.data;
+        assert_eq!((whole(0), whole(2)), (vec![1.0, 2.0], vec![5.0, 6.0]));
+        let cut = &file[..file.len() - 3];
+        assert_eq!(decode_dicom_impl(cut, 1).unwrap().image.data, [3.0, 4.0]);
+        let error = decode_dicom_impl(cut, 2).err().unwrap().to_string();
+        assert!(error.contains("frame 3 of 3 is incomplete"), "{error}");
+    }
+
+    #[test]
+    fn files_without_an_image_say_what_they_are() {
+        let named = |class: &str| {
+            let mut file = vec![0u8; 128];
+            file.extend_from_slice(b"DICM");
+            file.extend(el(0x0002_0010, "UI", EXPLICIT.as_bytes()));
+            file.extend(el(0x0008_0016, "UI", class.as_bytes()));
+            decode_dicom_impl(&file, 0).err().unwrap().to_string()
+        };
+        assert!(named("1.2.840.10008.5.1.4.1.1.104.1").contains("Encapsulated PDF"));
+        assert!(named("1.2.840.10008.1.3.10").contains("DICOMDIR"));
+        assert!(named("1.2.3").contains("no Pixel Data"));
     }
 }

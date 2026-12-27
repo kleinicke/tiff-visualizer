@@ -279,6 +279,86 @@ async function integerPreviews(wasm) {
  }
 }
 
+// Every other gray sample type previews as floats, with the range of the whole
+// image, and a region keeps the stored values that a float32 would round.
+async function wideSamplePreviews(wasm) {
+ const { wideTiff } = require('./lib/wide-tiff.js');
+ const { takeTiffRegion } = await import('../out/media/modules/wasm-decoders.js');
+ const { tryParallelTiffPreview } = await import('../out/media/modules/strip-parallel-decode.js');
+ const kinds = [
+  [2, 8, 'setInt8', -128, 127], [2, 16, 'setInt16', -32768, 32767],
+  [2, 32, 'setInt32', -2147483647, 2147483647], [1, 32, 'setUint32', 0, 4294967295],
+  [3, 64, 'setFloat64', -1234567.891, 98765.4321],
+ ];
+ for (const [format, bits, setter, low, high] of kinds) {
+  const sample = (x, y) => x === 7 && y === 1 ? high : x === 9 && y === 2 ? low : (x * 17 + y * 79) % 101 + (format === 1 ? 0 : -50);
+  const encoder = { format, sample, write: (view, at, value, le) => view[setter](at, value, le) };
+  for (const [compressed, le] of [[false, true], [true, false]]) {
+   const name = `format ${format}, ${bits} bits, ${compressed ? 'compressed big' : 'raw little'} endian`;
+   const { bytes } = wideTiff(bits, compressed, le, 32769, 97, encoder);
+   const reduction = wasm.tiff_preview_reduction(bytes);
+   assert.equal(reduction, 16, name);
+   const preview = await tryParallelTiffPreview(Uint8Array.from(bytes).buffer, wasm);
+   assert.ok(preview?.data instanceof Float32Array, name);
+   assert.deepEqual([preview.sampleFormat, preview.bitsPerSample], [format, bits]);
+   assert.deepEqual([preview.min, preview.max], [Math.fround(low), Math.fround(high)], name);
+   assert.equal(preview.data.length, preview.width * preview.height);
+   assert.ok(preview.data.every((v, i) => v === sample(i % preview.width * 16, Math.floor(i / preview.width) * 16)), name);
+   const serial = wasm.decode_tiff_preview(bytes);
+   assert.deepEqual(serial.take_data_as_f32(), preview.data, name);
+   serial.free();
+   const region = takeTiffRegion(wasm.decode_tiff_region(bytes, 0, 6, 1, 4, 2));
+   assert.equal((region.exactData ?? region.data)[1], high, name);
+   assert.equal((region.exactData ?? region.data)[7], low, name);
+   assert.equal(!!region.exactData, bits >= 32, name);
+   assert.equal(region.data[1], Math.fround(high));
+  }
+ }
+}
+
+// WhiteIsZero keeps its stored values and only says so; palette indices show
+// their colours, never a mix of neighbouring classes.
+async function classAndInvertedPreviews(wasm) {
+ const { wideTiff } = require('./lib/wide-tiff.js');
+ const { takeTiffRegion } = await import('../out/media/modules/wasm-decoders.js');
+ const { tryParallelTiffPreview, tryParallelTiffDetail } = await import('../out/media/modules/strip-parallel-decode.js');
+ for (const [compressed, le] of [[false, true], [true, false]]) {
+  for (const bits of [8, 16]) {
+   const { bytes, sample, max } = wideTiff(bits, compressed, le, 32769, 97, { photometric: 0 });
+   const source = Uint8Array.from(bytes).buffer;
+   const preview = await tryParallelTiffPreview(source, wasm);
+   assert.equal(preview.photometricInterpretation, 0);
+   assert.deepEqual([preview.min, preview.max], [0, max]);
+   assert.ok(preview.data.every((v, i) => v === sample(i % preview.width * 16, Math.floor(i / preview.width) * 16)));
+   const detail = await tryParallelTiffDetail(source, wasm, { x: 7, y: 1, width: 3, height: 1 });
+   assert.deepEqual(detail.data, Float32Array.from([0, 1, 2], i => sample(7 + i, 1)));
+   const whole = wasm.decode_tiff(bytes);
+   assert.equal(whole.photometric_interpretation, 0);
+   whole.free();
+  }
+  for (const bits of [8, 16]) {
+   const color = index => [index * 3 % 256, 255 - index, index * 7 % 256];
+   const palette = [0, 1, 2].flatMap(plane => Array.from({ length: 2 ** bits }, (_, i) => color(i % 256)[plane] * 257));
+   const { bytes, sample } = wideTiff(bits, compressed, le, 32769, 97, { photometric: 3, palette });
+   assert.equal(wasm.tiff_preview_reduction(bytes), 16);
+   assert.equal(await tryParallelTiffPreview(Uint8Array.from(bytes).buffer, wasm), null, 'indices are looked up in one worker');
+   const preview = wasm.decode_tiff_preview(bytes);
+   assert.deepEqual([preview.channels, preview.bits_per_sample, preview.photometric_interpretation], [3, 8, 2]);
+   const width = preview.width;
+   const pixels = preview.take_data_as_u8();
+   assert.equal(pixels.length, width * preview.height * 3);
+   assert.ok(pixels.every((v, i) => {
+    const pixel = Math.floor(i / 3);
+    return v === color(sample(pixel % width * 16, Math.floor(pixel / width) * 16) % 256)[i % 3];
+   }), `${bits}-bit palette`);
+   preview.free();
+   const region = takeTiffRegion(wasm.decode_tiff_region(bytes, 0, 32767, 95, 9, 9));
+   assert.deepEqual([region.width, region.height, region.channels, region.bitsPerSample], [2, 2, 3, 8]);
+   assert.deepEqual([...region.data], [[32767, 95], [32768, 95], [32767, 96], [32768, 96]].flatMap(([x, y]) => color(sample(x, y) % 256)));
+  }
+ }
+}
+
 // Uncompressed tiles stored in order: one band per tile row, padding cropped,
 // extrema off the preview grid, and detail reads across tile boundaries.
 async function tiledRawPreview(wasm) {
@@ -377,6 +457,8 @@ async function main() {
  await integerPreviews(wasm);
  await rawPreview(wasm, memory);
  await tiledRawPreview(wasm);
+ await wideSamplePreviews(wasm);
+ await classAndInvertedPreviews(wasm);
  const file = 'test-samples/large/preview_pool_f32.tif';
  const bytes = new Uint8Array(fs.readFileSync(file));
  assert.ok(wasm.tiff_preview_reduction(bytes) > 0, `${file}: no bounded preview route`);

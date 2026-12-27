@@ -1,3 +1,4 @@
+import { paddedSampleText } from './number-text.js';
 import { imageRaster, retainedBytes, type ActiveImage, type DecodedSnapshot } from './active-image.js';
 "use strict";
 import { NormalizationHelper, ImageRenderer, ImageStatsCalculator } from './normalization-helper.js';
@@ -9,7 +10,8 @@ import type { ImageSettings } from './settings-manager.js';
 import type { SettingsManager } from './settings-manager.js';
 import type { TagEntry } from './tiff-tag-utils.js';
 import type { DeferredRenderOptions, RenderOptions, Stats } from './types.js';
-import { loadParseExr } from './lazy-vendor-loader.js';
+import { incompleteImage, incompleteImageText, reportIncompleteImage } from './incomplete-image.js';
+import { decodeExrLocal } from './main-thread-decode.js';
 import { tryParallelExrDecode } from './exr-parallel-decode.js';
 
 type VsCodeApi = { postMessage: (msg: any) => any };
@@ -19,7 +21,7 @@ type VsCodeApi = { postMessage: (msg: any) => any };
  * - width, height
  * - data: Float32Array | Uint16Array
  * - channels: 1 (grayscale), 3 (RGB), or 4 (RGBA)
- * - type: Float type (1015 = Float32, 1016 = Float16)
+ * - type: the file's sample type (1014 = uint32, 1015 = float32, 1016 = float16)
  * - format: Color format (1023 = RGBA, 1028 = Red/Grayscale)
  */
 interface ExrImageData {
@@ -30,8 +32,9 @@ interface ExrImageData {
 	type: number;
 	format: number;
 	isFloat: boolean;
+	/** The samples of an integer image with values that `data` rounds. */
+	exactData?: Uint32Array;
 	channelNames: string[];
-	flipY: boolean;
 	/**
 	 * RGB without an alpha channel, stored as three samples per pixel. The
 	 * viewer still shows the opaque alpha it always reported, so the readout,
@@ -40,10 +43,17 @@ interface ExrImageData {
 	impliedAlpha: boolean;
 }
 
+/** Three.js's codes for the sample types, which the decoder reports. */
+const UINT_TYPE = 1014;
+const HALF_TYPE = 1016;
+
+function sampleTypeName(type: number | undefined): 'uint32' | 'float16' | 'float32' {
+	return type === UINT_TYPE ? 'uint32' : type === HALF_TYPE ? 'float16' : 'float32';
+}
+
 /**
  * EXR Processor Module
  * Handles OpenEXR image processing, normalization, and HDR tone mapping
- * Uses parse-exr library for EXR file parsing
  */
 export class ExrProcessor {
   captureDecoded(): DecodedSnapshot | null {
@@ -84,11 +94,15 @@ export class ExrProcessor {
   }
 
   get activeImage(): ActiveImage {
-      return { stats: this._cachedStats, histogram: this._lastRenderHistogram, raster: imageRaster(this.rawExrData, { isFloat: true, typeMax: 1, sourceNumericType: this.rawExrData?.type === 1016 ? 'float16' : 'float32' }),
+      const raw = this.rawExrData;
+      return { stats: this._cachedStats, histogram: this._lastRenderHistogram, raster: imageRaster(raw && { ...raw, data: raw.exactData ?? raw.data }, { isFloat: true, typeMax: 1, sourceNumericType: sampleTypeName(raw?.type) }),
+          // Integers are drawn through the float path as well.
+          display: raw ? { channels: raw.channels, isFloat: true } : undefined,
           readPixel: (x, y) => {
               const values = this.getPixelValue(x, y);
-              return values ? Array.from(values, (v: number, i) => `${i === 3 && values.length === 4 ? 'α:' : ''}${v.toFixed(6)}`).join(' ') : '';
-          }, pixelDisplay: 'float', impliedAlpha: this.rawExrData?.impliedAlpha ? 1 : undefined };
+              const text = raw?.type === UINT_TYPE ? String : paddedSampleText;
+              return values ? Array.from(values, (v: number, i) => `${i === 3 && values.length === 4 ? 'α:' : ''}${text(v)}`).join(' ') : '';
+          }, pixelDisplay: 'float', impliedAlpha: raw?.impliedAlpha ? 1 : undefined };
   }
 
 	settingsManager: SettingsManager;
@@ -98,8 +112,7 @@ export class ExrProcessor {
 	/**
 	 * The Rust decoder's "Channels" selector (`selectors` / `selectedIndices`,
 	 * the contract CZI/ND2/LIF/SDT share): the default display first, then
-	 * each other layer or channel of the file. Empty from the parse-exr
-	 * fallback, which only shows the default display.
+	 * each other layer or channel of the file.
 	 */
 	metadata: Record<string, any> = {};
 	/**
@@ -123,6 +136,11 @@ export class ExrProcessor {
 	_pendingRenderData: any;
 	_isInitialLoad: boolean;
 	_cachedStats: Stats | undefined;
+	/**
+	 * The shown image's range is known but the host has not been told yet: the
+	 * decoder supplies it, so no scan in this processor would report it.
+	 */
+	_statsUnreported = false;
 	_lastRenderHistogram: any;
 	_lastRenderUsedWebGL: boolean;
 	_webglRenderer: WebGL2FloatRenderer;
@@ -177,20 +195,14 @@ export class ExrProcessor {
 		// when that file has it.
 		const picked = options.indices?.Channels !== undefined;
 		const channelLabel = picked ? '' : this.preferredChannelLabel;
-		// The parse-exr fallback has no bounds checks and can loop forever on a
-		// cut or corrupt file, so it only runs for what the Rust decoder does
-		// not support, not for a file it found damaged.
+		// The local fallback is the same decoder: a file the worker found
+		// damaged is damaged there too.
 		const decodeOptions = { channelGroup, channelLabel, skipLocalWhenDamaged: true };
 		try {
 			this._lastDecodeInfo = null;
 			// Invalidate stats cache for new image
 			this._cachedStats = undefined;
 
-			// Parse EXR using parse-exr library — in the decode worker when
-			// available (same vendored build), locally otherwise.
-			// Use FloatType (1015) to get Float32Array with decoded float values
-			// HalfFloatType (1016) returns Uint16Array with raw bytes which need decoding
-			const FloatType = 1015;
 			// The page bootstrap's speculative decode shows the default group.
 			const speculative = channelGroup === 0 && !channelLabel
 				? await DecodeWorkerClient.takeSpeculativeDecode(src, loadSignal, 'exr')
@@ -226,18 +238,11 @@ export class ExrProcessor {
 						if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
 					}
 					// HTJ2K files (OpenEXR 3.4+) need the codec module's JPEG 2000
-					// decoder; the core reports that and they decode on the main
-					// thread with the same Rust EXR reader.
+					// decoder; the worker asks for it and uses the same Rust EXR
+					// reader. The main thread does so only if that fails.
 					exrResult = await DecodeWorkerClient.decodeWithFallback(
-						this.decodeWorker, 'exr', buffer, src, loadSignal,
-						async (b, localOptions) => localOptions?.externalCodec
-							? decodeExrWithCodecModule(b, localOptions)
-							: (await loadParseExr())(b, FloatType),
-						decodeOptions);
+						this.decodeWorker, 'exr', buffer, src, loadSignal, decodeExrLocal, decodeOptions);
 				}
-			}
-			if (exrResult.wasmFallbackReason) {
-				console.warn('[ExrProcessor] Rust EXR decoder fell back to parse-exr:', exrResult.wasmFallbackReason);
 			}
 			if (exrResult.decodedWith) {
 				const decodeTimings = Array.isArray(exrResult.decodeTimings) ? exrResult.decodeTimings : [];
@@ -249,7 +254,6 @@ export class ExrProcessor {
 			}
 
 			const { width, height, data, format, type, channelNames, displayedChannels } = exrResult;
-			const flipY = exrResult.flipY !== false;
 			this._lastAllTags = parseAllTagsJson(exrResult.allTagsJson);
 			this.metadata = exrResult.metadata && typeof exrResult.metadata === 'object' ? exrResult.metadata : {};
 			if (picked) {
@@ -295,18 +299,20 @@ export class ExrProcessor {
 				? { min: decoded.stats.min, max: decoded.stats.max }
 				: undefined;
 			this._cachedStats = decodedStats;
+			// A comparison peer reports nothing (see channelChange below).
+			this._statsUnreported = this._isInitialLoad || options.indices !== undefined;
 
 			// Store raw EXR data for pixel inspection and re-rendering
 			this.rawExrData = {
 				width,
 				height,
 				data: data, // Float32Array or Uint16Array
+				...(exrResult.exactData instanceof Uint32Array ? { exactData: exrResult.exactData } : {}),
 				channels,
-				type, // 1015 = Float32, 1016 = HalfFloat
+				type,
 				format,
 				isFloat: true, // EXR is always floating point
 				channelNames: channelNames || [], // Original EXR channel names
-				flipY,
 				impliedAlpha
 			};
 
@@ -320,6 +326,7 @@ export class ExrProcessor {
 			}
 			if (this.vscode && this._isInitialLoad) {
 				this.vscode.postMessage({ type: 'formatInfo', value: this._formatInfo(width, height, shownChannels, type, channelNames, displayedChannels, true) });
+				reportIncompleteImage(this.vscode, exrResult.incomplete);
 
 				// Store pending render data - will render when settings are updated
 				this._pendingRenderData = { width, height, data, channels, type, format };
@@ -351,6 +358,31 @@ export class ExrProcessor {
 		}
 	}
 
+	/** The Metadata panel's summary; every header attribute is listed below it. */
+	metadataFields(): Record<string, string> {
+		const raw = this.rawExrData;
+		if (!raw) { return {}; }
+		const attribute = (name: string) => String(this._lastAllTags.find(tag => tag.name === name)?.value ?? '');
+		const fields: Record<string, string> = {
+			'Dimensions': `${raw.width} x ${raw.height}`,
+			'Channels': String(raw.impliedAlpha ? 4 : raw.channels),
+			'Channel Names': raw.channelNames.join(', ') || 'n/a',
+			'Precision': raw.type === HALF_TYPE ? 'half (float16)' : sampleTypeName(raw.type),
+		};
+		const incomplete = incompleteImage(this.metadata.incomplete);
+		if (incomplete) { fields['Incomplete'] = incompleteImageText(incomplete); }
+		if (attribute('compression')) { fields['Compression'] = attribute('compression'); }
+		// Said only where the image is not simply the whole picture.
+		const dataWindow = attribute('dataWindow');
+		const displayWindow = attribute('displayWindow');
+		if (dataWindow && dataWindow !== displayWindow) { fields['Data Window'] = `${dataWindow} in ${displayWindow}`; }
+		const aspect = attribute('pixelAspectRatio');
+		if (aspect && aspect !== '1') { fields['Pixel Aspect Ratio'] = `${aspect} (shown with square pixels)`; }
+		const primaries = attribute('chromaticities');
+		if (primaries && !primaries.startsWith('Rec. 709')) { fields['Primaries'] = `${primaries.replace(/: .*/, '')} (shown without conversion)`; }
+		return fields;
+	}
+
 	/** The `formatInfo` the host's status bar and per-format settings read. */
 	_formatInfo(width: number, height: number, channels: number, type: number, channelNames: string[] | undefined, displayedChannels: string[] | undefined, isInitialLoad: boolean) {
 		return {
@@ -358,9 +390,11 @@ export class ExrProcessor {
 			height,
 			channels,
 			samplesPerPixel: channels,
-			bitsPerSample: type === 1016 ? 16 : 32,
-			sampleFormat: 3,
-			dataType: type === 1016 ? 'float16' : 'float32',
+			bitsPerSample: type === HALF_TYPE ? 16 : 32,
+			sampleFormat: type === UINT_TYPE ? 1 : 3,
+			dataType: sampleTypeName(type),
+			// Integers are drawn through the float path, black at 0 and white at 1.
+			...(type === UINT_TYPE ? { floatCarrier: true, typeMin: 0, typeMax: 1 } : {}),
 			isHdr: true,
 			formatLabel: 'EXR',
 			formatType: 'exr-float', // For per-format settings
@@ -380,7 +414,7 @@ export class ExrProcessor {
 			throw new Error('No EXR data loaded');
 		}
 
-		const { width, height, data, channels, flipY, impliedAlpha } = this.rawExrData;
+		const { width, height, data, channels, impliedAlpha } = this.rawExrData;
 		const isGammaMode = settings.normalization?.gammaMode || false;
 
 		// Calculate stats if needed (for auto-normalize or just to have them)
@@ -388,9 +422,12 @@ export class ExrProcessor {
 		if (!stats && NormalizationHelper.needsStats(settings)) {
 			stats = ImageStatsCalculator.calculateFloatStats(data as Float32Array, width, height, channels);
 			this._cachedStats = stats;
-
+			this._statsUnreported = true;
+		}
+		if (stats && this._statsUnreported && NormalizationHelper.needsStats(settings)) {
+			this._statsUnreported = false;
 			// Send stats to VS Code for status bar display
-			if (this.vscode && stats) {
+			if (this.vscode) {
 				this.vscode.postMessage({ type: 'stats', value: stats });
 			}
 
@@ -426,8 +463,7 @@ export class ExrProcessor {
 				alphaMax: channels === 4 || impliedAlpha ? 1.0 : undefined,
 				settings,
 				nanColor,
-				channels,
-				flipY
+				channels
 			});
 			if (rendered) {
 				this._lastRenderUsedWebGL = true;
@@ -438,7 +474,6 @@ export class ExrProcessor {
 		// Create options object
 		const options: RenderOptions = {
 			nanColor: nanColor,
-			flipY,
 			collectHistogram: renderOptions.collectHistogram === true
 		};
 
@@ -464,11 +499,11 @@ export class ExrProcessor {
 	getPixelValue(x: number, y: number): number[] | null {
 		if (!this.rawExrData) return null;
 
-		const { width, height, data, channels } = this.rawExrData;
+		const { width, height, channels } = this.rawExrData;
+		const data = this.rawExrData.exactData ?? this.rawExrData.data;
 		if (x < 0 || x >= width || y < 0 || y >= height) return null;
 
-		const flippedY = this.rawExrData.flipY ? height - 1 - y : y;
-		const dataIndex = (flippedY * width + x) * channels;
+		const dataIndex = (y * width + x) * channels;
 		const values: number[] = [];
 		for (let i = 0; i < channels; i++) {
 			values.push(data[dataIndex + i]);
@@ -494,12 +529,4 @@ export class ExrProcessor {
 		}
 		return null;
 	}
-}
-
-/** An EXR whose chunks need a heavy codec (HTJ2K), decoded by the codec module. */
-async function decodeExrWithCodecModule(buffer: ArrayBuffer, options: Record<string, any>) {
-	// Literal dynamic imports keep the codec module's glue in its own chunk.
-	const { initCodecDecoder } = await import('./codec-wasm-wrapper.js');
-	const { decodeNonTiffWithCodecModule } = await import('./codec-fallback.js');
-	return decodeNonTiffWithCodecModule(await initCodecDecoder(), 'exr', buffer, options, 'main');
 }

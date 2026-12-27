@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { gzipSync } from 'node:zlib';
 
 /** A 2x2 float32 FITS cube with `planes` planes; plane p holds 10p + 1. */
 function fitsCube(planes: number): Buffer {
@@ -98,4 +99,135 @@ test('a tile-compressed FITS cube steps through its planes', async ({ page }) =>
     await slider.fill(String(p)); await slider.dispatchEvent('input');
     await expect.poll(() => pixel(page)).toEqual([expected(p)]);
   }
+});
+
+/** Count the reads of picked files and the bytes each decode request sends. */
+async function countReads(page: Page) {
+  await page.addInitScript(() => {
+    (window as any).__reads = 0; (window as any).__sent = [];
+    const readAsArrayBuffer = FileReader.prototype.readAsArrayBuffer;
+    FileReader.prototype.readAsArrayBuffer = function (blob: Blob) { (window as any).__reads++; return readAsArrayBuffer.call(this, blob); };
+    const arrayBuffer = Blob.prototype.arrayBuffer;
+    Blob.prototype.arrayBuffer = function () { if (this instanceof File) (window as any).__reads++; return arrayBuffer.call(this); };
+    const fetch = window.fetch;
+    window.fetch = function (input: RequestInfo | URL, init?: RequestInit) {
+      if (String(input instanceof Request ? input.url : input).startsWith('blob:')) (window as any).__reads++;
+      return fetch.call(this, input, init);
+    };
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (this: Worker, message: any, ...rest: any[]) {
+      if (message?.format === 'fits') (window as any).__sent.push(message.buffer.byteLength);
+      return (post as any).call(this, message, ...rest);
+    } as any;
+  });
+}
+
+// Every step used to read the complete cube again. The small cube is the
+// hard case: its plane nearly fills the file, so the raster could be written
+// over the source the worker keeps.
+test('stepping through a FITS cube reads the file once', async ({ page }) => {
+  await countReads(page);
+  await page.goto('/');
+  const file = fitsCube(3);
+  await page.locator('#web-file-input').setInputFiles({ name: 'cube.fits', mimeType: 'application/octet-stream', buffer: file });
+  await expect(page.locator('body')).toHaveClass(/ready/);
+  await expect.poll(() => pixel(page)).toEqual([1]);
+  const reads = await page.evaluate(() => (window as any).__reads);
+  const slider = page.locator('.dataset-overlay input[type=range]');
+  for (const plane of [2, 1, 0, 2]) {
+    await slider.fill(String(plane)); await slider.dispatchEvent('input');
+    await expect.poll(() => pixel(page)).toEqual([10 * plane + 1]);
+  }
+  expect(await page.evaluate(() => (window as any).__reads)).toBe(reads);
+  const sent: number[] = await page.evaluate(() => (window as any).__sent);
+  expect(sent[0]).toBe(file.length);
+  expect(sent.length).toBeGreaterThanOrEqual(5);
+  expect(sent.slice(1).every(bytes => bytes === 0)).toBe(true);
+});
+
+// The worker keeps one file. When another took its place, returning to the
+// cube sends it again rather than decoding it on the page's thread.
+test('a FITS cube the worker let go is read again into the worker', async ({ page }) => {
+  await countReads(page);
+  await page.goto('/');
+  const logs: string[] = [];
+  page.on('console', message => logs.push(message.text()));
+  const first = fitsCube(3), second = fitsCube(4);
+  await page.locator('#web-file-input').setInputFiles([
+    { name: 'a.fits', mimeType: 'application/octet-stream', buffer: first },
+    { name: 'b.fits', mimeType: 'application/octet-stream', buffer: second },
+  ]);
+  await expect(page.locator('body')).toHaveClass(/ready/);
+  await expect(page.locator('.dataset-overlay input[type=range]')).toHaveAttribute('max', '2');
+  await page.getByRole('tab', { name: 'b.fits' }).click();
+  await expect(page.locator('.dataset-overlay input[type=range]')).toHaveAttribute('max', '3');
+  await page.getByRole('tab', { name: 'a.fits' }).click();
+  await expect(page.locator('.dataset-overlay input[type=range]')).toHaveAttribute('max', '2');
+  const slider = page.locator('.dataset-overlay input[type=range]');
+  await slider.fill('2'); await slider.dispatchEvent('input');
+  await expect.poll(() => pixel(page)).toEqual([21]);
+  expect(logs.filter(line => /decoding locally/.test(line))).toEqual([]);
+});
+
+const block = (cards: string[], data = Buffer.alloc(0)) => {
+  const text = [...cards, 'END'].map(card => card.padEnd(80)).join('');
+  const pad = (length: number) => Math.ceil(length / 2880) * 2880;
+  return Buffer.concat([Buffer.from(text.padEnd(pad(text.length)), 'latin1'), data, Buffer.alloc(pad(data.length) - data.length)]);
+};
+const card = (key: string, value: number) => `${key.padEnd(8)}= ${String(value).padStart(20)}`;
+
+test('a gzip-compressed FITS cube opens and steps through its planes', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('#web-file-input').setInputFiles({ name: 'cube.fits.gz', mimeType: 'application/gzip', buffer: gzipSync(fitsCube(3)) });
+  await expect(page.locator('body')).toHaveClass(/ready/);
+  await expect.poll(() => pixel(page)).toEqual([1]);
+  const slider = page.locator('.dataset-overlay input[type=range]');
+  for (const plane of [2, 1]) {
+    await slider.fill(String(plane)); await slider.dispatchEvent('input');
+    await expect.poll(() => pixel(page)).toEqual([10 * plane + 1]);
+  }
+});
+
+// The control used to be rebuilt for each plane, which took the keyboard
+// focus from the slider after one step.
+test('the arrow keys keep stepping through a FITS cube', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('#web-file-input').setInputFiles({ name: 'cube.fits', mimeType: 'application/octet-stream', buffer: fitsCube(5) });
+  await expect.poll(() => pixel(page)).toEqual([1]);
+  const slider = page.locator('.dataset-overlay input[type=range]');
+  await slider.focus();
+  for (const plane of [1, 2, 3]) {
+    await page.keyboard.press('ArrowRight');
+    await expect.poll(() => pixel(page)).toEqual([10 * plane + 1]);
+    await expect(slider).toBeFocused();
+  }
+});
+
+test('a large multi-extension FITS file reads only the image on screen', async ({ page }) => {
+  await page.addInitScript(() => {
+    (window as any).__read = 0;
+    const arrayBuffer = Blob.prototype.arrayBuffer;
+    Blob.prototype.arrayBuffer = function () { (window as any).__read += this.size; return arrayBuffer.call(this); };
+    const response = Response.prototype.arrayBuffer;
+    Response.prototype.arrayBuffer = async function () {
+      const bytes = await response.call(this);
+      if (this.url.startsWith('blob:')) (window as any).__read += bytes.byteLength;
+      return bytes;
+    };
+  });
+  const [width, height] = [2048, 2048];
+  const image = (value: number, name: string) => block(["XTENSION= 'IMAGE   '", card('BITPIX', 16), card('NAXIS', 2), card('NAXIS1', width),
+    card('NAXIS2', height), card('PCOUNT', 0), card('GCOUNT', 1), `EXTNAME = '${name.padEnd(8)}'`], Buffer.alloc(width * height * 2, Buffer.from([0, value])));
+  const file = Buffer.concat([block(['SIMPLE  =                    T', card('BITPIX', 8), card('NAXIS', 0)]),
+    ...['SCI', 'ERR', 'DQ', 'AREA', 'WHT'].map((name, i) => image(i + 1, name))]);
+  await page.goto('/');
+  await page.locator('#web-file-input').setInputFiles({ name: 'mef.fits', mimeType: 'application/octet-stream', buffer: file });
+  await expect.poll(() => pixel(page)).toEqual([1]);
+  const hdu = page.locator('.dataset-overlay select');
+  await expect(hdu.locator('option')).toHaveCount(5);
+  await expect(hdu.locator('option').nth(1)).toContainText('ERR');
+  expect(await page.evaluate(() => (window as any).__read)).toBeLessThan(12e6);
+  await hdu.selectOption({ index: 2 });
+  await expect.poll(() => pixel(page)).toEqual([3]);
+  expect(await page.evaluate(() => (window as any).__read)).toBeLessThan(21e6);
 });

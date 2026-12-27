@@ -5,10 +5,18 @@ import type { LayerInput } from './layer-manager';
 
 /** The decoded image exposed to consumers, independent of its file container. */
 export interface ActiveImage {
+  /** The colour filter pattern the file names for its raw samples, as displayed. */
+  cfaPattern?: string;
+  /** Label numbers that `raster` holds only as palette colours; what measurements read. */
+  labels?: ActiveImage['raster'];
   raster: Pick<LayerInput, 'data' | 'width' | 'height' | 'channels' | 'isFloat' | 'typeMax' | 'sourceNumericType'> | null;
   stats?: { min: number; max: number } | null;
   typeMin?: number;
   nodataValue?: number;
+  /** Unit of a single-channel image's values where the file states one ("HU"). */
+  unit?: string;
+  /** PET: the standardised uptake value (SUV) of a value is this times it. */
+  uptakeFactor?: number;
   planar?: ArrayLike<number>[];
   page?: number;
   pageCount?: number;
@@ -28,6 +36,13 @@ export interface ActiveImage {
    * (2) or RGB (3). Automation pixel samples and `inspect` report this layout.
    */
   storedChannels?: number;
+  /**
+   * How the renderer paints `raster` where that differs from its layout: one
+   * selected band of several is one channel, `inverted` paints the lowest value
+   * lightest (WhiteIsZero, MONOCHROME1), and `isFloat` is the domain the display
+   * range is applied in.
+   */
+  display?: { channels: number; inverted?: boolean; isFloat?: boolean };
 }
 
 export function imageRaster(
@@ -50,16 +65,33 @@ function withImpliedAlpha(image: ActiveImage): ActiveImage['raster'] {
   if (!raster || alpha === undefined || raster.channels !== 3) return raster;
   const pixels = raster.width * raster.height;
   const rgb = raster.data;
-  const data = new Float32Array(pixels * 4);
+  // Integer ids do not all fit a 32-bit float.
+  const data = rgb instanceof Uint32Array ? new Float64Array(pixels * 4) : new Float32Array(pixels * 4);
   for (let pixel = 0, from = 0, to = 0; pixel < pixels; pixel++, from += 3, to += 4) {
     data[to] = rgb[from]; data[to + 1] = rgb[from + 1]; data[to + 2] = rgb[from + 2]; data[to + 3] = alpha;
   }
   return { ...raster, data, channels: 4 };
 }
 
+const layerSamples = new WeakMap<object, Float32Array>();
+
+/**
+ * Compositors pick their arithmetic by the carrier. Integers that display as
+ * float32 (`isFloat`) therefore join a layer stack widened, once per raster.
+ */
+function widenedForLayer(raster: NonNullable<ActiveImage['raster']>): Float32Array {
+  const source = raster.data as Uint8Array | Uint16Array;
+  let samples = layerSamples.get(source);
+  if (!samples) { layerSamples.set(source, samples = Float32Array.from(source)); }
+  return samples;
+}
+
 export function imageLayer(image: ActiveImage | null | undefined, name: string, uri: string): LayerInput | null {
   const raster = image ? withImpliedAlpha(image) : null;
-  return raster ? { ...raster, name, uri } : null;
+  if (!raster) return null;
+  const { data } = raster;
+  const widen = raster.isFloat && (data instanceof Uint8Array || data instanceof Uint16Array);
+  return { ...raster, ...(widen ? { data: widenedForLayer(raster) } : {}), name, uri };
 }
 
 /** Holds immutable decoded buffers and a processor-owned restore operation. */
@@ -78,9 +110,9 @@ export interface DecodedSnapshot {
 
 /** Adapt source samples without allocating a second pixel buffer (except to add an implied alpha). */
 export function imageMeasurement(image: ActiveImage | null | undefined, fileName?: string): MeasurementSource | null {
-  const raster = image ? withImpliedAlpha(image) : null;
+  const raster = image?.labels ?? (image ? withImpliedAlpha(image) : null);
   if (!raster?.width || !raster.height) return null;
-  return { ...raster, data: raster.data, typeMin: image.typeMin, nodataValue: image.nodataValue,
+  return { ...raster, data: raster.data, typeMin: image.typeMin, nodataValue: image.nodataValue, uptakeFactor: image.uptakeFactor,
     storedChannels: raster.channels === 4 ? image.storedChannels : undefined, fileName, page: image.page, pageCount: image.pageCount };
 }
 

@@ -11,7 +11,7 @@ const bundle = buildSync({
 });
 const loaded = { exports: {} };
 new Function('module', 'exports', 'require', bundle.outputFiles[0].text)(loaded, loaded.exports, require);
-const { createDicomFrameDataset, createOmeDataset, findDatasetPlane } = loaded.exports;
+const { createDicomFrameDataset, createOmeDataset, findDatasetPlane, positionOfFrame } = loaded.exports;
 
 const urlBundle = buildSync({
   entryPoints: ['src/util/remoteImageUrl.ts'],
@@ -87,6 +87,22 @@ assert.deepEqual(groupedDicom.series.map(series => series.label), ['Series 4', '
 assert.deepEqual(groupedDicom.series.map(series => series.planes.length), [2, 3]);
 assert.deepEqual(groupedDicom.series[1].planes.map(plane => plane.frameIndex), [2, 3, 4]);
 assert.equal(findDatasetPlane(groupedDicom, 1, { frame: 1 }).plane.frameIndex, 3);
+
+// Enhanced DICOM: stored frames 0-4 are two segments, slices out of order.
+const segmented = createDicomFrameDataset({ name: 'seg.dcm', url: 'blob:seg' }, 5, undefined, {
+  groups: ['1: Liver', '2: Tumor'],
+  frames: [[1, 1, 0], [0, 2, 0], [0, 0, 0], [0, 1, 0], [1, 0, 0]],
+});
+assert.deepEqual(segmented.series.map(series => series.label), ['1: Liver', '2: Tumor']);
+assert.deepEqual(segmented.series[0].axes.map(axis => [axis.label, axis.size]), [['Slice', 3]]);
+assert.deepEqual([0, 1, 2].map(z => findDatasetPlane(segmented, 0, { z }).plane.frameIndex), [2, 3, 1]);
+assert.deepEqual(positionOfFrame(segmented.series, 0), { seriesIndex: 1, coordinates: { z: 1, t: 0 } });
+const cine = createDicomFrameDataset({ name: 'cine.dcm', url: 'blob:cine' }, 2, undefined, {
+  groups: [''], frames: [[0, 0, 1], [0, 0, 0]], repeat: 'b-value', repeatValues: ['0', '1000'],
+});
+assert.deepEqual(cine.series[0].axes, [{ key: 't', label: 'b-value', size: 2, valueLabels: ['0', '1000'] }]);
+assert.equal(createDicomFrameDataset({ name: 'v.dcm', url: 'blob:v' }, 3, undefined, { groups: [''], frames: [[0, 0, 0]] }).series[0].axes[0].key,
+  'frame', 'a layout that does not cover the frames is ignored');
 
 const ome = createOmeDataset({
   uuid: 'dataset-1',
@@ -204,6 +220,21 @@ assert.match(css, /--measure-scale-bar-bottom-inset:\s*28px/, 'the site should r
 assert.match(fs.readFileSync('media/modules/scale-bar.ts', 'utf8'), /input\.viewportHeight - input\.bottomInset/, 'the shared scale bar should honor a host-provided bottom inset');
 assert.match(fs.readFileSync('ui/components/MeasureSegment.svelte', 'utf8'), /pending\s*\?\s*'Analyzing objects…'/, 'pending analysis must not be described as zero accepted objects');
 
+const { positionOfPage, omeSeries } = (() => {
+  const shared = buildSync({ entryPoints: ['shared/dataset.ts'], bundle: true, platform: 'node', format: 'cjs', write: false });
+  const module = { exports: {} };
+  new Function('module', 'exports', shared.outputFiles[0].text)(module, module.exports);
+  return module.exports;
+})();
+const partlyAvailable = omeSeries([
+  { planes: [{ fileName: 'missing.tif' }] },
+  { imageName: 'Second', sizeZ: 2, planes: [{ fileName: 'missing.tif' }, { fileName: 'here.tif', z: 1, ifd: 4 }] },
+], plane => (plane.fileName === 'here.tif' ? 'file:///here.tif' : undefined));
+assert.deepEqual(partlyAvailable.map(series => [series.id, series.planes.length]), [['Image:1', 1]], 'planes without a file, and series left empty, are dropped');
+assert.deepEqual(positionOfPage(partlyAvailable, 'file:///here.tif', 4), { seriesIndex: 0, coordinates: { c: 0, z: 1, t: 0 } });
+assert.deepEqual(positionOfPage(partlyAvailable, 'file:///other.tif', 0), { seriesIndex: 0, coordinates: { c: 0, z: 1, t: 0 } }, 'an unlisted page starts at the first plane');
+assert.equal(createDicomFrameDataset({ name: 'v.dcm', url: 'blob:v' }, 3, ['a', '', 'b']).series.length, 1, 'an unlabelled frame keeps one series');
+assert.deepEqual(findDatasetPlane(dicom, 9, { frame: 99 }).coordinates, { frame: 2 }, 'positions outside the dataset are clamped');
 console.log('Browser dataset host tests passed');
 
 // What the "open from link" field says before any request is made.

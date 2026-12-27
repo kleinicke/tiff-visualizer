@@ -5,12 +5,9 @@
 //! output pixels as it goes: the full raster is never allocated, and one-pixel
 //! lines stay visible as grey instead of being skipped.
 
-use std::io::Cursor;
-
-use tiff::decoder::Decoder;
-use tiff::tags::Tag;
-
 use super::codecs::CcittCoding;
+use super::directory::{self as tag, TiffFile};
+use super::layout::PageLayout;
 use super::region::{TiffRegion, TiffRegionResult};
 use crate::DecodeError;
 
@@ -33,60 +30,41 @@ pub(crate) struct BilevelPlan {
 /// The plan for one-sample 1-bit fax pages stored upright in small enough
 /// blocks, or `None`. Reads the directory only.
 pub(crate) fn bilevel_plan(data: &[u8], page_index: u32) -> Option<BilevelPlan> {
-    let mut decoder = Decoder::new(Cursor::new(data)).ok()?;
-    if page_index > 0 {
-        decoder.seek_to_image(page_index as usize).ok()?;
-    }
-    let (width, height) = decoder.dimensions().ok()?;
-    let mut tag = |tag: Tag, default: u32| decoder.get_tag_u32(tag).unwrap_or(default);
-    let compression = tag(Tag::Compression, 1);
-    let photometric = tag(Tag::PhotometricInterpretation, u32::MAX);
-    if !matches!(compression, 2..=4)
-        || photometric > 1
-        || tag(Tag::BitsPerSample, 1) != 1
-        || tag(Tag::SamplesPerPixel, 1) != 1
-        || tag(Tag::Orientation, 1) != 1
+    let page = TiffFile::open(data).ok()?.page(page_index).ok()?;
+    let layout = PageLayout::read(&page).ok()?;
+    if !matches!(layout.compression, 2..=4)
+        || layout.photometric > 1
+        || layout.channels != 1
+        || layout.orientation != 1
     {
         return None;
     }
-    let fill_order = tag(Tag::FillOrder, 1);
-    let t4_options = tag(Tag::Unknown(292), 0);
-    let tile_width = tag(Tag::TileWidth, 0);
-    let tile_length = tag(Tag::TileLength, 0);
-    let rows_per_strip = tag(Tag::RowsPerStrip, height).min(height);
-    let tiled = tile_width > 0 && tile_length > 0;
+    let found = layout.plan(&page).ok()?;
+    let plan = found.plan;
+    let tiled = plan.is_tiled();
     let (block_width, block_height) = if tiled {
-        (tile_width, tile_length)
+        (plan.tile_width, plan.tile_length)
     } else {
-        (width, rows_per_strip)
+        (plan.width, plan.rows_per_strip.min(plan.height))
     };
-    if block_width == 0
-        || block_height == 0
-        || u64::from(block_width) * u64::from(block_height) > MAX_BLOCK_PIXELS
-    {
-        return None;
-    }
-    let (offsets_tag, counts_tag) = if tiled {
-        (Tag::TileOffsets, Tag::TileByteCounts)
-    } else {
-        (Tag::StripOffsets, Tag::StripByteCounts)
-    };
-    let offsets = decoder.get_tag_u64_vec(offsets_tag).ok()?;
-    let counts = decoder.get_tag_u64_vec(counts_tag).ok()?;
-    let blocks = width.div_ceil(block_width) as usize * height.div_ceil(block_height) as usize;
-    if offsets.len() != blocks || counts.len() != blocks {
+    if found.guessed_counts || u64::from(block_width) * u64::from(block_height) > MAX_BLOCK_PIXELS {
         return None;
     }
     Some(BilevelPlan {
-        width,
-        height,
-        compression,
+        width: plan.width,
+        height: plan.height,
+        compression: plan.compression,
         tiled,
         block_width,
         block_height,
-        offsets,
-        counts,
-        coding: CcittCoding::new(compression, t4_options, photometric, fill_order),
+        offsets: plan.offsets,
+        counts: plan.counts,
+        coding: CcittCoding::new(
+            layout.compression,
+            page.number(tag::T4_OPTIONS, 0),
+            layout.photometric,
+            layout.fill_order,
+        ),
     })
 }
 
@@ -180,6 +158,7 @@ impl BilevelPlan {
             bits_per_sample: 8,
             sample_format: 1,
             data_f32: samples,
+            exact: Vec::new(),
             blocks_decoded,
         })
     }

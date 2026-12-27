@@ -26,7 +26,7 @@ const FETCH_FAILED = new RegExp([
 	'A server with the specified hostname could not be found',
 	'Could not connect to the server',
 ].join('|'), 'i');
-const NOT_A_TIFF = /TIFF signature not found/;
+const NOT_A_TIFF = /TIFF signature not found|Not a TIFF file/;
 
 export const GENERIC_LOAD_ERROR = 'An error occurred while loading the image.';
 
@@ -44,6 +44,9 @@ export function describeLoadError(message: string): string {
 		// Both TIFF decoders fail on the first bytes; their two wordings add nothing.
 		return 'This is not a TIFF file, or its header is damaged: the file does not start with a TIFF signature. '
 			+ 'If it is another image format, give it the matching file extension.';
+	}
+	if (/\bunreachable\b|memory access out of bounds/.test(message) && !/stopped unexpectedly/.test(message)) {
+		return `The decoder stopped unexpectedly on this file, which may be damaged or need more memory than is available (${message})`;
 	}
 	// Rust's I/O wording for a short read says nothing about the file.
 	const reworded = message.replace(TRUNCATED, 'the file ends early (it is truncated or damaged)');

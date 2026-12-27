@@ -1,15 +1,18 @@
 import { isNpyStack } from '../media/modules/npy-header.js';
-import { extensionOf, resolveFormat } from '../media/modules/format-registry.js';
+import { extensionOf, POINT_CLOUD_FORMATS, resolveFormat } from '../media/modules/format-registry.js';
+import { nextNanColor } from '../media/modules/nan-color.js';
+import { COLORMAPS, DISPLAY_COLORMAPS } from '../media/modules/colormap-choices.js';
+import { positionOfFrame, withPlaneSources } from '../shared/dataset';
 import { sourceNameFromPath } from '../shared/cell-paths';
 import { parseAutomationRequest, type HostToViewerMessage, type ViewerToHostMessage } from '../shared/viewer-protocol';
 import { defaultDisplaySettings, numpyRangeModes, setDisplayMode, type DisplaySettings } from '../shared/display-settings';
+import { formatNumber, formatRange } from '../shared/number-format';
 import { startSelectedSource, startSelectedTiff, STREAMED_TIFF_MIN_BYTES } from '../media/modules/selected-file.js';
 import { sharedTiffModule } from '../media/modules/shared-tiff-module.js';
-import { tiffPrefixLinksSecondPage } from '../media/modules/tiff-stream-prefix.js';
+import { countTiffImages } from '../media/modules/ranged-datasets.js';
 import { installPythonHost } from './python-host';
 import { experiments, IDE_EXPERIMENTS_KEY, initExperiments, openExperimentsDialog, updateMoreMenu } from './experiments-host';
 import { experimentOn } from '../shared/experiments';
-import { showShortcutList } from '../media/modules/experiments-view.js';
 import { flushSync, hydrate, mount } from 'svelte';
 import App from './App.svelte';
 import JetBrainsApp from './JetBrainsApp.svelte';
@@ -27,7 +30,7 @@ import {
   type BrowserDatasetManifest,
 } from './browser-dataset.js';
 import { describeRemoteImageUrlProblem, normalizeRemoteImageUrl } from '../src/util/remoteImageUrl.js';
-import { buildDicomManifest, parseDicomImageHeader, type DicomFolderImage } from '../src/util/dicomManifest.js';
+import { buildDicomManifest, readDicomImageHeader, skippedFilesNote, type DicomFolderImage } from '../src/util/dicomManifest.js';
 import { normalizeUrlHistory, rememberUrl, UrlHistoryCursor } from '../src/util/urlHistory.js';
 import {
   IMAGE_HEADER_PROBE_BYTES,
@@ -60,6 +63,7 @@ interface ViewerSettings extends DisplaySettings {
   nanColor?: string;
   colorPickerShowModified?: boolean;
   showScaleBar?: boolean;
+  showColorBar?: boolean;
   gpuAcceleration?: boolean;
   experimentalRegionDecode?: boolean;
   resourceUri?: string;
@@ -95,11 +99,9 @@ const STORAGE_SCROLL_TO_ZOOM = 'scientific-image-visualizer.scroll-to-zoom';
 const STORAGE_URL_HISTORY = 'scientific-image-visualizer.url-history';
 const POINT_CLOUD_URL = 'https://3d.f-kleinicke.de/';
 const POINT_CLOUD_ORIGIN = new URL(POINT_CLOUD_URL).origin;
-const POINT_CLOUD_FORMATS = new Set([
-  'tiff-float', 'tiff-int', 'tiff-int-signed', 'tiff-int-wide', 'tiff-uint16',
-  'pfm', 'npy', 'npy-float', 'npy-uint', 'png',
-]);
-const SUPPORTED_FORMATS_TOOLTIP = 'TIFF/OME-TIFF, EXR, PFM, NPY/NPZ, NIfTI-1, PNG, JPEG, WebP, AVIF, HDR, JPEG XL, JPEG XR, JPEG 2000, SGI RGB, TGA, BMP, ICO, PPM/PGM/PBM, FITS, DICOM, classic NetCDF, CZI, ND2, LIF, SDT, ORA, KRA, PSD/PSB, XCF, and Affinity Photo';
+/** Files whose first bytes the page wants beside them, to read the rest plane by plane. */
+const HEADER_FIRST = /\.(?:nii|npy|nrrd|mha|mrcs?|ccp4|safetensors|pth?|mat)$/i;
+const SUPPORTED_FORMATS_TOOLTIP = 'TIFF/OME-TIFF, EXR, PFM, NPY/NPZ, NIfTI, NRRD, MetaImage (.mha), MRC, safetensors, PyTorch (.pt), MATLAB (.mat), PNG, JPEG, WebP, AVIF, HEIC (needs an HEVC decoder on the computer), HDR, JPEG XL, JPEG XR, JPEG 2000, SGI RGB, TGA, BMP, ICO, PPM/PGM/PBM/PAM, FITS, DICOM, NetCDF, CZI, ND2, LIF, SDT, ORA, KRA, PSD/PSB, XCF, and Affinity Photo';
 // The JetBrains host injects its session state into the page: each editor runs
 // on its own loopback origin, so localStorage would start empty every time.
 const ideInitialState: { document?: any; formats?: Record<string, ViewerSettings> } | null =
@@ -161,6 +163,7 @@ let state: any = (ideInitialState ? ideInitialState.document : comparePane ? nul
 /** The image chosen with "Select for compare", kept until its tab closes. */
 let compareBase: BrowserFileEntry | null = null;
 let showScaleBar = true;
+let showColorBar = false;
 let currentSettings = baseSettings();
 let pendingImportKind: 'imagej' | 'sidecar' = 'sidecar';
 let dragDepth = 0;
@@ -169,6 +172,8 @@ let currentPixel = '';
 let currentZoom: number | 'fit' = 'fit';
 let currentFormatInfo: any = null;
 let currentStats: { min: number; max: number } | null = null;
+/** Set while Auto mode measures the image for a range centered on zero. */
+let centerWhenMeasured = false;
 let currentDataset: BrowserDatasetManifest | null = null;
 let currentDatasetSeries = 0;
 let currentDatasetCoordinates: Record<string, number> = {};
@@ -186,6 +191,7 @@ function baseSettings(): ViewerSettings {
     nanColor: 'black',
     colorPickerShowModified: false,
     showScaleBar,
+    showColorBar,
     scrollToZoom: readScrollToZoom(),
     experiments: experiments(),
     gpuAcceleration: true,
@@ -321,13 +327,6 @@ function formatOpenedImageLine(value: any): string | null {
   return `📂 Opened 1: ${entry.name} (${dimensions}, ${bitDepth}, ${sourceSize})`;
 }
 
-function formatNumber(value: number): string {
-  if (!Number.isFinite(value)) return String(value);
-  const absolute = Math.abs(value);
-  if ((absolute !== 0 && absolute < 0.001) || absolute >= 1_000_000) return value.toExponential(3);
-  return Number.isInteger(value) ? String(value) : String(Number(value.toFixed(4)));
-}
-
 function formatBytes(size: number): string {
   if (size < 1024) return `${size} B`;
   if (size < 1024 ** 2) return `${(size / 1024).toFixed(1)} KB`;
@@ -341,19 +340,13 @@ function formatLogBytes(size: number): string {
   return `${(size / 1024 ** 2).toFixed(2)} MB`;
 }
 
-function rangeLabel(mode: string, { min, max }: { min: number; max: number }): string {
-  const low = formatNumber(min), high = formatNumber(max);
-  // Keep distinct endpoints distinguishable even for a very narrow range.
-  return min !== max && low === high ? `${mode}: [${min}, ${max}]` : `${mode}: [${low}, ${high}]`;
-}
-
 function normalizationLabel(): string {
   const normalization = currentSettings.normalization;
   if (normalization.autoNormalize) {
-    return currentStats ? rangeLabel('Auto-Norm', currentStats) : 'Auto-Norm';
+    return currentStats ? `Auto-Norm: ${formatRange(currentStats.min, currentStats.max)}` : 'Auto-Norm';
   }
   if (normalization.gammaMode) return 'Gamma-Norm';
-  return rangeLabel('Norm', normalization);
+  return `Norm: ${formatRange(normalization.min, normalization.max)}`;
 }
 
 function syncReadout(): void {
@@ -394,7 +387,7 @@ function syncStatusBar(): void {
   }
   if (layers) layers.setAttribute('aria-pressed', String(layersActive));
   if (pointCloud) {
-    pointCloud.hidden = !files[fileIndex] || !POINT_CLOUD_FORMATS.has(currentFormatInfo?.formatType || '');
+    pointCloud.hidden = !files[fileIndex] || !POINT_CLOUD_FORMATS.includes(currentFormatInfo?.formatType || '');
   }
   document.body.classList.toggle('web-image-zoomed', currentZoom !== 'fit');
   notifyEmbeddedImageHost();
@@ -402,7 +395,7 @@ function syncStatusBar(): void {
 
 async function openCurrentAsPointCloud(): Promise<void> {
   const entry = files[fileIndex];
-  if (!entry || !POINT_CLOUD_FORMATS.has(currentFormatInfo?.formatType || '')) {
+  if (!entry || !POINT_CLOUD_FORMATS.includes(currentFormatInfo?.formatType || '')) {
     showToast('This image format cannot be opened as a point cloud.');
     return;
   }
@@ -493,6 +486,12 @@ function closeControlPopover(returnFocus = false): void {
   opener?.focus({ preventScroll: true });
 }
 
+function centerRangeOnZero(range: { min: number; max: number }): void {
+  const span = Math.max(Math.abs(range.min), Math.abs(range.max));
+  currentSettings.normalization = { min: -span, max: span, autoNormalize: false, gammaMode: false };
+  sendCurrentSettings('browser-normalization');
+}
+
 function openControlPopover(kind: ControlPopoverKind): void {
   const popover = document.getElementById('web-control-popover') as HTMLElement | null;
   const title = document.getElementById('web-control-title');
@@ -507,6 +506,13 @@ function openControlPopover(kind: ControlPopoverKind): void {
   let submit: (event: SubmitEvent) => void;
   const isSingleChannelInteger = (currentFormatInfo?.samplesPerPixel ?? 1) === 1 && currentFormatInfo?.sampleFormat !== 3;
 
+  // In these two modes a range is in converted units, not the image's own values.
+  const convertedValues = currentSettings.normalizedFloatMode || currentSettings.rgbAs24BitGrayscale;
+  const imageRange = currentStats && currentStats.min < currentStats.max && !convertedValues ? { ...currentStats } : null;
+  const canCenterOnZero = !convertedValues && (imageRange
+    ? imageRange.min < 0 && imageRange.max > 0
+    : currentFormatInfo?.sampleFormat === 2 || currentFormatInfo?.sampleFormat === 3);
+
   if (kind === 'normalization') {
     title.textContent = 'Image normalization';
     submit = event => {
@@ -519,9 +525,27 @@ function openControlPopover(kind: ControlPopoverKind): void {
         showToast('The maximum display value must be greater than the minimum.');
         return;
       }
+      centerWhenMeasured = false;
+      if (selectedMode === 'robust') {
+        sendToViewer({ type: 'requestRobustRange' });
+        closeControlPopover(true);
+        return;
+      }
+      if (selectedMode === 'centered') {
+        if (isSingleChannelInteger) currentSettings.normalizedFloatMode = false;
+        if (imageRange) centerRangeOnZero(imageRange);
+        else {
+          // The image's own range is only measured for Auto mode.
+          centerWhenMeasured = true;
+          setDisplayMode(currentSettings, 'auto');
+          sendCurrentSettings('browser-normalization');
+        }
+        closeControlPopover(true);
+        return;
+      }
       currentSettings.normalization = {
-        min: Number.isFinite(minimum) ? minimum : currentSettings.normalization.min,
-        max: Number.isFinite(maximum) ? maximum : currentSettings.normalization.max,
+        min: selectedMode === 'manual' ? minimum : currentSettings.normalization.min,
+        max: selectedMode === 'manual' ? maximum : currentSettings.normalization.max,
         autoNormalize: selectedMode === 'auto',
         gammaMode: selectedMode === 'gamma',
       };
@@ -595,7 +619,7 @@ function openControlPopover(kind: ControlPopoverKind): void {
       closeControlPopover(true);
     };
   }
-  controlForm = flushSync(() => mount(DisplayForm, { target: content, props: { kind, settings: structuredClone(currentSettings), zoom: currentZoom, isSingleChannelInteger, submit,
+  controlForm = flushSync(() => mount(DisplayForm, { target: content, props: { kind, settings: structuredClone(currentSettings), zoom: currentZoom, isSingleChannelInteger, imageRange, canCenterOnZero, canSkipOutliers: !convertedValues, submit,
     colormaps: COLORMAP_CHOICES, activeColormap: currentSettings.displayColormap && currentSettings.displayColormap !== 'none' ? currentSettings.displayColormap : 'viridis',
     exportOptions: pendingExportOptions,
     step: (direction: 'zoomIn' | 'zoomOut') => sendToViewer({ type: direction }) } }));
@@ -719,7 +743,7 @@ function showOverview(): void {
 // Native PNG/JPEG and browser image paths decide whether to defer pixel
 // readback before sending formatInfo. Use this file's policy at that point.
 function nativeDisplaySettings(hint?: string) {
-  if (!hint || !['png', 'jpg', 'webp', 'avif', 'bmp', 'ico'].includes(hint)) return undefined;
+  if (!hint || !['png', 'jpg', 'webp', 'avif', 'heic', 'bmp', 'ico'].includes(hint)) return undefined;
   const { normalization, gamma, brightness, rgbAs24BitGrayscale, scale24BitFactor, normalizedFloatMode, displayColormap } =
     formatSettings.get(hint) || defaultsForFormat(hint);
   return { normalization, gamma, brightness, rgbAs24BitGrayscale, scale24BitFactor, normalizedFloatMode,
@@ -790,7 +814,7 @@ async function openFiles(selected: File[], sourceUrl?: string): Promise<void> {
   const detected = await Promise.all(nextFiles.map(async file => {
     try {
       const prefix = new Uint8Array(await file.slice(0, IMAGE_HEADER_PROBE_BYTES).arrayBuffer());
-      return { hint: sniffImageFormat(prefix)?.hint, header: /\.(?:nii|npy)$/i.test(file.name) ? prefix : undefined };
+      return { hint: sniffImageFormat(prefix)?.hint, header: HEADER_FIRST.test(file.name) ? prefix : undefined };
     } catch { return undefined; }
   }));
   openEntries(nextFiles.map((file, index) => ({
@@ -849,10 +873,11 @@ async function openSelectedFile(): Promise<void> {
   const sourceETag = header.headers.get('ETag') ?? undefined;
   if (formatHint === 'tiff') {
     void sharedTiffModule();
-    // A large stack of several pages may open from its directories and the
-    // first page alone (`TiffProcessor._openStackByRanges`): reading it whole
-    // here would hold the file anyway.
-    if (size < STREAMED_TIFF_MIN_BYTES || !tiffPrefixLinksSecondPage(new Uint8Array(bytes))) {
+    // A large file of several images opens from its directories and the one on
+    // screen (`TiffProcessor._openFileRanges`): reading it whole here would
+    // hold the file anyway.
+    const prefix = new Uint8Array(bytes);
+    if (size < STREAMED_TIFF_MIN_BYTES || await countTiffImages((offset, length) => prefix.subarray(offset, offset + length), 1) < 2) {
       startSelectedTiff(url, size, sourceETag);
     }
   } else if (!(formatHint === 'npy' && isNpyStack(new Uint8Array(bytes), size))) {
@@ -863,7 +888,7 @@ async function openSelectedFile(): Promise<void> {
   await ready;
   openEntries([{ name, size, url, resourceUri: name, ownsObjectUrl: false,
     sourceETag,
-    sourceHeader: /\.(?:nii|npy)$/i.test(name) ? new Uint8Array(bytes) : undefined,
+    sourceHeader: HEADER_FIRST.test(name) ? new Uint8Array(bytes) : undefined,
     formatHint }]);
 }
 
@@ -891,7 +916,8 @@ async function openDicomFolder(selected: File[], quietWhenEmpty = false): Promis
     while (next < candidates.length) {
       const file = candidates[next++];
       try {
-        const header = parseDicomImageHeader(new Uint8Array(await file.arrayBuffer()));
+        const header = await readDicomImageHeader(file.size, async length =>
+          new Uint8Array(await file.slice(0, length).arrayBuffer()));
         const relativePath = folderPath(file);
         if (header?.hasPixelData) images.push({ resourceUri: relativePath, path: relativePath, header, file });
       } catch {
@@ -908,15 +934,7 @@ async function openDicomFolder(selected: File[], quietWhenEmpty = false): Promis
     return true;
   }
   const urls = new Map(images.map(image => [image.resourceUri, URL.createObjectURL(image.file)]));
-  const dataset: BrowserDatasetManifest = {
-    id: manifest.id,
-    kind: 'dicom',
-    label: manifest.label,
-    series: manifest.series.map(series => ({
-      ...series,
-      planes: series.planes.map(plane => ({ ...plane, src: urls.get(plane.resourceUri)! })),
-    })),
-  };
+  const dataset = withPlaneSources(manifest, resourceUri => urls.get(resourceUri)!);
   const firstPlane = dataset.series[0].planes[0];
   const firstFile = images.find(image => image.resourceUri === firstPlane.resourceUri)!.file;
   files.push({
@@ -933,7 +951,7 @@ async function openDicomFolder(selected: File[], quietWhenEmpty = false): Promis
   currentFormatInfo = null;
   switchTo(files.length - 1, false, true);
   const planeCount = dataset.series.reduce((total, series) => total + series.planes.length, 0);
-  showToast(`Opened ${dataset.series.length} series (${planeCount} planes) from ${folderName}.`);
+  showToast(`Opened ${dataset.series.length} series (${planeCount} planes) from ${folderName}.${skippedFilesNote(manifest)}`);
   return true;
 }
 
@@ -1159,6 +1177,9 @@ async function openUrl(rawUrl: string): Promise<void> {
   const visibleInput = document.getElementById('web-url-input') as HTMLInputElement | null;
   if (visibleInput) { visibleInput.value = canonicalUrl; }
 
+  // A link in the address bar can answer before the viewer has started; an
+  // image posted to it earlier would be lost and leave the page empty.
+  const ready = viewerListening;
   let detected: Awaited<ReturnType<typeof probeRemoteImage>>['format'] = null;
   let supportsRanges: boolean | undefined;
   const probeController = new AbortController();
@@ -1179,9 +1200,10 @@ async function openUrl(rawUrl: string): Promise<void> {
     window.clearTimeout(probeTimeout);
   }
 
-  const suffixSaysTiff = /\.(?:tif|tiff|tf2|tf8|btf|geotiff)$/i.test(parsed.pathname);
+  const suffixSaysTiff = /\.(?:tif|tiff|tf2|tf8|btf|geotiff|svs|qptiff|scn|stk|lsm)$/i.test(parsed.pathname);
   if (supportsRanges !== false && (detected?.hint === 'tiff' || (!detected && suffixSaysTiff))) {
     showToast(`Opening ${name}…`);
+    await ready;
     openEntries([{
       name,
       size: null,
@@ -1239,11 +1261,14 @@ function setDataset(manifest: BrowserDatasetManifest, seriesIndex = 0, coordinat
   sendToViewer({ type: 'setDataset', manifest, seriesIndex, coordinates });
 }
 
-function registerDicomFrames(frameCountValue: unknown, frameLabelsValue?: unknown): void {
+function registerDicomFrames(frameCount: unknown, frameLabels?: unknown, frameLayout?: unknown): void {
   const entry = files[fileIndex];
   if (!entry) return;
-  const manifest = createDicomFrameDataset({ name: entry.name, url: entry.url }, frameCountValue, frameLabelsValue);
-  if (manifest) setDataset(manifest, 0, { frame: 0 });
+  const manifest = createDicomFrameDataset({ name: entry.name, url: entry.url }, frameCount, frameLabels, frameLayout);
+  if (!manifest) return;
+  // The file opened on its first stored frame, which may be any slice.
+  const { seriesIndex, coordinates } = positionOfFrame(manifest.series, 0);
+  setDataset(manifest, seriesIndex, coordinates);
 }
 
 /**
@@ -1344,8 +1369,8 @@ function handleFormatInfo(message: Extract<ViewerToHostMessage, { type: 'formatI
   syncStatusBar();
 }
 
-/** The viewer's colormaps (media/modules/colormaps.ts), as the extension's picker lists them. */
-const COLORMAP_CHOICES = ['viridis', 'plasma', 'inferno', 'magma', 'jet', 'hot', 'cool', 'turbo', 'gray'];
+const COLORMAP_CHOICES = COLORMAPS.map(colormap => colormap.value);
+const DISPLAY_COLORMAP_CHOICES = DISPLAY_COLORMAPS.map(colormap => colormap.value);
 
 /** A typed colormap name, or null after saying why it cannot be used. An
  *  unknown name used to be stored as the active colormap and drew nothing. */
@@ -1353,8 +1378,9 @@ function chooseColormap(answer: string | null, allowNone: boolean): string | nul
   if (answer === null) return null;
   const name = answer.trim().toLowerCase();
   if (!name) return null;
-  if (COLORMAP_CHOICES.includes(name) || (allowNone && name === 'none')) return name;
-  showToast(`"${answer.trim()}" is not a colormap. Choose one of: ${COLORMAP_CHOICES.join(', ')}${allowNone ? ', or none' : ''}.`);
+  const choices = allowNone ? DISPLAY_COLORMAP_CHOICES : COLORMAP_CHOICES;
+  if (choices.includes(name) || (allowNone && name === 'none')) return name;
+  showToast(`"${answer.trim()}" is not a colormap. Choose one of: ${choices.join(', ')}${allowNone ? ', or none' : ''}.`);
   return null;
 }
 
@@ -1382,6 +1408,11 @@ function executeCommand(command: string): void {
     currentSettings.showScaleBar = showScaleBar;
     for (const settings of formatSettings.values()) { settings.showScaleBar = showScaleBar; }
     sendToViewer({ type: 'toggleScaleBar', shown: showScaleBar });
+  } else if (command === 'tiffVisualizer.toggleColorBar') {
+    showColorBar = !showColorBar;
+    currentSettings.showColorBar = showColorBar;
+    for (const settings of formatSettings.values()) { settings.showColorBar = showColorBar; }
+    sendToViewer({ type: 'toggleColorBar', shown: showColorBar });
   } else if (command === 'tiffVisualizer.browseAndAddToCollection') {
     document.getElementById('web-file-input')?.click();
   } else if (command === 'tiffVisualizer.addLayer') {
@@ -1399,12 +1430,7 @@ function executeCommand(command: string): void {
   } else if (command === 'tiffVisualizer.exportLayers') {
     sendToViewer({ type: 'getLayerExportCompatibility' });
   } else if (command === 'tiffVisualizer.toggleNanColor') {
-    // Same cycle as the extension: black, fuchsia, transparent. Kept as a
-    // literal list rather than importing the viewer's, since this host talks to
-    // the viewer only through settings messages.
-    const cycle = ['black', 'fuchsia', 'transparent'];
-    const index = cycle.indexOf(String(currentSettings.nanColor));
-    currentSettings.nanColor = cycle[(index + 1) % cycle.length];
+    currentSettings.nanColor = nextNanColor(currentSettings.nanColor);
     sendCurrentSettings('browser-nan-color');
   } else if (command === 'tiffVisualizer.toggleBarcodeScanning') {
     currentSettings.scanBarcodes = !currentSettings.scanBarcodes;
@@ -1421,7 +1447,7 @@ function executeCommand(command: string): void {
     openControlPopover('decodeColormap');
   } else if (command === 'tiffVisualizer.applyColormap') {
     const active = currentSettings.displayColormap && currentSettings.displayColormap !== 'none' ? currentSettings.displayColormap : 'viridis';
-    const colormap = chooseColormap(window.prompt(`Colormap: ${COLORMAP_CHOICES.join(', ')}, or none to remove it`, active), true);
+    const colormap = chooseColormap(window.prompt(`Colormap: ${DISPLAY_COLORMAP_CHOICES.join(', ')}, or none to remove it`, active), true);
     if (colormap) {
       currentSettings.displayColormap = colormap;
       sendToViewer({ type: 'setDisplayColormap', colormap });
@@ -1519,10 +1545,20 @@ function handleViewerMessage(message: ViewerToHostMessage): void {
       notifyEmbeddedImageHost();
       break;
     }
+    case 'robustRange':
+      if (message.value) {
+        currentSettings.normalization = { ...message.value, autoNormalize: false, gammaMode: false };
+        sendCurrentSettings('browser-normalization');
+      } else showToast('Almost all pixels have the same value, so the display range stays as it is.');
+      break;
     case 'stats':
       currentStats = message.value && Number.isFinite(Number(message.value.min)) && Number.isFinite(Number(message.value.max))
         ? { min: Number(message.value.min), max: Number(message.value.max) }
         : null;
+      if (centerWhenMeasured) {
+        centerWhenMeasured = false;
+        if (currentStats && currentStats.min < currentStats.max) centerRangeOnZero(currentStats);
+      }
       syncStatusBar();
       break;
     case 'refresh-status':
@@ -1541,7 +1577,7 @@ function handleViewerMessage(message: ViewerToHostMessage): void {
       break;
     }
     case 'registerDicomFrames':
-      registerDicomFrames(message.frames, message.frameLabels);
+      registerDicomFrames(message.frames, message.frameLabels, message.frameLayout);
       break;
     case 'registerOmeDataset':
       registerOmeDataset(message.dataset);
@@ -1576,8 +1612,10 @@ function handleViewerMessage(message: ViewerToHostMessage): void {
         openControlPopover('export');
         break;
       }
-      const selected = options.find((option: any) => option.format === 'png' && option.compatible) || options.find((option: any) => option.compatible);
-      if (selected) sendToViewer({ type: 'exportLayerDocument', format: selected.format });
+      // This page has no format picker: a color bar on screen is part of the view being exported.
+      const selected = options.find((option: any) => option.format === 'png' && option.compatible && !!option.colorBar === showColorBar)
+        || options.find((option: any) => option.format === 'png' && option.compatible) || options.find((option: any) => option.compatible);
+      if (selected) sendToViewer({ type: 'exportLayerDocument', format: selected.format, colorBar: !!selected.colorBar });
       else showToast('No compatible export format is available for this view.');
       break;
     }
@@ -1619,6 +1657,35 @@ function handleViewerMessage(message: ViewerToHostMessage): void {
         if (loadingLogArmed) appendLoadingLog(message.value);
       }
       break;
+    // Nothing to do here. Listed rather than defaulted, so that a message added
+    // to the protocol does not compile until this host has decided about it.
+    case 'ready':
+    case 'comparisonStateResponse':
+    case 'restorePeerImage':
+    case 'requestInitialLayers':
+    case 'measureCheckSidecar':
+    case 'remoteRangeRequest': // Never sent: a web page has no host that could read more than it.
+    case 'remoteRangeCancel':
+    case 'systemDecodeRequest': // Never sent: this host offers no system converter.
+    case 'depthPlaneResult':
+    case 'sourceRequest':
+    case 'rawRegionRequest':
+    case 'sourceRangeRequest':
+    case 'sourceRangeCancel':
+    case 'error':
+    case 'notifyRevert':
+    case 'reopen-as-text':
+    case 'show-loading':
+    case 'comparison-ready':
+    case 'histogramVisibilityChanged':
+    case 'histogramPositionChanged':
+    case 'histogramScaleModeChanged':
+    case 'measureVisibilityChanged':
+    case 'metadataVisibilityChanged':
+    case 'channelsVisibilityChanged':
+      break;
+    default:
+      message satisfies never;
   }
 }
 
@@ -1647,7 +1714,7 @@ function applyTheme(theme: 'dark' | 'light'): void {
   document.body.classList.toggle('vscode-light', light);
   localStorage.setItem(STORAGE_THEME, theme);
   const button = document.querySelector('[data-web-action="theme"]');
-  if (button) button.textContent = light ? 'Toggle dark theme' : 'Toggle light theme';
+  if (button) button.textContent = light ? '✓ Light theme' : 'Light theme';
 }
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -1788,6 +1855,8 @@ document.addEventListener('DOMContentLoaded', () => {
   moreButton?.addEventListener('click', event => {
     event.stopPropagation();
     moreMenu.hidden = !moreMenu.hidden;
+    const scrollToZoom = moreMenu.querySelector('[data-web-command="tiffVisualizer.toggleScrollToZoom"]');
+    if (scrollToZoom) scrollToZoom.textContent = readScrollToZoom() ? '✓ Scroll to zoom' : 'Scroll to zoom';
     moreButton.setAttribute('aria-expanded', String(!moreMenu.hidden));
   });
   document.querySelector('[data-web-action="close-compare"]')?.addEventListener('click', () => closeCompare?.());
@@ -1801,11 +1870,6 @@ document.addEventListener('DOMContentLoaded', () => {
     moreMenu.hidden = true;
     moreButton.setAttribute('aria-expanded', 'false');
     openExperimentsDialog();
-  });
-  document.querySelector('[data-web-action="shortcuts"]')?.addEventListener('click', () => {
-    moreMenu.hidden = true;
-    moreButton.setAttribute('aria-expanded', 'false');
-    showShortcutList();
   });
   document.querySelector('[data-web-action="loading-log"]')?.addEventListener('click', () => {
     setLoadingLogOpen(true);

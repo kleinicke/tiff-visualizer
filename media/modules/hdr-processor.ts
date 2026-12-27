@@ -1,7 +1,9 @@
+import { sampleText } from './number-text.js';
 import { imageRaster, retainedBytes, type ActiveImage, type DecodedSnapshot } from './active-image.js';
 "use strict";
 import { NormalizationHelper, ImageRenderer, ImageStatsCalculator } from './normalization-helper.js';
 import type { HdrPlan } from './hdr-plan.js';
+import { extraMetadataFields, reportIncompleteImage, type IncompleteImage } from './incomplete-image.js';
 import { resolveNanColor } from './nan-color.js';
 import { DecodeWorkerClient, type DecodeWorkerLike } from './decode-worker-client.js';
 import { WebGL2FloatRenderer } from './webgl2-float-renderer.js';
@@ -14,7 +16,7 @@ import type { SettingsManager, ImageSettings } from './settings-manager.js';
 import type { TagEntry } from './tiff-tag-utils.js';
 import type { DeferredRenderOptions, RenderOptions, Stats } from './types.js';
 
-type HdrRaster = HdrSamples & { width: number; height: number; channels: number };
+type HdrRaster = HdrSamples & { width: number; height: number; channels: number; incomplete?: IncompleteImage };
 
 type VsCodeApi = { postMessage: (msg: any) => any };
 
@@ -150,6 +152,7 @@ export class HdrProcessor {
         this._cachedStats = undefined;
         this._lastRaw = {
             width, height, channels: renderChannels, rgbe: samples.rgbe, scales: samples.scales, range: samples.range,
+            incomplete: parsed.incomplete,
             get data() { return samples.data; },
         };
 
@@ -158,6 +161,7 @@ export class HdrProcessor {
         canvas.height = height;
 
         if (this._isInitialLoad) {
+            reportIncompleteImage(this.vscode, parsed.incomplete);
             this._postFormatInfo(width, height, channels, 'HDR');
             this._pendingRenderData = this._lastRaw;
             return { canvas, imageData: new ImageData(1, 1) };
@@ -293,6 +297,21 @@ export class HdrProcessor {
         return imageData;
     }
 
+    /** What the metadata panel adds to the header lines. */
+    metadataFields(): Record<string, string> {
+        return extraMetadataFields({ incomplete: this._lastRaw?.incomplete });
+    }
+
+    /** Statistics for the metadata panel, without expanding packed pixels to floats for them. */
+    extendedStats() {
+        const raw = this._lastRaw;
+        if (!raw) return null;
+        const { rgbe, scales, width, height, channels } = raw;
+        return rgbe && scales
+            ? ImageStatsCalculator.calculateExtendedStats(rgbe, width, height, channels, scales)
+            : ImageStatsCalculator.calculateExtendedStats(raw.data, width, height, channels);
+    }
+
     _getNanColor(settings: ImageSettings): { r: number; g: number; b: number } {
         return resolveNanColor(settings);
     }
@@ -308,12 +327,7 @@ export class HdrProcessor {
             ? Math.fround(rgbe[pixel * 4 + channel] * scales[rgbe[pixel * 4 + 3]])
             : this._lastRaw!.data[pixel * channels + channel];
 
-        const fmt = (v: number) => {
-            if (Number.isNaN(v)) return 'NaN';
-            if (v === Infinity) return 'Inf';
-            if (v === -Infinity) return '-Inf';
-            return parseFloat(v.toFixed(6)).toString();
-        };
+        const fmt = sampleText;
 
         return `${fmt(value(0))} ${fmt(value(1))} ${fmt(value(2))}`;
     }

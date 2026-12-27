@@ -1,17 +1,33 @@
 "use strict";
 
+import { jpegSegments } from './jpeg-process.js';
 import { loadPako } from './lazy-vendor-loader.js';
 
-async function inflateZlib(bytes: Uint8Array): Promise<Uint8Array> {
+/** More text than anyone reads in the panel; a few kilobytes can inflate to gigabytes. */
+const MAX_TEXT_BYTES = 1 << 20;
+
+/** Inflate a zlib stream to UTF-8 text, stopping at `MAX_TEXT_BYTES`. */
+async function inflateText(bytes: Uint8Array): Promise<string> {
 	const NativeDecompressionStream = (globalThis as any).DecompressionStream;
-	if (typeof NativeDecompressionStream === 'function') {
-		try {
-			const source = new Blob([bytes as BlobPart]).stream();
-			const decoded = source.pipeThrough(new NativeDecompressionStream('deflate'));
-			return new Uint8Array(await new Response(decoded).arrayBuffer());
-		} catch { /* use the compatibility inflater below */ }
+	if (typeof NativeDecompressionStream !== 'function') {
+		return new TextDecoder('utf-8').decode((await loadPako()).inflate(bytes));
 	}
-	return (await loadPako()).inflate(bytes);
+	const source = new Blob([bytes as BlobPart]).stream();
+	const inflated: ReadableStream<Uint8Array> = source.pipeThrough(new NativeDecompressionStream('deflate'));
+	const reader = inflated.getReader();
+	const decoder = new TextDecoder('utf-8');
+	let text = '';
+	let length = 0;
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) { return text + decoder.decode(); }
+		text += decoder.decode(value.subarray(0, MAX_TEXT_BYTES - length), { stream: true });
+		length += value.length;
+		if (length > MAX_TEXT_BYTES) {
+			void reader.cancel().catch((): void => undefined);
+			return `${text}… (cut after 1 MB)`;
+		}
+	}
 }
 
 /**
@@ -32,6 +48,17 @@ export interface TagEntry {
 	name: string;
 	group: string;
 	value: string;
+	/** Displayed tag number, e.g. `(0010,0010)` for DICOM. */
+	id?: string;
+	/** Value representation (DICOM VR). */
+	vr?: string;
+	/** Nesting level in a tree of tags; children follow their parent. */
+	depth?: number;
+	/** `sequence` and `item` rows can be expanded. */
+	kind?: 'element' | 'sequence' | 'item';
+	private?: boolean;
+	/** `value` is shortened; `loadFull` reads the whole value. */
+	loadFull?: () => Promise<string>;
 }
 
 export function parseAllTagsJson(json: string | undefined | null): TagEntry[] {
@@ -129,21 +156,38 @@ function stringifyTagValue(value: any): string {
 	return String(value);
 }
 
+/** Tags GDAL stores only on the full-resolution page, by geotiff.js name. */
+const FULL_RESOLUTION_TAG_NAMES = new Set(['ModelPixelScale', 'ModelTiepoint', 'ModelTransformation', 'GeoKeyDirectory', 'GeoDoubleParams', 'GeoAsciiParams', 'GDAL_METADATA']);
+/** Also taken from there, unless the level carries its own. */
+const INHERITED_TAG_NAMES = new Set(['ImageDescription', 'GDAL_NODATA']);
+
 /**
  * Enumerate every tag geotiff.js has already parsed for an image, generically
  * (no curated subset) — used only on the geotiff.js compatibility fallback
  * path, since the Rust/WASM decoder path has its own raw-IFD walk.
  * @param image - geotiff.js GeoTIFFImage instance
+ *
+ * For a pyramid level, `fullImage` is the page it reduces. Its placement and
+ * band metadata apply to the level too, as in Rust's `extract_page_tags_json`.
  */
-export function buildTagsFromGeotiffImage(image: any): TagEntry[] {
+export function buildTagsFromGeotiffImage(image: any, fullImage: any = image): TagEntry[] {
 	const out: TagEntry[] = [];
-	const fileDirectory = image?.fileDirectory || {};
+	let fileDirectory = image?.fileDirectory || {};
+	if (fullImage && fullImage !== image) {
+		const full = fullImage.fileDirectory || {};
+		const pick = (from: any, keep: (name: string) => boolean) => Object.fromEntries(Object.entries(from).filter(([name]) => keep(name)));
+		fileDirectory = {
+			...pick(full, name => INHERITED_TAG_NAMES.has(name)),
+			...pick(fileDirectory, name => !FULL_RESOLUTION_TAG_NAMES.has(name)),
+			...pick(full, name => FULL_RESOLUTION_TAG_NAMES.has(name)),
+		};
+	}
 	for (const [name, rawValue] of Object.entries(fileDirectory)) {
 		out.push({ tag: null, name, group: 'TIFF', value: stringifyTagValue(rawValue) });
 	}
 	// geotiff.js resolves the GeoKeyDirectory into a plain object when present.
 	let geoKeys = null;
-	try { geoKeys = typeof image?.getGeoKeys === 'function' ? image.getGeoKeys() : image?.geoKeys; } catch { /* not a GeoTIFF */ }
+	try { geoKeys = typeof fullImage?.getGeoKeys === 'function' ? fullImage.getGeoKeys() : fullImage?.geoKeys; } catch { /* not a GeoTIFF */ }
 	if (geoKeys && typeof geoKeys === 'object') {
 		for (const [name, rawValue] of Object.entries(geoKeys)) {
 			out.push({ tag: null, name, group: 'GeoKeys', value: stringifyTagValue(rawValue) });
@@ -203,35 +247,11 @@ export function flattenObjectToTags(obj: any, group: string): TagEntry[] {
  * if the file isn't a JPEG or carries no Exif APP1 segment.
  */
 export function findJpegExifBlob(bytes: Uint8Array): Uint8Array | null {
-	if (!(bytes instanceof Uint8Array) || bytes.length < 4) { return null; }
-	if (bytes[0] !== 0xFF || bytes[1] !== 0xD8) { return null; } // not a JPEG (no SOI)
-
-	let offset = 2;
-	while (offset + 4 <= bytes.length) {
-		if (bytes[offset] !== 0xFF) { break; } // not a marker — malformed, stop scanning
-		const marker = bytes[offset + 1];
-		offset += 2;
-		// Markers with no payload: TEM (0x01) and RST0-7 (0xD0-0xD7).
-		if (marker === 0x01 || (marker >= 0xD0 && marker <= 0xD7)) { continue; }
-		if (marker === 0xD9) { break; } // EOI
-		if (marker === 0xDA) { break; } // SOS — entropy-coded data follows, no more markers to scan
-		if (offset + 2 > bytes.length) { break; }
-		const segmentLength = (bytes[offset] << 8) | bytes[offset + 1]; // includes these 2 length bytes
-		const payloadStart = offset + 2;
-		const payloadEnd = offset + segmentLength;
-		if (segmentLength < 2 || payloadEnd > bytes.length) { break; }
-
-		if (marker === 0xE1 && payloadEnd - payloadStart >= 6) { // APP1
-			const sig = [0x45, 0x78, 0x69, 0x66, 0x00, 0x00]; // "Exif\0\0"
-			let matches = true;
-			for (let i = 0; i < 6; i++) {
-				if (bytes[payloadStart + i] !== sig[i]) { matches = false; break; }
-			}
-			if (matches) {
-				return bytes.subarray(payloadStart + 6, payloadEnd);
-			}
+	const signature = [0x45, 0x78, 0x69, 0x66, 0x00, 0x00]; // "Exif\0\0"
+	for (const { marker, start, end } of jpegSegments(bytes)) {
+		if (marker === 0xe1 && end <= bytes.length && end - start >= 6 && signature.every((byte, i) => bytes[start + i] === byte)) {
+			return bytes.subarray(start + 6, end);
 		}
-		offset = payloadEnd;
 	}
 	return null;
 }
@@ -272,23 +292,73 @@ export interface PngChunkMetadata {
 	/** Native readback must account for transparency and animation. */
 	hasTransparency?: boolean;
 	animated?: boolean;
-	/** gAMA, cHRM or iCCP: a browser decode converts the stored samples. */
+	/** A browser decode converts the stored samples to sRGB. */
 	colorManaged?: boolean;
 	/** raw TIFF-structured bytes from the eXIf chunk, if present */
 	exifBlob: Uint8Array | null;
-	/** tEXt/zTXt/iTXt keyword+text pairs */
+	/** What the other chunks say about the samples, then tEXt/zTXt/iTXt keyword+text pairs */
 	textEntries: { name: string; value: string }[];
+}
+
+/** The colour chunks of a PNG, by name. */
+type PngColorChunks = Partial<Record<'cICP' | 'iCCP' | 'sRGB' | 'gAMA' | 'cHRM', Uint8Array>>;
+
+function u32At(bytes: Uint8Array, at: number): number {
+	return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(at, false);
+}
+
+/**
+ * Whether Chromium converts the samples of an 8-bit PNG. It uses the first of
+ * cICP, iCCP, sRGB and gAMA (with cHRM) that is present, leaves a gamma within
+ * 5 % of 1/2.2 alone, and ignores cHRM on its own.
+ */
+function browserConvertsColor(color: PngColorChunks): boolean {
+	if (color.cICP) { return String([...color.cICP]) !== '1,13,0,1'; }
+	if (color.iCCP) { return true; }
+	if (color.sRGB || !color.gAMA) { return false; }
+	return !!color.cHRM || Math.abs(u32At(color.gAMA, 0) / 100000 * 2.2 - 1) >= 0.05;
+}
+
+const PNG_INTENTS = ['Perceptual', 'Relative colorimetric', 'Saturation', 'Absolute colorimetric'];
+const CICP_PRIMARIES: Record<number, string> = { 1: 'BT.709', 9: 'BT.2020', 11: 'DCI-P3', 12: 'Display P3' };
+const CICP_TRANSFERS: Record<number, string> = { 1: 'BT.709', 8: 'Linear', 13: 'sRGB', 16: 'PQ', 18: 'HLG' };
+
+/** A chunk that describes the samples, as a metadata row, or null for any other. */
+function describePngChunk(type: string, chunk: Uint8Array): { name: string; value: string } | null {
+	const scaled = (at: number, unit: number) => String(u32At(chunk, at) / unit);
+	switch (type) {
+		case 'sBIT': return { name: 'Significant bits', value: [...chunk].join(' ') };
+		case 'pHYs': {
+			const [x, y] = [u32At(chunk, 0), u32At(chunk, 4)];
+			if (!x || !y) { return null; }
+			// 1: pixels per metre; otherwise only the ratio is known.
+			if (chunk[8] !== 1) { return { name: 'Pixel aspect ratio', value: `${y}:${x}` }; }
+			const size = (perMetre: number) => Number((1e6 / perMetre).toPrecision(6));
+			return { name: 'Pixel size', value: `${size(x)} × ${size(y)} µm (${Math.round(x * 0.0254)} dpi)` };
+		}
+		case 'gAMA': return { name: 'Gamma', value: scaled(0, 100000) };
+		case 'cHRM': return { name: 'Chromaticities (white, red, green, blue)',
+			value: [0, 8, 16, 24].map(at => `${scaled(at, 100000)} ${scaled(at + 4, 100000)}`).join(', ') };
+		case 'sRGB': return { name: 'sRGB intent', value: PNG_INTENTS[chunk[0]] ?? String(chunk[0]) };
+		case 'iCCP': return { name: 'ICC profile', value: latin1Decode(chunk.subarray(0, chunk.indexOf(0))) };
+		case 'cICP': return { name: 'Color encoding (cICP)',
+			value: `${CICP_PRIMARIES[chunk[0]] ?? `primaries ${chunk[0]}`}, ${CICP_TRANSFERS[chunk[1]] ?? `transfer ${chunk[1]}`}, ${chunk[3] ? 'full' : 'limited'} range` };
+		case 'mDCV': return { name: 'Mastering luminance', value: `${scaled(20, 10000)} to ${scaled(16, 10000)} cd/m²` };
+		case 'cLLI': return { name: 'Content light level', value: `maximum ${scaled(0, 10000)}, frame average ${scaled(4, 10000)} cd/m²` };
+		default: return null;
+	}
 }
 
 /**
  * Scan a PNG byte stream's chunks for the eXIf chunk (a raw Exif/TIFF blob,
  * no "Exif\0\0" prefix — unlike JPEG's APP1) and any tEXt/zTXt/iTXt text
  * chunks (PNG's own native key/value metadata), decompressing zTXt/iTXt
- * payloads with pako where needed. Malformed/unsupported individual chunks
+ * payloads. Malformed/unsupported individual chunks
  * are skipped rather than aborting the whole scan.
  */
 export async function parsePngChunks(bytes: Uint8Array): Promise<PngChunkMetadata> {
 	const result: PngChunkMetadata = { exifBlob: null, textEntries: [] };
+	const color: PngColorChunks = {};
 	const sig = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 	if (!(bytes instanceof Uint8Array) || bytes.length < 8) { return result; }
 	for (let i = 0; i < 8; i++) {
@@ -306,12 +376,14 @@ export async function parsePngChunks(bytes: Uint8Array): Promise<PngChunkMetadat
 		const chunk = bytes.subarray(dataStart, dataEnd);
 
 		try {
+			const described = describePngChunk(type, chunk);
+			if (described) { result.textEntries.push(described); }
 			if (type === 'tRNS') {
 				result.hasTransparency = true;
 			} else if (type === 'acTL') {
 				result.animated = true;
-			} else if (type === 'gAMA' || type === 'cHRM' || type === 'iCCP') {
-				result.colorManaged = true;
+			} else if (type === 'cICP' || type === 'iCCP' || type === 'sRGB' || type === 'gAMA' || type === 'cHRM') {
+				color[type] = chunk;
 			} else if (type === 'eXIf') {
 				result.exifBlob = chunk;
 			} else if (type === 'tEXt') {
@@ -327,7 +399,7 @@ export async function parsePngChunks(bytes: Uint8Array): Promise<PngChunkMetadat
 				if (nullIdx >= 0) {
 					const keyword = latin1Decode(chunk.subarray(0, nullIdx));
 					const compressed = chunk.subarray(nullIdx + 2); // skip null + 1-byte compression method
-					const text = new TextDecoder('utf-8').decode(await inflateZlib(compressed));
+					const text = await inflateText(compressed);
 					result.textEntries.push({ name: keyword, value: text });
 				}
 			} else if (type === 'iTXt') {
@@ -341,7 +413,7 @@ export async function parsePngChunks(bytes: Uint8Array): Promise<PngChunkMetadat
 				p = translatedEnd + 1;
 				const textBytes = chunk.subarray(p);
 				const text = compressionFlag === 1
-					? new TextDecoder('utf-8').decode(await inflateZlib(textBytes))
+					? await inflateText(textBytes)
 					: new TextDecoder('utf-8').decode(textBytes);
 				result.textEntries.push({ name: keyword, value: text });
 			} else if (type === 'IEND') {
@@ -353,5 +425,6 @@ export async function parsePngChunks(bytes: Uint8Array): Promise<PngChunkMetadat
 
 		offset = dataEnd + 4; // skip CRC
 	}
+	result.colorManaged = browserConvertsColor(color);
 	return result;
 }

@@ -126,6 +126,63 @@ assert.ok(float64Cases >= 1, 'Expected a little-endian float64 NPY fixture on th
 	// Big-endian float64 stays with the Rust decoder.
 	assert.equal(decodeNativeNpyFast(bufferToArrayBuffer(npy([4, 4], { dtype: '>f8' }))), null);
 }
+
+// Masks, label maps and big-endian samples are rewritten inside the file's own
+// buffer and must match the Rust dataset, alone and inside an NPZ at every
+// alignment. What float32 cannot hold goes to Rust with its bytes untouched.
+{
+	const wasm = await import(pathToFileURL(path.resolve('media/wasm/tiff-wasm.js')).href);
+	const fs = await import('node:fs');
+	await wasm.default({ module_or_path: fs.readFileSync('media/wasm/tiff-wasm.wasm') });
+	const { npz } = require('./lib/numpy-dataset-fixtures.cjs');
+	const array = (dtype, values) => {
+		const size = Number(dtype[2]), data = Buffer.alloc(values.length * size);
+		const suffix = dtype[0] === '>' ? 'BE' : 'LE';
+		values.forEach((value, i) => {
+			if (dtype[1] === 'f') data[`writeFloat${suffix}`](value, i * size);
+			else if (size === 8) data[`writeBig${dtype[1] === 'u' ? 'U' : ''}Int64${suffix}`](BigInt(value), i * size);
+			else data[`write${dtype[1] === 'i' ? '' : 'U'}Int${size * 8}${size === 1 ? '' : suffix}`](Number(value), i * size);
+		});
+		const text = `{'descr': '${dtype}', 'fortran_order': False, 'shape': (${values.length / 2}, 2), }`;
+		const header = Buffer.from(text.padEnd(Math.ceil((text.length + 11) / 64) * 64 - 11) + '\n', 'latin1');
+		const prefix = Buffer.from([0x93, 0x4e, 0x55, 0x4d, 0x50, 0x59, 1, 0, header.length & 255, header.length >> 8]);
+		return Buffer.concat([prefix, header, data]);
+	};
+	const same = (label, file) => {
+		const input = bufferToArrayBuffer(file);
+		const decoded = decodeNativeNpyFast(input, true, true);
+		assert.ok(decoded, `${label}: decoded in place`);
+		const dataset = new wasm.NumpyDataset(file);
+		const rust = dataset.decode('{}');
+		const expected = rust.sample_kind === 1 ? rust.take_data_as_u8() : rust.sample_kind === 2 ? rust.take_data_as_u16() : rust.take_data_as_f32();
+		assert.deepEqual(decoded.data.constructor.from(decoded.data), decoded.data.constructor.from(expected), `${label}: samples`);
+		assert.deepEqual([decoded.stats.min, decoded.stats.max, decoded.validCount, decoded.nonFiniteCount],
+			[rust.data_min, rust.data_max, rust.valid_count, rust.non_finite_count], `${label}: statistics`);
+		assert.deepEqual(decoded.numericDomain, { bitsPerSample: rust.bits_per_sample, sampleFormat: rust.sample_format,
+			typeMin: rust.type_min, typeMax: rust.type_max, sourceNumericType: rust.source_numeric_type }, `${label}: numeric domain`);
+		assert.deepEqual(decoded.metadata, JSON.parse(rust.metadata_json), `${label}: metadata`);
+		assert.equal(rust.has_exact, false, `${label}: Rust rounds nothing either`);
+	};
+	const limit = 2 ** 24;
+	for (const [dtype, values] of [
+		['|b1', [0, 1, 1, 0, 1, 0]], ['>u2', [0, 1, 256, 65535, 4660, 7]], ['>f4', [0, -0, 1.5, NaN, Infinity, -3.25e-20]],
+		['<i4', [0, -1, limit, -limit, 255, 1000]], ['<u4', [0, 1, limit, 2, 255, 1000]],
+		['<i8', [0, -1, limit, -limit, 255, 1000]], ['<u8', [0, 1, limit, 2, 255, 1000]],
+	]) {
+		same(dtype, array(dtype, values));
+		for (let length = 1; length <= 8; length++) same(`${dtype} in an NPZ`, npz([['m'.repeat(length), array(dtype, values)]]));
+	}
+	for (const [dtype, value] of [['<i4', limit + 1], ['<i4', -limit - 1], ['<u4', 2 ** 32 - 1], ['<i8', limit + 1], ['<i8', 2n ** 63n - 1n], ['<i8', -(2n ** 63n)],
+		['<i8', 2n ** 32n], ['<i8', -(2n ** 32n)], ['<u8', 2n ** 64n - 1n], ['<u8', 2n ** 63n], ['|b1', 2]]) {
+		for (const file of [array(dtype, [0, 1, 1, value]), ...['a', 'ab', 'abc', 'abcd'].map(name => npz([[name, array(dtype, [0, 1, 1, value])]]))]) {
+			const input = bufferToArrayBuffer(file);
+			assert.equal(decodeNativeNpyFast(input, true, true), null, `${dtype} ${value} goes to Rust`);
+			assert.deepEqual(new Uint8Array(input), Uint8Array.from(file), `${dtype} ${value}: bytes untouched`);
+		}
+	}
+	const swapped = bufferToArrayBuffer(array('>f4', [1, 2]));
+	assert.throws(() => decodeNativeNpyFast(swapped, true, true, () => { throw new Error('scan failed'); }), error => error.sourceConsumed === true);
+}
 assert.ok(fallback >= 5, `Expected unsupported variants to retain Rust fallback, got ${fallback}`);
 
 // Exercise all header alignments, binary samples whose first bytes look
@@ -164,6 +221,42 @@ for (const magic of ['P5', 'P6']) {
 			assert.deepEqual(image.data, values);
 			assert.equal(image.data.buffer, buffer);
 		}
+	}
+}
+
+// The in-place paths and the Rust decoder give the same image and the same
+// metadata, and files with anything unusual are left to Rust.
+{
+	const wasm = await import(pathToFileURL(path.resolve('media/wasm/tiff-wasm.js')).href);
+	const fs = await import('node:fs');
+	await wasm.default({ module_or_path: fs.readFileSync('media/wasm/tiff-wasm.wasm') });
+	const { decodePfmWithWasm, decodePpmWithWasm } = await import(new URL('./wasm-decoders.js', moduleUrl));
+	const raster = size => Buffer.from(Uint8Array.from({ length: size }, (_, i) => (i * 37 + 9) & 63));
+	const file = (header, size) => bufferToArrayBuffer(Buffer.concat([Buffer.from(header, 'latin1'), raster(size)]));
+	const pam = (type, depth, maxval) => `P7\n# note\nWIDTH 5\nHEIGHT 3\nDEPTH ${depth}\nMAXVAL ${maxval}\nTUPLTYPE ${type}\nENDHDR\n`;
+	const compare = (label, fast, rust) => {
+		assert.ok(fast, `${label}: decoded in place`);
+		for (const field of ['width', 'height', 'channels', 'formatLabel', 'metadata', 'numericDomain']) { assert.deepEqual(fast[field], rust[field], `${label}: ${field}`); }
+		assert.deepEqual(new Uint8Array(fast.data.buffer, fast.data.byteOffset, fast.data.byteLength),
+			new Uint8Array(rust.data.buffer, rust.data.byteOffset, rust.data.byteLength), `${label}: samples`);
+	};
+	for (const [header, size] of [
+		...[['BLACKANDWHITE', 1, 1], ['GRAYSCALE', 1, 255], ['GRAYSCALE_ALPHA', 2, 65535], ['RGB', 3, 255], ['RGB', 3, 4095], ['RGB_ALPHA', 4, 65535]]
+			.map(([type, depth, maxval]) => [pam(type, depth, maxval), 15 * depth * (maxval > 255 ? 2 : 1)]),
+		['P5\x0b5\x0c3 255\n', 15], ['P6 5 3 65535\r\n', 90],
+	]) {
+		compare(JSON.stringify(header), decodeBinaryNetpbmFast(file(header, size)), decodePpmWithWasm(wasm.decode_ppm_display_fast, file(header, size), 'test'));
+	}
+	for (const [header, size] of [['PF4\n5 3\n-1\n', 240], ['PF\n5 3\n1.0\n', 180], ['Pf 5 3 # w h\n0.25\n', 60], ['Pf\n5 3\n-255\n', 60]]) {
+		compare(JSON.stringify(header), decodeNativePfmFast(file(header, size)), decodePfmWithWasm(wasm.decode_pfm_display_fast, file(header, size), 'test'));
+	}
+	for (const [label, header, size] of [
+		['one byte short', 'P5 5 3 255\n', 14], ['another image follows', 'P5 5 3 255\n' + '.'.repeat(15) + 'P5 5 3 255\n', 15],
+		['maxval too large', 'P5 5 3 70000\n', 60], ['ink', pam('CMYK', 4, 255), 60], ['unknown bands', pam('RGBN', 4, 255), 60],
+		['depth disagrees', pam('RGB', 4, 255), 60], ['no size', pam('RGB', 3, 255).replace('WIDTH 5\n', ''), 45], ['text', 'P2 5 3 255\n', 60],
+	]) { assert.equal(decodeBinaryNetpbmFast(file(header, size)), null, label); }
+	for (const [label, header, size] of [['one byte short', 'Pf\n5 3\n-1\n', 59], ['half floats', 'Ph\n5 3\n-1\n', 30], ['no scale', 'Pf\n5 3\n0\n', 60]]) {
+		assert.equal(decodeNativePfmFast(file(header, size)), null, `PFM ${label}`);
 	}
 }
 
@@ -270,7 +363,7 @@ for (let trial = 0; trial < 2000; trial++) {
             assert.deepEqual(decodeNativeNpyFast(fixture(), { float: true, uint: false }, true).stats, reference.stats);
         }
     }
-    for (const dtype of ['>u2', '>f4', '>f8', '|u2']) {
+    for (const dtype of ['>f8', '|u2', '>i4', '<i2']) {
         assert.equal(decodeNativeNpyFast(bufferToArrayBuffer(npy([5, 6], { dtype })), true, true), null);
     }
     const malformed = npy([5, 6]);
@@ -303,7 +396,7 @@ for (let trial = 0; trial < 2000; trial++) {
     // Everything else stays with the Rust dataset, its bytes untouched.
     const two = [['a', npy([5, 6])], ['b', npy([5, 6])]];
     for (const archive of [npz(two), npz([['a', npy([5, 6])]], { compressed: true }), npz([['a', npy([5, 6])]], { zip64: true }),
-        npz([['a', npy([2, 5, 6])]]), npz([['a', npy([5, 6], { dtype: '>f4' })]]), npz([['a', npy([5, 6], { fortran: true })]])]) {
+        npz([['a', npy([2, 5, 6])]]), npz([['a', npy([5, 6], { dtype: '>f8' })]]), npz([['a', npy([5, 6], { fortran: true })]])]) {
         const input = bufferToArrayBuffer(archive);
         assert.equal(decodeNativeNpyFast(input, true, true), null);
         assert.deepEqual(Buffer.from(input), archive);

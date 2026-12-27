@@ -50,6 +50,8 @@ export interface DeferredRenderOptions {
   topDown?: boolean;
   typeMin?: number;
   typeMax?: number;
+  /** Whether the sample after the colours is opacity; see RenderOptions. */
+  extraSamplesAreAlpha?: boolean;
 }
 
 /** Basic min/max statistics for image data. */
@@ -71,12 +73,15 @@ export interface ScientificDecodedImage {
 	width: number;
 	height: number;
 	channels: number;
-	data: Float32Array;
+	/** f32, or the source's own unsigned 8/16-bit type where it holds every value. */
+	data: Float32Array | Uint8Array | Uint16Array;
 	/**
 	 * `data` at full precision, for readouts, when the float32 carrier rounds
 	 * some sample (float64, 64-bit and large 32-bit integers, scaled values).
 	 */
 	exactData?: Float64Array;
+	/** False when the decode worker did not keep the file for another plane. */
+	sourceRetained?: boolean;
 	metadata: Record<string, any>;
 	numericDomain: {
 		bitsPerSample: number;
@@ -93,6 +98,8 @@ export interface ScientificDecodedImage {
 	 * of rescanning with `ImageStatsCalculator` on the load path.
 	 */
 	stats: Stats;
+	/** ICC profile to show the samples with, when they are not sRGB (JPEG XL). */
+	displayProfile?: Uint8Array;
 	nonFiniteCount: number;
 	validCount: number;
 	decodeTimings?: { name: string, durationMs: number }[];

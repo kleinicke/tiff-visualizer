@@ -19,6 +19,7 @@
 //! in the codec module.
 
 use crate::DecodeError;
+use exr::meta::attribute::{ChannelDescription, SampleType};
 
 /// OpenEXR's compression codes.
 pub(crate) const HTJ2K256: u8 = 10;
@@ -44,15 +45,21 @@ pub(crate) fn lines_per_chunk(compression: u8) -> usize {
     }
 }
 
-/// Why a part with these channels (sample bytes and sampling) cannot be
-/// decoded, checked before any chunk is read.
-pub(crate) fn unsupported_channels(channels: &[(usize, i32, i32)]) -> Option<DecodeError> {
-    if channels.iter().any(|&(bytes, _, _)| bytes != 2) {
+/// Why a part with these channels cannot be decoded, checked before any chunk
+/// is read.
+pub(crate) fn unsupported_channels(channels: &[ChannelDescription]) -> Option<DecodeError> {
+    if channels
+        .iter()
+        .any(|channel| channel.sample_type != SampleType::F16)
+    {
         return Some(DecodeError::new(
             "EXR uses HTJ2K compression for 32-bit (float or uint) channels, which this viewer cannot decode yet",
         ));
     }
-    if channels.iter().any(|&(_, x, y)| x != 1 || y != 1) {
+    if channels
+        .iter()
+        .any(|channel| channel.sampling.0 != 1 || channel.sampling.1 != 1)
+    {
         return Some(DecodeError::new(
             "EXR uses HTJ2K compression for subsampled channels, which this viewer cannot decode yet",
         ));
@@ -139,12 +146,7 @@ pub(crate) fn decode_chunk(
     }
     let codestream = without_nlt(&chunk[codestream_at..])?;
 
-    let settings = dicom_toolkit_jpeg2000::DecodeSettings::default();
-    let image = dicom_toolkit_jpeg2000::Image::new(&codestream, &settings)
-        .map_err(|e| invalid(&format!("a chunk's codestream: {e:?}")))?;
-    let mut raw = image
-        .decode_native()
-        .map_err(|e| invalid(&format!("a chunk's codestream: {e:?}")))?;
+    let (raw, _) = super::jpeg2000_embedded::decode_embedded(&codestream, "EXR: a chunk")?;
     if raw.width as usize != width
         || raw.height as usize != lines
         || usize::from(raw.num_components) != channels
@@ -156,7 +158,7 @@ pub(crate) fn decode_chunk(
     if raw.bytes_per_sample != 2 || raw.bit_depth != 16 || raw.data.len() != total {
         return Err(invalid("a chunk's codestream does not hold 16-bit samples"));
     }
-    if !crate::formats::jpeg2000_signed::restore_signed_components(&codestream, &mut raw) {
+    if !raw.signed {
         return Err(invalid("a chunk's half samples are not coded as signed"));
     }
 

@@ -45,6 +45,8 @@ export interface ImageSettings extends Partial<DisplaySettings> {
   showScaleBar?: boolean;
   /** `tiffVisualizer.scaleBar.anchorToImage`: the scale bar starts at the bottom of the image and a moved bar stays at its place in the image. */
   scaleBarAnchorToImage?: boolean;
+  /** Session-wide intensity color bar visibility, owned by the host. */
+  showColorBar?: boolean;
   gpuAcceleration?: boolean;
   navigationShortcuts?: Record<string, string[]>;
   /** Wheel zooms about the cursor without a modifier key, and dragging the image pans it. */
@@ -61,6 +63,10 @@ export interface ImageSettings extends Partial<DisplaySettings> {
   /** Design experiments, each off by default; see shared/experiments.ts. */
   experiments?: Experiments;
   plyVisualizerInstalled?: boolean;
+  /** The host can decode HEIC with a tool of its operating system (see system-decode.ts). */
+  systemImageDecoder?: boolean;
+  /** Whether this host answers `remoteRangeRequest`. */
+  remoteRangeHost?: boolean;
   resourceUri?: string;
   src?: string;
 	/** Original HTTP(S) TIFF URL; activates the range-backed byte source. */

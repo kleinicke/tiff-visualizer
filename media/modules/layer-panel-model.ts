@@ -1,7 +1,10 @@
-import type { Layer, LayerAdjustment } from './layer-compositor.js';
+import { isPassThroughGroup, type Layer, type LayerAdjustment } from './layer-compositor.js';
 
 export function blendModePatch(layer: Layer, nextMode: string): Partial<Layer> {
-	const patch: Partial<Layer> = { blendMode: nextMode };
+	const patch: Partial<Layer> = { blendMode: nextMode, compositing: undefined };
+	// The user's choice replaces a source mode the compositors only
+	// approximate; pass-through groups return to theirs with Normal.
+	if (layer.sourceBlendMode && !isPassThroughGroup(layer)) { patch.sourceBlendMode = undefined; }
 	if (nextMode === 'mask') {
 		if (!layer.maskCondition) { patch.maskCondition = { op: 'gt', threshold: (layer.typeMax || 1) * 0.5 }; }
 		patch.maskPreviousClipped = !!layer.clipped;

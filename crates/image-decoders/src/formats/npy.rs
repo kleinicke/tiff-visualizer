@@ -12,11 +12,11 @@
 //! dtype's byte-order prefix.
 
 use super::json_value::{to_json_string, JsonValue};
+use super::npy_header::BFLOAT16;
 use crate::DecodeError;
 use crate::DecodedArray;
 
-/// Intermediate result shared by the single-array (`.npy`) and archive
-/// (`.npz`) entry points, before being assembled into `DecodedArray` by
+/// One decoded array, before being assembled into `DecodedArray` by
 /// `decode_npy_impl` below.
 pub(crate) struct NpyParsed {
     pub width: u32,
@@ -44,6 +44,9 @@ pub(crate) struct NpyParsed {
 pub(super) fn numeric_info_from_dtype(dtype: &str) -> (u32, u32, String, f64, f64) {
     // A boolean mask is one byte per sample like `i1`, but its values are
     // 0 and 1; the dataset decoder reports it so, and this path must agree.
+    if dtype == BFLOAT16 {
+        return (3, 16, "bfloat16".to_string(), 0.0, 1.0);
+    }
     if dtype.ends_with("b1") {
         return (1, 8, "uint8".to_string(), 0.0, 1.0);
     }
@@ -106,11 +109,8 @@ pub(super) fn numeric_info_from_dtype(dtype: &str) -> (u32, u32, String, f64, f6
 }
 
 const NPY_MAGIC: [u8; 6] = [0x93, 0x4E, 0x55, 0x4D, 0x50, 0x59];
-const ZIP_LOCAL_HEADER_SIG: u32 = 0x04034b50;
 
-/// Decode either a plain `.npy` buffer or a `.npz` (ZIP) archive, dispatching
-/// on the ZIP local-file-header signature in the first 4 bytes — mirroring
-/// `decodeFormat`'s `case 'npy':` arm in `media/decode-worker.ts`.
+/// Decode a plain `.npy` buffer. Archives open through `NumpyDataset`.
 pub(crate) fn decode_npy_impl(data: &[u8]) -> Result<DecodedArray, DecodeError> {
     decode_npy_impl_with_source_reuse(data, false)
 }
@@ -123,16 +123,7 @@ fn decode_npy_impl_with_source_reuse(
     data: &[u8],
     reuse_plain_native_f32: bool,
 ) -> Result<DecodedArray, DecodeError> {
-    let parsed = if data.len() >= 4 {
-        let sig = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
-        if sig == ZIP_LOCAL_HEADER_SIG {
-            decode_npz(data)?
-        } else {
-            decode_npy_single(data, reuse_plain_native_f32)?
-        }
-    } else {
-        decode_npy_single(data, reuse_plain_native_f32)?
-    };
+    let parsed = decode_npy_single(data, reuse_plain_native_f32)?;
 
     let metadata_json = to_json_string(&JsonValue::Obj(vec![(
         "dtype".to_string(),
@@ -157,6 +148,7 @@ fn decode_npy_impl_with_source_reuse(
         data_f32: parsed.data,
         data_u8: Vec::new(),
         data_u16: Vec::new(),
+        packed_len: None,
         source_data_offset: parsed.source_data_offset.unwrap_or(0),
         can_reuse_source: parsed.source_data_offset.is_some(),
         data_min: 0.0,
@@ -278,6 +270,11 @@ pub(super) fn read_npy_samples(
         }
         return Ok(out);
     }
+    if dtype == BFLOAT16 {
+        return convert::<2>(data, off, elems, 2, |b| {
+            f32::from_bits(u32::from(u16::from_le_bytes(b)) << 16)
+        });
+    }
     if dtype == ">f4" {
         return convert::<4>(data, off, elems, 4, f32::from_be_bytes);
     }
@@ -350,7 +347,9 @@ pub(super) fn read_npy_samples(
 
 /// The samples of `dtype` that float32 can round (doubles, 32- and 64-bit
 /// integers) at full precision, read as [`read_npy_samples`] reads them;
-/// empty for every dtype float32 holds exactly.
+/// empty for every dtype float32 holds exactly. Also empty
+/// when it rounds none of them: that is checked before anything is allocated,
+/// so an exact copy costs memory only where a readout would differ.
 // 64-bit integers beyond 2^53 round in f64 too, as the readout shows them.
 #[allow(clippy::cast_precision_loss)]
 pub(super) fn read_npy_exact(
@@ -374,13 +373,18 @@ pub(super) fn read_npy_exact(
             .and_then(|v| v.checked_add(N))
             .ok_or_else(oob)?;
         let src = get_slice(data, off, total)?;
-        Ok((0..elems)
-            .map(|i| {
-                let mut raw = [0u8; N];
-                raw.copy_from_slice(&src[i * step..i * step + N]);
-                conv(raw)
-            })
-            .collect())
+        let samples = (0..elems).map(|i| {
+            let mut raw = [0u8; N];
+            raw.copy_from_slice(&src[i * step..i * step + N]);
+            conv(raw)
+        });
+        #[allow(clippy::cast_possible_truncation)] // the comparison is the rounding
+        let rounds = |v: f64| !v.is_nan() && f64::from(v as f32) != v;
+        Ok(if samples.clone().any(rounds) {
+            samples.collect()
+        } else {
+            Vec::new()
+        })
     }
     let little = !dtype.starts_with('>');
     if dtype.ends_with("f8") {
@@ -449,7 +453,6 @@ fn convert<const N: usize>(
     Ok(out)
 }
 
-/// Decode a single `.npy` buffer (also used per-entry from `.npz`).
 pub(crate) fn decode_npy_single(
     data: &[u8],
     reuse_native_f32: bool,
@@ -511,6 +514,9 @@ pub(crate) fn decode_npy_single(
     let channels = dim(channels)?;
     if channels == 0 {
         return Err(DecodeError::new("NPY array has no channels"));
+    }
+    if width == 0 || height == 0 {
+        return Err(DecodeError::new("NPY array is empty"));
     }
 
     let elems = width.saturating_mul(height).saturating_mul(channels);
@@ -575,120 +581,6 @@ pub(crate) fn decode_npy_single(
         source_data_offset,
         source_stats,
     })
-}
-
-fn read_u16_le(data: &[u8], offset: usize) -> Result<u16, DecodeError> {
-    let b = get_slice(data, offset, 2)?;
-    Ok(u16::from_le_bytes([b[0], b[1]]))
-}
-
-fn read_u32_le(data: &[u8], offset: usize) -> Result<u32, DecodeError> {
-    let b = get_slice(data, offset, 4)?;
-    Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-}
-
-/// Removes the FIRST occurrence of `from` anywhere in `s`, matching JS
-/// `String.prototype.replace(from, to)` with a plain-string (non-regex,
-/// non-global) argument.
-fn replace_first(s: &str, from: &str) -> String {
-    match s.find(from) {
-        Some(idx) => {
-            let mut out = String::with_capacity(s.len());
-            out.push_str(&s[..idx]);
-            out.push_str(&s[idx + from.len()..]);
-            out
-        }
-        None => s.to_string(),
-    }
-}
-
-fn decode_npz(data: &[u8]) -> Result<NpyParsed, DecodeError> {
-    let mut offset = 0usize;
-    // Ordered like a JS object: first-insertion position is kept even when a
-    // later entry overwrites an existing key.
-    let mut arrays: Vec<(String, NpyParsed)> = Vec::new();
-
-    if let Some(limit) = data.len().checked_sub(4) {
-        while offset < limit {
-            let sig = match data.get(offset..offset + 4) {
-                Some(b) => u32::from_le_bytes([b[0], b[1], b[2], b[3]]),
-                None => break,
-            };
-            if sig != ZIP_LOCAL_HEADER_SIG {
-                offset += 1;
-                continue;
-            }
-
-            let flags = read_u16_le(data, offset + 6)?;
-            let comp = read_u16_le(data, offset + 8)?;
-            let comp_size = read_u32_le(data, offset + 18)? as usize;
-            let name_len = read_u16_le(data, offset + 26)? as usize;
-            let extra_len = read_u16_le(data, offset + 28)? as usize;
-            let name_bytes = get_slice(data, offset + 30, name_len)?;
-            let file_name = String::from_utf8_lossy(name_bytes).into_owned();
-            let data_offset = offset + 30 + name_len + extra_len;
-
-            // When general-purpose flag bit 3 is set, the local header's sizes
-            // are placeholders and the real ones follow the entry in a data
-            // descriptor. numpy writes such archives, with `compSize` left as 0
-            // or 0xFFFFFFFF. Treating that placeholder as a real length would
-            // read past the entry (and, on wasm32's 32-bit `usize`, overflow),
-            // so the extent is unknown and we fall back to "rest of buffer".
-            let has_data_descriptor = (flags & 0x08) != 0;
-            let available = data.len().saturating_sub(data_offset);
-            let size_unknown = has_data_descriptor || comp_size == 0 || comp_size == 0xFFFF_FFFF;
-            let entry_size = if size_unknown {
-                available
-            } else {
-                comp_size.min(available)
-            };
-
-            if file_name.ends_with(".npy") && comp == 0 {
-                // The NPY header inside self-describes its own length, so an
-                // over-long slice is harmless — trailing bytes are ignored.
-                let entry_bytes = get_slice(data, data_offset, entry_size)?;
-                // This offset is relative to an extracted ZIP entry rather
-                // than the caller's original NPZ buffer, so it cannot be reused.
-                let parsed = decode_npy_single(entry_bytes, false)?;
-                let key = replace_first(&file_name, ".npy");
-                match arrays.iter_mut().find(|(k, _)| k == &key) {
-                    Some(existing) => existing.1 = parsed,
-                    None => arrays.push((key, parsed)),
-                }
-            }
-
-            // With a known size, jump straight past the entry. With an unknown
-            // one, resume the byte-wise signature scan at the start of this
-            // entry's data so any FOLLOWING entries are still discovered —
-            // skipping to the end of the buffer would silently find only the
-            // first array in a multi-entry archive. `data_offset > offset`
-            // always, so the loop still makes progress.
-            offset = if size_unknown {
-                data_offset
-            } else {
-                data_offset + entry_size
-            };
-        }
-    }
-
-    if arrays.is_empty() {
-        return Err(DecodeError::new("NPZ contains no uncompressed .npy arrays"));
-    }
-
-    let pick_idx = arrays
-        .iter()
-        .position(|(k, _)| {
-            let lower = k.to_lowercase();
-            lower.contains("depth")
-                || lower.contains("dispar")
-                || lower.contains("inv")
-                || lower.contains('z')
-                || lower.contains("range")
-        })
-        .unwrap_or(0);
-
-    let (_key, parsed) = arrays.swap_remove(pick_idx);
-    Ok(parsed)
 }
 
 /// Shared header reader for the compatibility raster API and dataset navigation.

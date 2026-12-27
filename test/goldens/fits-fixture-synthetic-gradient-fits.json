@@ -16,7 +16,49 @@
     "bzero": -100,
     "object": "Synthetic gradient",
     "unit": "adu",
-    "firstPlaneOnly": false
+    "attributes": [
+      {
+        "group": "FITS header",
+        "entries": [
+          [
+            "SIMPLE",
+            "T"
+          ],
+          [
+            "BITPIX",
+            "16"
+          ],
+          [
+            "NAXIS",
+            "2"
+          ],
+          [
+            "NAXIS1",
+            "32"
+          ],
+          [
+            "NAXIS2",
+            "24"
+          ],
+          [
+            "BSCALE",
+            "0.5"
+          ],
+          [
+            "BZERO",
+            "-100"
+          ],
+          [
+            "OBJECT",
+            "Synthetic gradient"
+          ],
+          [
+            "BUNIT",
+            "adu"
+          ]
+        ]
+      }
+    ]
   },
   "numericDomain": {
     "bitsPerSample": 16,

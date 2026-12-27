@@ -1,3 +1,5 @@
+import { applyDisplayTransform, displayTransform, profileName, profileTransform, type DisplayTransform } from './icc-display.js';
+import { sampleText } from './number-text.js';
 import { imageRaster, type ActiveImage } from './active-image.js';
 import { DecodeWorkerClient } from './decode-worker-client.js';
 import { ImageRenderer, ImageStatsCalculator, NormalizationHelper } from './normalization-helper.js';
@@ -27,6 +29,46 @@ async function decodeLayeredLocally(format: LayeredDocumentFormat, buffer: Array
 	return decoder.decodeLayeredPreview(format, buffer, options || {});
 }
 
+/** Notes the document's colour profile, and whether the viewer can show its colours. */
+function describeProfile(decoded: DecodedLayeredPreview): DecodedLayeredPreview {
+	const { iccProfile, iccChannels, bitDepth } = decoded;
+	if (!iccProfile) { return decoded; }
+	const applied = bitDepth !== 32 && profileTransform(iccProfile, iccChannels ?? 3);
+	return { ...decoded, metadata: { ...decoded.metadata, colorProfile: `${profileName(iccProfile) || 'unnamed'}${applied ? '' : ' (not applied)'}` } };
+}
+
+/** How to show samples in the document's colours; 32-bit ones are linear light and stay as they are. */
+function documentDisplay({ iccProfile, iccChannels, bitDepth }: DecodedLayeredPreview): DisplayTransform | undefined {
+	return (iccProfile && bitDepth !== 32 && displayTransform(iccProfile, iccChannels ?? 3)) || undefined;
+}
+
+/**
+ * How two RGBA rasters of one size differ, over at most 256 x 256 evenly
+ * spaced pixels, both seen on white: the share of pixels off by more than one
+ * of 255 steps, and the largest difference in those steps.
+ */
+export function compareRasters(flattened: LayeredPixelArray, composed: LayeredPixelArray, width: number, height: number, bitDepth: number): { differentPixelRatio: number; maximumDifference: number } | undefined {
+	if (flattened.length !== width * height * 4 || composed.length !== flattened.length) { return undefined; }
+	const scale = 255 / (bitDepth === 32 ? 1 : bitDepth === 16 ? 65535 : 255);
+	const columns = Math.min(256, width), rows = Math.min(256, height);
+	let different = 0, maximumDifference = 0;
+	const onWhite = (data: LayeredPixelArray, at: number, channel: number) => {
+		const alpha = data[at + 3] * scale / 255;
+		return data[at + channel] * scale * alpha + 255 * (1 - alpha);
+	};
+	for (let row = 0; row < rows; row++) {
+		const y = Math.floor((row + 0.5) * height / rows);
+		for (let column = 0; column < columns; column++) {
+			const at = (y * width + Math.floor((column + 0.5) * width / columns)) * 4;
+			let difference = 0;
+			for (let channel = 0; channel < 3; channel++) { difference = Math.max(difference, Math.abs(onWhite(flattened, at, channel) - onWhite(composed, at, channel))); }
+			if (difference > 1) { different++; }
+			maximumDifference = Math.max(maximumDifference, difference);
+		}
+	}
+	return { differentPixelRatio: different / (rows * columns), maximumDifference: Math.round(maximumDifference) };
+}
+
 export class LayeredPreviewProcessor {
   resetForNewFile(): void {
     this._isInitialLoad = true;
@@ -51,14 +93,18 @@ export class LayeredPreviewProcessor {
 	metadata: Record<string, string | number | boolean> = {};
 	_cachedStats: { min: number; max: number } | undefined;
 	previewMode: 'integrated' | 'reconstructed' = 'integrated';
+	private _previewDisplay: DisplayTransform | undefined;
+	/** The document's colours to sRGB, for what is drawn from its layers. */
+	layersDisplay: DisplayTransform | undefined;
 	decodeEditableLayers = true;
 	onLayersReady: ((decoded: DecodedLayeredPreview) => void) | null = null;
 	/**
 	 * Whether the viewer shows (or is about to restore) the Layers view. A
-	 * PSD/PSB's layer rasters are decoded only then: each is canvas-sized
+	 * document's layer rasters are decoded only then: each can be canvas-sized
 	 * RGBA, three of them for a 5000² document hold 300 MB.
 	 */
 	layersWanted: () => boolean = () => true;
+	private _source: { src: string; format: LayeredDocumentFormat; signal: AbortSignal | undefined } | null = null;
 	private _deferredDecodeToken = 0;
 	private _deferredLayersPromise: Promise<void> | null = null;
 	private _parkedLayerDecode: (() => void) | null = null;
@@ -84,7 +130,7 @@ export class LayeredPreviewProcessor {
 			decoded = parallel.decoded;
 			buffer = parallel.buffer;
 		}
-		let layersUnavailable = false;
+		let layersUnavailable = false, layersDecoded = false;
 		if (!decoded) {
 			try {
 				decoded = await DecodeWorkerClient.decodeWithFallback(
@@ -101,16 +147,28 @@ export class LayeredPreviewProcessor {
 				layersUnavailable = true;
 			}
 		}
+		if (splitLayeredDecode && decoded.document.compositeMissing) {
+			const composed = await this._composeFromLayers(src, format, signal, buffer.byteLength ? buffer : undefined, decoded);
+			layersDecoded = composed !== decoded;
+			decoded = composed;
+			if (layersDecoded) { buffer = new ArrayBuffer(0); }
+		}
+		decoded = describeProfile(decoded);
+		this._previewDisplay = this.layersDisplay = documentDisplay(decoded);
 		this._cachedStats = undefined;
 		this._lastRaw = decoded;
+		this._source = { src, format, signal };
 		this.previewMode = 'integrated';
 		this.document = decoded.document;
 		this.metadata = decoded.metadata || {};
 		this._postFormatInfo(decoded);
 		// A buffer still attached here (the PSD path keeps it) saves reading the
 		// whole document again for its layers.
-		if (splitLayeredDecode && !layersUnavailable) {
-			if ((format === 'psd' || format === 'psb') && !this.layersWanted()) {
+		if (layersDecoded) {
+			const token = ++this._deferredDecodeToken, ready = decoded;
+			setTimeout(() => { if (token === this._deferredDecodeToken && !signal?.aborted) { this.onLayersReady?.(ready); } }, 0);
+		} else if (splitLayeredDecode && !layersUnavailable) {
+			if (!this.layersWanted()) {
 				// Read the file again if the Layers view opens; holding the source
 				// until then would cost as much as decoding.
 				this._parkedLayerDecode = () => this._startDeferredLayerDecode(src, format, signal, undefined, true);
@@ -171,6 +229,48 @@ export class LayeredPreviewProcessor {
 		// The worker took the bytes and did not hand them back.
 		if (!buffer.byteLength) { buffer = await DecodeWorkerClient.fetchArrayBuffer(src, signal, format); }
 		return { decoded: null, buffer };
+	}
+
+	/**
+	 * The picture of a document saved without its flattened image, composed
+	 * from its layers, which come along for the Layers view. The placeholder
+	 * stays, and says so, when no layer can be drawn.
+	 */
+	private async _composeFromLayers(
+		src: string,
+		format: LayeredDocumentFormat,
+		signal: AbortSignal | undefined,
+		source: ArrayBuffer | undefined,
+		placeholder: DecodedLayeredPreview,
+	): Promise<DecodedLayeredPreview> {
+		if (placeholder.document.rasterLayerCount) {
+			try {
+				const composed = await this._decodeReconstruction(src, format, signal, source);
+				if (composed.document.previewKind === 'reconstructed') { return composed; }
+			} catch (error) {
+				if (signal?.aborted) { throw error; }
+				console.warn(`[LayeredPreview] ${format.toUpperCase()} layers could not be composed:`, error);
+			}
+		}
+		if (!placeholder.data.length) { throw new Error(`${format.toUpperCase()} contains no flattened image, and its layers could not be drawn`); }
+		const { width, height, document } = placeholder;
+		document.warnings.unshift(format === 'psd' || format === 'psb'
+			? 'Saved without a flattened image ("Maximize Compatibility" off), and its layers could not be drawn; this is the placeholder in the file'
+			: `Saved without a flattened image, and its layers could not be drawn; this is a ${width}x${height} thumbnail`);
+		document.previewIsAuthoritative = false;
+		return placeholder;
+	}
+
+	/** The document's layers and their composite, decoded together in the worker. */
+	private async _decodeReconstruction(src: string, format: LayeredDocumentFormat, signal: AbortSignal | undefined, source?: ArrayBuffer): Promise<DecodedLayeredPreview> {
+		const buffer = source || await DecodeWorkerClient.fetchArrayBuffer(src, signal, `${format}-layers`);
+		const decoded = await DecodeWorkerClient.decodeWithFallback(
+			this.decodeWorker, format, buffer, src, signal,
+			(localBuffer, options) => decodeLayeredLocally(format, localBuffer, options),
+			{ layersOnly: true, reconstruct: true },
+		);
+		if (signal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
+		return decoded;
 	}
 
 	/**
@@ -249,6 +349,8 @@ export class LayeredPreviewProcessor {
 			}
 			if (stale() || !this._lastRaw) { return; }
 			const preview = this._lastRaw;
+			decoded = describeProfile(decoded);
+			this.layersDisplay = documentDisplay(decoded);
 			this._lastRaw = {
 				...decoded,
 				data: preview.data,
@@ -343,27 +445,32 @@ export class LayeredPreviewProcessor {
 			this.vscode.postMessage({ type: 'stats', value: stats });
 		}
 		const typeMax = isFloat ? 1 : raw.bitDepth === 16 ? 65535 : 255;
+		const rgb24 = this.settingsManager.settings.rgbAs24BitGrayscale === true;
+		const display = rgb24 ? undefined : this.previewMode === 'reconstructed' ? this.layersDisplay : this._previewDisplay;
 		const normalization = this.settingsManager.settings.normalization;
 		const identityEightBitRgba =
 			raw.bitDepth === 8 && raw.channels === 4 &&
 			(data instanceof Uint8Array || data instanceof Uint8ClampedArray) &&
 			!renderOptions.collectHistogram &&
-			!this.settingsManager.settings.rgbAs24BitGrayscale &&
+			!rgb24 &&
 			(!this.settingsManager.settings.displayColormap || this.settingsManager.settings.displayColormap === 'none') &&
 			NormalizationHelper.isIdentityTransformation(this.settingsManager.settings) &&
 			(normalization?.gammaMode === true ||
 				(normalization?.autoNormalize === false && normalization.min === 0 && normalization.max === 255));
 		if (identityEightBitRgba) {
 			const bytes = data as Uint8Array | Uint8ClampedArray;
-			const clamped = bytes.buffer instanceof ArrayBuffer
+			const clamped = bytes.buffer instanceof ArrayBuffer && !display
 				? new Uint8ClampedArray(bytes.buffer, bytes.byteOffset, bytes.byteLength)
 				: new Uint8ClampedArray(bytes);
+			if (display) { applyDisplayTransform(clamped, display); }
 			return new ImageData(clamped, raw.width, raw.height);
 		}
-		return ImageRenderer.render(data, raw.width, raw.height, raw.channels, isFloat, stats, this.settingsManager.settings, {
+		const rendered = ImageRenderer.render(data, raw.width, raw.height, raw.channels, isFloat, stats, this.settingsManager.settings, {
 			typeMax,
 			collectHistogram: renderOptions.collectHistogram === true,
 		});
+		if (display) { applyDisplayTransform(rendered.data, display); }
+		return rendered;
 	}
 
 	renderWithSettings(renderOptions: DeferredRenderOptions = {}): ImageData | null {
@@ -372,7 +479,11 @@ export class LayeredPreviewProcessor {
 		return this._render(this.activeData(), renderOptions);
 	}
 
-	hasReconstruction(): boolean { return !!this._lastRaw?.reconstructedData; }
+	/** Whether the composed layers can be shown beside the flattened image of an OpenRaster file. */
+	hasReconstruction(): boolean {
+		const raw = this._lastRaw;
+		return !!raw?.reconstructedData || (raw?.formatType === 'ora' && raw.document.previewKind === 'merged' && !raw.document.compositeMissing && !!raw.document.rasterLayerCount);
+	}
 
 	/** Parked or running: the document's editable layers are still to come. */
 	hasDeferredLayersPending(): boolean { return this._deferredLayersPromise !== null || this._parkedLayerDecode !== null; }
@@ -393,9 +504,23 @@ export class LayeredPreviewProcessor {
 			: this._lastRaw.integratedData || this._lastRaw.data;
 	}
 
-	setPreviewMode(mode: 'integrated' | 'reconstructed'): boolean {
-		if (mode === 'reconstructed' && !this.hasReconstruction()) { return false; }
-		if (this.previewMode === mode) { return false; }
+	/** Composes the layers when they are first asked for; false when nothing changed. */
+	async setPreviewMode(mode: 'integrated' | 'reconstructed'): Promise<boolean> {
+		if (this.previewMode === mode || (mode === 'reconstructed' && !this.hasReconstruction())) { return false; }
+		if (mode === 'reconstructed' && !this._lastRaw!.reconstructedData) {
+			const preview = this._lastRaw!, source = this._source;
+			if (!source) { return false; }
+			this._parkedLayerDecode = null;
+			const token = ++this._deferredDecodeToken;
+			const composed = describeProfile(await this._decodeReconstruction(source.src, source.format, source.signal));
+			if (token !== this._deferredDecodeToken || this._lastRaw !== preview || !composed.reconstructedData) { return false; }
+			this.layersDisplay = documentDisplay(composed);
+			this._lastRaw = { ...composed, width: preview.width, height: preview.height, data: preview.data };
+			this.document = composed.document;
+			this.metadata = composed.metadata || {};
+			this.document.reconstruction = compareRasters(preview.data, composed.reconstructedData, preview.width, preview.height, preview.bitDepth);
+			this.onLayersReady?.(this._lastRaw);
+		}
 		this.previewMode = mode;
 		this._cachedStats = undefined;
 		return true;
@@ -417,17 +542,19 @@ export class LayeredPreviewProcessor {
 		const values: number[] = [];
 		const data = this.activeData();
 		for (let channel = 0; channel < raw.channels; channel++) { values.push(Number(data[base + channel])); }
-		const fmt = (value: number) => raw.sampleFormat === 3 ? parseFloat(value.toFixed(6)).toString() : String(value);
+		const fmt = (value: number) => raw.sampleFormat === 3 ? sampleText(value) : String(value);
 		if (values.length === 4) { return `${fmt(values[0])} ${fmt(values[1])} ${fmt(values[2])} α:${fmt(values[3])}`; }
 		return values.map(fmt).join(' ');
 	}
 
 	reset(): void {
+		this._source = null;
 		this._deferredDecodeToken++;
 		this._deferredLayersPromise = null;
 		this._parkedLayerDecode = null;
 		this._lastRaw = null;
 		this.document = null;
+		this._previewDisplay = this.layersDisplay = undefined;
 		this.metadata = {};
 		this._pendingRenderData = null;
 		this._cachedStats = undefined;

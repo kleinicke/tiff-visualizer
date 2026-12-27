@@ -181,3 +181,13 @@ test('an HTJ2K EXR reads exactly as its uncompressed twin', async ({ page, brows
   expect(ht.rows[0].rows[0]?.max).toBeGreaterThan(0);
   expect(ht).toEqual(none);
 });
+
+/** The decoder supplies an EXR's range, so no scan in the page announces it. */
+test('the status bar shows the real range of an EXR in Auto mode', async ({ page }) => {
+  await captureViewerMessages(page);
+  await openInViewer(page, 'test-samples/exr_multilayer_aovs.exr');
+  const select = page.locator('.dataset-overlay label', { hasText: /^Channels\b/ }).locator('select');
+  await expect(page.getByText(/^Auto-Norm: \[/)).toHaveText('Auto-Norm: [-7.5, 23.375]'); // without alpha
+  await select.selectOption({ label: 'ViewLayer.Vector.W' });
+  await expect(page.getByText(/^Auto-Norm: \[/)).toHaveText('Auto-Norm: [80, 85.875]');
+});

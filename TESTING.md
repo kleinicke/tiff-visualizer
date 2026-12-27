@@ -135,6 +135,26 @@ async function testMouseInteractions(page: any, canvas: any)
 async function checkStatusBarEntries(page: any)
 ```
 
+## Comparison with Python reference readers
+
+The goldens show that a decode did not change. This comparison shows that it is
+right: small files in every sample type, codec, layout and byte order are read
+by tifffile, pydicom, astropy, netCDF4, nibabel, OpenEXR, czifile, nd2 and
+others, and every sample must equal what the viewer's own workers return.
+
+```bash
+python3 -m pip install -r scripts/differential/requirements.txt
+npm run compile:quick
+npm run test:reference-readers
+```
+
+It takes a few seconds and runs in CI (`reference-readers.yml`) on every change
+to a decoder. `node scripts/differential/compare.mjs CORPUS --only dicom/`
+narrows it down, `--json FILE` lists every result. Accepted differences are in
+`scripts/differential/known-differences.json`, each with its reason; remove an
+entry once the run reports it as solved. New variants go into the format's
+`make_<format>.py`, preferably before the fix they belong to.
+
 ## Expected Test Results
 
 ### Successful Test Indicators

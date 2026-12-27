@@ -69,6 +69,7 @@
     "czi",
     "nd2",
     "lif",
+    "lof",
     "zeiss",
     "microscopy",
     "openraster",
@@ -77,6 +78,8 @@
     "krita",
     "psd",
     "photoshop",
+    "pdd",
+    "psdt",
     "psb",
     "xcf",
     "gimp",
@@ -85,6 +88,7 @@
     "layered image",
     "layers",
     "avif",
+    "heic",
     "webp"
   ],
   "extensionKind": [
@@ -108,10 +112,58 @@
             "filenamePattern": "*.nii.gz"
           },
           {
-            "filenamePattern": "*.{tif,tiff,tf2,tf8,btf,geotiff,exr,pfm,npy,npz,nii,ppm,pgm,pbm,pam,hdr,tga,rgb,rgba,sgi,bw,jxl,jxr,wdp,hdp,jp2,jpf,jpx,j2k,j2c,jpc,fits,fit,fts,fz,dcm,dicom,DCM,DICOM,nc,nc4,cdf,czi,nd2,lif,sdt,ora,kra,psd,psb,xcf,afphoto,af}"
+            "filenamePattern": "*.fits.gz"
           },
           {
-            "filenamePattern": "*.{png,jpeg,jpg,bmp,ico,webp,avif}"
+            "filenamePattern": "*.fit.gz"
+          },
+          {
+            "filenamePattern": "*.fts.gz"
+          },
+          {
+            "filenamePattern": "*.tif.gz"
+          },
+          {
+            "filenamePattern": "*.tiff.gz"
+          },
+          {
+            "filenamePattern": "*.exr.gz"
+          },
+          {
+            "filenamePattern": "*.pfm.gz"
+          },
+          {
+            "filenamePattern": "*.ppm.gz"
+          },
+          {
+            "filenamePattern": "*.pgm.gz"
+          },
+          {
+            "filenamePattern": "*.pbm.gz"
+          },
+          {
+            "filenamePattern": "*.pam.gz"
+          },
+          {
+            "filenamePattern": "*.npy.gz"
+          },
+          {
+            "filenamePattern": "*.nc.gz"
+          },
+          {
+            "filenamePattern": "*.dcm.gz"
+          },
+          {
+            "filenamePattern": "*.mrc.gz"
+          },
+          {
+            "filenamePattern": "*.xcf.gz"
+          },
+          {
+            "filenamePattern": "*.{tif,tiff,tf2,tf8,btf,geotiff,svs,qptiff,scn,stk,lsm,exr,pfm,phm,pf4,npy,npz,nii,mha,mrc,mrcs,ccp4,safetensors,ppm,pgm,pbm,pnm,pam,hdr,tga,icb,vda,rgb,rgba,sgi,bw,jxl,jxr,wdp,hdp,jp2,jpf,jpx,j2k,j2c,jpc,jph,jhc,jls,fits,fit,fts,fz,ftz,dcm,dicom,DCM,DICOM,nc,nc4,cdf,czi,nd2,lif,lof,sdt,ora,kra,krz,psd,pdd,psdt,psb,xcf,afphoto,afdesign,afpub,af}"
+          },
+          {
+            "filenamePattern": "*.{png,apng,jpeg,jpg,jpe,jfif,jif,jps,mpo,thm,bmp,dib,ico,cur,webp,avif,heic,heif,hif}"
           }
         ]
       },
@@ -263,6 +315,11 @@
         "category": "Scientific Image Visualizer"
       },
       {
+        "command": "tiffVisualizer.toggleColorBar",
+        "title": "Toggle Color Bar",
+        "category": "Scientific Image Visualizer"
+      },
+      {
         "command": "tiffVisualizer.convertColormapToFloat",
         "title": "Decode Colormap Image to Float",
         "category": "Scientific Image Visualizer"
@@ -355,7 +412,7 @@
         {
           "command": "tiffVisualizer.browseAndAddToCollection",
           "title": "Add Image to Visualizer Collection",
-          "when": "resourceExtname =~ /^\\.(png|jpe?g|tiff?|exr|pfm|npy|npz|pp[mgb]|hdr|tga|rgb|rgba|sgi|bw|webp|avif|bmp|ico|jxl|fits?|fts|fz|dcm|dicom|nc4?|cdf|czi|nd2|lif|ora|kra|psd|psb|xcf|afphoto|af)$/i && tiffVisualizer.activeMode != 'layers'",
+          "when": "resourceFilename =~ /\\.(tif|tiff|tf2|tf8|btf|geotiff|svs|qptiff|scn|stk|lsm|exr|pfm|phm|pf4|ppm|pgm|pbm|pnm|pam|png|apng|jpg|jpeg|jpe|jfif|jif|jps|mpo|thm|npy|npz|nii|nrrd|mha|mrc|mrcs|ccp4|safetensors|pt|pth|mat|hdr|rgb|rgba|sgi|bw|tga|icb|vda|webp|avif|bmp|dib|ico|cur|heic|heif|hif|jxl|jxr|wdp|hdp|jp2|jpf|jpx|j2k|j2c|jpc|jph|jhc|jls|fits|fit|fts|fz|ftz|dcm|dicom|nc|nc4|cdf|czi|nd2|lif|lof|sdt|ora|kra|krz|psd|pdd|psdt|psb|xcf|afphoto|afdesign|afpub|af|(nii|fits?|fts|tiff?|exr|pfm|p[pgba]m|npy|nc|dcm|mrc|xcf)\\.gz)$/i && tiffVisualizer.activeMode != 'layers'",
           "group": "1_image@1"
         },
         {
@@ -367,7 +424,7 @@
         {
           "command": "tiffVisualizer.addLayer",
           "title": "Add Image as Layer",
-          "when": "resourceExtname =~ /^\\.(png|jpe?g|tiff?|exr|pfm|npy|npz|pp[mgb]|hdr|tga|rgb|rgba|sgi|bw|webp|avif|bmp|ico|jxl|fits?|fts|fz|dcm|dicom|nc4?|cdf|czi|nd2|lif|ora|kra|psd|psb|xcf|afphoto|af)$/i && tiffVisualizer.hasActivePreview && tiffVisualizer.activeMode == 'layers'",
+          "when": "resourceFilename =~ /\\.(tif|tiff|tf2|tf8|btf|geotiff|svs|qptiff|scn|stk|lsm|exr|pfm|phm|pf4|ppm|pgm|pbm|pnm|pam|png|apng|jpg|jpeg|jpe|jfif|jif|jps|mpo|thm|npy|npz|nii|nrrd|mha|mrc|mrcs|ccp4|safetensors|pt|pth|mat|hdr|rgb|rgba|sgi|bw|tga|icb|vda|webp|avif|bmp|dib|ico|cur|heic|heif|hif|jxl|jxr|wdp|hdp|jp2|jpf|jpx|j2k|j2c|jpc|jph|jhc|jls|fits|fit|fts|fz|ftz|dcm|dicom|nc|nc4|cdf|czi|nd2|lif|lof|sdt|ora|kra|krz|psd|pdd|psdt|psb|xcf|afphoto|afdesign|afpub|af|(nii|fits?|fts|tiff?|exr|pfm|p[pgba]m|npy|nc|dcm|mrc|xcf)\\.gz)$/i && tiffVisualizer.hasActivePreview && tiffVisualizer.activeMode == 'layers'",
           "group": "1_image@3"
         }
       ],
@@ -395,57 +452,6 @@
         }
       ]
     },
-    "walkthroughs": [
-      {
-        "id": "tiffVisualizer.getStarted",
-        "title": "Get started with Scientific Image Visualizer",
-        "description": "Open an image, read its histogram, choose how values become brightness, and measure. (Design experiment: tiffVisualizer.experiments.walkthrough.)",
-        "when": "config.tiffVisualizer.experiments.walkthrough",
-        "steps": [
-          {
-            "id": "open",
-            "title": "Open an image",
-            "description": "Scientific formats open straight from the Explorer.\n[Open File…](command:workbench.action.files.openFile)",
-            "media": {
-              "markdown": "docs/walkthrough/open.md"
-            }
-          },
-          {
-            "id": "histogram",
-            "title": "Read the histogram",
-            "description": "See how the values are distributed, per channel.\n[Toggle Histogram](command:tiffVisualizer.toggleHistogram)",
-            "media": {
-              "markdown": "docs/walkthrough/histogram.md"
-            },
-            "completionEvents": [
-              "onCommand:tiffVisualizer.toggleHistogram"
-            ]
-          },
-          {
-            "id": "normalization",
-            "title": "Choose how values become brightness",
-            "description": "Auto-normalize, gamma or a manual range; the samples stay unchanged.\n[Set Normalization Range](command:tiffVisualizer.setNormalizationRange)",
-            "media": {
-              "markdown": "docs/walkthrough/normalization.md"
-            },
-            "completionEvents": [
-              "onCommand:tiffVisualizer.setNormalizationRange"
-            ]
-          },
-          {
-            "id": "measure",
-            "title": "Measure",
-            "description": "Draw regions and read area, length and statistics.\n[Toggle Measure Panel](command:tiffVisualizer.toggleMeasure)",
-            "media": {
-              "markdown": "docs/walkthrough/measure.md"
-            },
-            "completionEvents": [
-              "onCommand:tiffVisualizer.toggleMeasure"
-            ]
-          }
-        ]
-      }
-    ],
     "configuration": {
       "title": "Scientific Image Visualizer",
       "properties": {
@@ -511,12 +517,12 @@
         "tiffVisualizer.channels.autoComposite": {
           "type": "boolean",
           "default": false,
-          "description": "Open images whose channels are described by OME-TIFF or ImageJ metadata (fluorescence stacks, hyperstacks) in composite mode. Ordinary RGB images are not affected. Turning composite off by hand keeps it off for that preview."
+          "description": "Open images whose channels are described by OME-TIFF, ImageJ, CZI, ND2 or LIF metadata (fluorescence stacks, hyperstacks) in composite mode. Ordinary RGB images are not affected. Turning composite off by hand keeps it off for that preview."
         },
         "tiffVisualizer.channels.autoOpenPanel": {
           "type": "boolean",
           "default": false,
-          "description": "Open the Channels panel when an image whose channels are described by OME-TIFF or ImageJ metadata opens. For multi-page stacks it opens before the other channels have decoded, so the loading progress is visible. Applies once per file; ordinary RGB images are not affected."
+          "description": "Open the Channels panel when an image whose channels are described by OME-TIFF, ImageJ, CZI, ND2 or LIF metadata opens. For multi-page stacks it opens before the other channels have decoded, so the loading progress is visible. Applies once per file; ordinary RGB images are not affected."
         },
         "tiffVisualizer.channels.colorsByName": {
           "type": "object",
@@ -681,12 +687,6 @@
           "default": false,
           "description": "Experimental: use rectangle reads for images that have NO resolution pyramid, so the cost of a view follows the window rather than the file. Pyramidal images (Cloud-Optimized GeoTIFF, whole-slide) do this already whenever their level is set to Auto, and are unaffected by this setting. Nothing uses it yet for images without a pyramid: drawing those a region at a time needs the canvas to become a window onto the image, which is not implemented."
         },
-        "tiffVisualizer.experiments.shortcutHints": {
-          "type": "boolean",
-          "default": false,
-          "order": 900,
-          "description": "Design experiment: Keyboard shortcut hints. Menus show each entry's key, and \"Keyboard Shortcuts\" (also the ? key) lists them all. Off keeps the current design. See docs/experiments.md."
-        },
         "tiffVisualizer.experiments.pageLandmarks": {
           "type": "boolean",
           "default": false,
@@ -699,23 +699,11 @@
           "order": 902,
           "description": "Design experiment: Panels do not cover each other. The Metadata panel stops above the Histogram instead of lying over it. Off keeps the current design. See docs/experiments.md."
         },
-        "tiffVisualizer.experiments.lightHistogramColors": {
-          "type": "boolean",
-          "default": false,
-          "order": 903,
-          "description": "Design experiment: Light-theme histogram colours. In light themes the R, G and B histograms overlap as translucent tints instead of turning black where they meet. Off keeps the current design. See docs/experiments.md."
-        },
         "tiffVisualizer.experiments.currentNameInExports": {
           "type": "boolean",
           "default": false,
           "order": 904,
           "description": "Design experiment: Current name in exports. Export warnings and written ORA/KRA documents say \"Scientific Image Visualizer\" instead of \"TIFF Visualizer\". Off keeps the current design. See docs/experiments.md."
-        },
-        "tiffVisualizer.experiments.walkthrough": {
-          "type": "boolean",
-          "default": false,
-          "order": 905,
-          "description": "Design experiment: Getting-started walkthrough. Adds a \"Get started with Scientific Image Visualizer\" walkthrough to VS Code's Welcome page. Off keeps the current design. See docs/experiments.md."
         }
       }
     }
@@ -743,8 +731,8 @@
     "docs:commands": "node scripts/generate-command-docs.js",
     "docs:check": "node scripts/generate-command-docs.js --check",
     "pretest": "npm run compile:quick && npm run lint && npm run docs:check",
-    "lint:rust": "cargo clippy --workspace --exclude jpegxr-wasm --exclude pure_jpegli --exclude pure_jpegls --exclude dicom-toolkit-jpeg2000 --all-targets --all-features --no-deps --locked -- -D warnings",
-    "lint:rust:wasm": "cargo clippy --workspace --exclude jpegxr-wasm --exclude pure_jpegli --exclude pure_jpegls --exclude dicom-toolkit-jpeg2000 --target wasm32-unknown-unknown --exclude transcripts-wasm --all-targets --all-features --no-deps --locked -- -D warnings",
+    "lint:rust": "cargo clippy --workspace --exclude jpegxr-wasm --exclude hayro-jpeg2000 --all-targets --all-features --no-deps --locked -- -D warnings",
+    "lint:rust:wasm": "cargo clippy --workspace --exclude jpegxr-wasm --exclude hayro-jpeg2000 --target wasm32-unknown-unknown --exclude transcripts-wasm --all-targets --all-features --no-deps --locked -- -D warnings",
     "format:rust": "cargo fmt -p scientific-image-decoders -p tiff-wasm -p jxl-wasm",
     "format:rust:check": "npm run format:rust -- --check",
     "lint": "eslint src media/imagePreview.ts media/xenium-viewer.ts media/xenium-tile-worker.ts media/xenium-cells-worker.ts media/decode-worker.ts media/png-decode-worker.ts media/layered-decode-worker.ts media/layered-preview-fallback.ts media/layer-document-writer-entry.ts media/imagej-roi-entry.ts media/layer-compositor-worker.ts media/comparisonPanel.ts media/modules web ui",
@@ -753,34 +741,41 @@
     "typecheck:media": "tsc -p media/tsconfig.json --noEmit",
     "typecheck:web": "tsc -p web/tsconfig.json --noEmit",
     "test": "npm run test:committed && npm run test:xenium-cells",
-    "test:committed": "npm run test:wasm-glue && npm run test:extension-web && npm run test:malformed-inputs && npm run test:sgi && npm run test:decoded-buffer-reuse && npm run test:format-registry && npm run test:load-error-message && npm run test:format-sniffer && npm run test:geotiff && npm run test:main-thread-wasm-wiring && npm run test:tiff-parallel-routing && npm run test:decode-worker-return-source && npm run test:decode-worker-failed-retire && npm run test:format-defaults && npm run test:session-settings && npm run test:source-push && npm run test:viewer-inbox && npm run test:pushed-source && npm run test:decode-worker-boot-race && npm run test:web-host && npm run test:behavior && npm run test:visualization && npm run test:compositor && npm run test:layer-compositor-bands && npm run test:exact-rgba-compositor && npm run test:layers-panel && npm run test:control-behavior && npm run test:touch-pinch && npm run test:scroll-zoom && npm run test:fit-scale && npm run test:wasm && npm run test:strip-parallel && npm run test:tiff-detail-workers && npm run test:strip-pool-planes && npm run test:tiff-stream-decode && npm run test:tiff-result-planes && npm run test:exr-zip-pool && npm run test:exr-channels && npm run test:hdr-pool && npm run test:psd-composite-pool && npm run test:psd-layer-rows && npm run test:tiff-preview-pool && npm run test:tiff-color-preview && npm run test:npy-scene && npm run test:exr-worker-restart && npm run test:tiff-jpeg-tiled && npm run test:tiff-layout && npm run test:rust-netpbm && npm run test:rust-npy && npm run test:nifti && npm run test:fast-raw && npm run test:tga-fast && npm run test:bootstrap-image && npm run test:wasm-buffer-reuse && npm run test:rust-scientific && npm run test:rust-stats && npm run test:formats && npm run test:layered-formats && npm run test:png-rgba8 && npm run test:scientific-formats && npm run test:scientific-deferred-render && npm run test:microscopy-matrix && npm run test:czi-ranged && npm run test:ranged-microscopy && npm run test:dicom-dataset && npm run test:tiff-sample-formats && npm run test:tiff-exact-readout && npm run test:ome-tiff && npm run test:tiff-pages && npm run test:tiff-subifd-pyramid && npm run test:region-decode && npm run test:tiff-preview && npm run test:viewport-tiles && npm run test:pyramid-scene && npm run test:pyramid-picker && npm run test:remote-cog-range && npm run test:remote-tiff-source && npm run test:request-scheduler && npm run test:gdal-metadata && npm run test:nan-color && npm run test:image-renderer-channels && npm run test:image-renderer-bytes && npm run test:active-image && npm run test:viewer-boundaries && npm run test:collection-switch && npm run test:debayer && npm run test:measurement && npm run test:scale-bar && npm run test:experiments && npm run test:rust-measure && npm run test:channels && npm run test:histogram-counts && npm run test:histogram-slices && npm run test:channel-fixtures && npm run test:xenium-scene && npm run test:cell-files && npm run test:cells-relevance && npm run test:cells-tables && npm run test:cells-sample-name && npm run test:xenium-transcripts",
+    "test:jpegxr-formats": "node test/jpegxr-formats-test.js",
+    "test:committed": "npm run test:wasm-glue && npm run test:extension-web && npm run test:malformed-inputs && npm run test:sgi && npm run test:decoded-buffer-reuse && npm run test:format-registry && npm run test:load-error-message && npm run test:format-sniffer && npm run test:unreadable-file && npm run test:geotiff && npm run test:main-thread-wasm-wiring && npm run test:tiff-parallel-routing && npm run test:decode-worker-return-source && npm run test:decode-worker-failed-retire && npm run test:format-defaults && npm run test:session-settings && npm run test:source-push && npm run test:viewer-inbox && npm run test:pushed-source && npm run test:decode-worker-boot-race && npm run test:decode-failure && npm run test:sample-count && npm run test:web-host && npm run test:behavior && npm run test:visualization && npm run test:compositor && npm run test:layer-compositor-bands && npm run test:exact-rgba-compositor && npm run test:layers-panel && npm run test:control-behavior && npm run test:touch-pinch && npm run test:scroll-zoom && npm run test:fit-scale && npm run test:wasm && npm run test:strip-parallel && npm run test:tiff-detail-workers && npm run test:strip-pool-planes && npm run test:tiff-stream-decode && npm run test:tiff-result-planes && npm run test:exr-zip-pool && npm run test:exr-channels && npm run test:hdr-pool && npm run test:psd-composite-pool && npm run test:psd-layer-rows && npm run test:tiff-preview-pool && npm run test:tiff-color-preview && npm run test:npy-scene && npm run test:exr-worker-restart && npm run test:tiff-jpeg-tiled && npm run test:tiff-layout && npm run test:rust-netpbm && npm run test:rust-npy && npm run test:nifti && npm run test:fast-raw && npm run test:tga-fast && npm run test:bootstrap-image && npm run test:wasm-buffer-reuse && npm run test:rust-scientific && npm run test:rust-stats && npm run test:formats && npm run test:layered-formats && npm run test:layered-variants && npm run test:psd-adjustments && npm run test:psd-fills && npm run test:blend-modes && npm run test:gimp-blends && npm run test:png-rgba8 && npm run test:scientific-formats && npm run test:scientific-deferred-render && npm run test:microscopy-matrix && npm run test:czi-ranged && npm run test:jpegxr-formats && npm run test:ranged-microscopy && npm run test:ranged-datasets && npm run test:netcdf-variants && npm run test:dicom-dataset && npm run test:tiff-sample-formats && npm run test:tiff-exact-readout && npm run test:ome-tiff && npm run test:tiff-pages && npm run test:tiff-subifd-pyramid && npm run test:tiff-single-directory-stack && npm run test:region-decode && npm run test:tiff-preview && npm run test:viewport-tiles && npm run test:pyramid-scene && npm run test:pyramid-picker && npm run test:remote-cog-range && npm run test:remote-tiff-source && npm run test:request-scheduler && npm run test:gdal-metadata && npm run test:nan-color && npm run test:image-renderer-channels && npm run test:image-renderer-bytes && npm run test:active-image && npm run test:viewer-boundaries && npm run test:collection-switch && npm run test:debayer && npm run test:measurement && npm run test:scale-bar && npm run test:experiments && npm run test:color-bar && npm run test:rust-measure && npm run test:channels && npm run test:plane-projection && npm run test:histogram-counts && npm run test:histogram-slices && npm run test:channel-fixtures && npm run test:xenium-scene && npm run test:cell-files && npm run test:cells-relevance && npm run test:cells-tables && npm run test:cells-sample-name && npm run test:xenium-transcripts",
     "test:unit": "npm run test:compositor && npm run test:layer-compositor-bands && npm run test:layers-panel && npm run test:control-behavior",
     "test:integration": "npm run test:playwright",
+    "test:reference-readers": "python3 scripts/differential/make.py test-results/reference-corpus && node scripts/differential/compare.mjs test-results/reference-corpus",
     "test:malformed-inputs": "node test/malformed-inputs-test.mjs",
     "test:load-error-message": "node test/load-error-message-test.mjs",
-    "test:format-defaults": "node test/format-defaults-test.js",
+    "test:format-defaults": "node test/format-defaults-test.js && node test/number-text-test.js",
     "test:format-registry": "node test/format-registry-test.js && node test/git-image-resource-test.js",
+    "test:unreadable-file": "node test/unreadable-file-test.js",
     "test:format-sniffer": "node test/image-format-sniffer-test.js",
     "test:geotiff": "node test/geotiff-test.js",
     "test:main-thread-wasm-wiring": "node test/main-thread-wasm-wiring-test.js",
     "test:tiff-parallel-routing": "node test/tiff-parallel-routing-test.js",
     "test:decode-worker-return-source": "node test/decode-worker-return-source-test.js",
     "test:decode-worker-failed-retire": "node test/decode-worker-failed-decode-retire-test.js",
-    "test:web-host": "node test/browser-dataset-test.js && node test/user-number-test.js",
+    "test:web-host": "node test/browser-dataset-test.js && node test/user-number-test.js && node test/number-format-test.js",
     "test:behavior": "node test/simple-behavior-test.js",
     "test:scientific-formats": "node test/scientific-formats-test.js",
     "test:scientific-deferred-render": "node test/scientific-deferred-render-test.js",
     "test:microscopy-matrix": "node test/microscopy-matrix-test.js",
     "test:czi-ranged": "node test/czi-ranged-test.js",
-    "test:ranged-microscopy": "node test/ranged-microscopy-test.js",
+    "test:ranged-microscopy": "node test/ranged-source-test.js && node test/ranged-microscopy-test.js",
+    "test:ranged-datasets": "node test/ranged-datasets-test.js",
+    "test:netcdf-variants": "node test/netcdf-variants-test.js",
     "test:dicom-dataset": "node test/dicom-dataset-test.js",
     "test:visualization": "node test/visualization-test.js",
     "test:debayer": "node test/debayer-test.js",
     "test:measurement": "node test/measurement-test.js",
     "test:scale-bar": "node test/scale-bar-test.js",
     "test:experiments": "node test/experiments-test.js",
+    "test:color-bar": "node test/color-bar-test.js",
     "test:rust-measure": "node test/rust-measure-conformance-test.js",
     "test:channels": "node test/channel-composite-test.js",
+    "test:plane-projection": "node test/plane-projection-test.js",
     "test:histogram-counts": "node test/histogram-counts-test.js",
     "test:histogram-slices": "node test/histogram-slices-test.js",
     "test:xenium-scene": "node test/xenium-scene-test.js && node test/xenium-interaction-test.cjs",
@@ -788,6 +783,7 @@
     "test:cell-files": "node test/cell-files-test.js",
     "test:cell-files:vscode": "node test/cell-files-vscode-test.cjs",
     "test:wasm-glue": "node test/wasm-glue-match-test.js",
+    "test:wasm-recovery": "node test/wasm-recovery-test.mjs",
     "test:jetbrains:formats": "node jetbrains/scripts/format-matrix.mjs",
     "test:jetbrains:truncated": "node jetbrains/scripts/truncated-files.mjs",
     "test:vscode-web:formats": "node test/vscode-web-format-matrix.cjs",
@@ -804,7 +800,7 @@
     "test:touch-pinch": "node test/touch-pinch-test.cjs",
     "test:scroll-zoom": "node test/scroll-zoom-test.cjs",
     "test:fit-scale": "node test/fit-scale-test.cjs",
-    "test:control-behavior": "node test/control-behavior-test.js && node test/channel-controls-test.js && node test/navigation-shortcuts-test.mjs",
+    "test:control-behavior": "node test/control-behavior-test.js && node test/channel-controls-test.js && node test/navigation-shortcuts-test.mjs && node test/axis-playback-test.mjs",
     "test:wasm": "node test/wasm-tiff-decode-test.js",
     "test:tiff-detail-workers": "node test/tiff-detail-workers-test.js",
     "test:strip-pool-planes": "node test/strip-pool-planes-test.js",
@@ -829,8 +825,13 @@
     "test:rust-stats": "node test/rust-stats-conformance-test.js",
     "test:sgi": "node test/sgi-test.js",
     "test:decoded-buffer-reuse": "node test/decoded-buffer-reuse-test.js",
-    "test:formats": "node test/format-decode-test.js",
+    "test:formats": "node test/format-decode-test.js && node test/jpeg2000-variants-test.mjs",
     "test:layered-formats": "node test/layered-preview-test.js",
+    "test:layered-variants": "node test/layered-variants-test.js && node test/krita-document-test.js",
+    "test:psd-adjustments": "node test/psd-adjustments-test.js",
+    "test:psd-fills": "node test/psd-fills-test.js",
+    "test:blend-modes": "node test/blend-modes-test.js",
+    "test:gimp-blends": "node test/gimp-blends-test.js",
     "test:tiff-sample-formats": "node test/tiff-sample-format-test.js",
     "test:tiff-exact-readout": "node test/tiff-exact-readout-test.js",
     "test:ome-tiff": "node test/ome-tiff-test.js",
@@ -859,6 +860,8 @@
     "test:pushed-source": "node test/pushed-source-test.js",
     "test:viewer-inbox": "node test/viewer-inbox-test.js",
     "test:decode-worker-boot-race": "node test/decode-worker-boot-race-test.js",
+    "test:decode-failure": "node test/decode-failure-test.js",
+    "test:sample-count": "node test/sample-count-test.mjs",
     "test:psd-composite-pool": "node test/psd-composite-pool-test.js",
     "test:psd-layer-rows": "node test/psd-layer-rows-test.js",
     "test:png-rgba8": "node test/png-rgba8-test.js",
@@ -868,6 +871,7 @@
     "test:bootstrap-image": "node test/bootstrap-image-test.js",
     "test:tiff-pages": "node test/tiff-pages-test.js",
     "test:tiff-subifd-pyramid": "node test/tiff-subifd-pyramid-test.js",
+    "test:tiff-single-directory-stack": "node test/tiff-single-directory-stack-test.js",
     "test:gdal-metadata": "node test/gdal-metadata-test.js",
     "test:nan-color": "node test/nan-color-test.js",
     "test:region-decode": "node test/region-decode-test.js",
@@ -889,7 +893,6 @@
     "fflate": "^0.8.4",
     "geotiff": "^2.1.3",
     "pako": "^3.0.3",
-    "parse-exr": "^1.1.0",
     "path-browserify": "^1.0.1",
     "tapirscan": "^1.8.0",
     "tslib": "^2.9.1",

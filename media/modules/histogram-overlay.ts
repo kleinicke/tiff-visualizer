@@ -1,4 +1,3 @@
-import { experimentOn } from './experiment-flag.js';
 import type { BinStats, HistogramData, HistogramOptions, OriginalStats, HistogramSnapshot, HistogramCarry } from './histogram-types';
 import Histogram from '../../ui/components/Histogram.svelte';
 import { mountView } from '../../ui/mount.js';
@@ -231,8 +230,6 @@ export class HistogramOverlay {
 	show(skipNotification = false): void {
 		this.isVisible = true;
 		if (this.overlay) this.overlay.style.display = 'flex';
-		// Trigger computation if we have image data
-		this.vscode.postMessage({ type: 'requestHistogram' });
 		if (!skipNotification) {
 			this.vscode.postMessage({ type: 'histogramVisibilityChanged', isVisible: true });
 		}
@@ -1038,13 +1035,11 @@ export class HistogramOverlay {
 
 		// Setup context for styles
 		this.ctx.shadowBlur = 0;
-		// Use screen for dark theme (additive -> white/grey overlap)
-		// Use multiply for light theme (subtractive -> black/grey overlap)
-		// Design experiment `lightHistogramColors`: pure RGB multiplied on a
-		// light panel turns every overlap black; translucent tints drawn over
-		// each other keep each channel's outline readable instead.
-		const lightTints = !isDarkTheme && experimentOn('lightHistogramColors');
-		this.ctx.globalCompositeOperation = lightTints ? 'source-over' : isDarkTheme ? 'screen' : 'multiply';
+		// Dark theme: screen (additive, overlaps go white/grey). Light theme:
+		// pure RGB multiplied on a light panel turns every overlap black, so
+		// draw translucent tints over each other and keep each outline readable.
+		const lightTints = !isDarkTheme;
+		this.ctx.globalCompositeOperation = isDarkTheme ? 'screen' : 'source-over';
 
 		const binWidth = graphWidth / this.numBins;
 

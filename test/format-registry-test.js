@@ -40,7 +40,7 @@ async function main() {
 		console.log('⚠️  out/media/modules/format-registry.js not found — run `npm run compile` first. Skipping.');
 		return;
 	}
-	const { FORMATS, allExtensions, resolveFormat, extensionOf, isTiffPath, layeredFormatOf, undecodableImageMessage } =
+	const { FORMATS, COMPOUND_EXTENSIONS, allExtensions, isImageFileName, resolveFormat, extensionOf, isTiffPath, layeredFormatOf, opensUnwrapped, unwrappedPath, undecodableImageMessage } =
 		await import(registryPath.replace(/\\/g, '/'));
 	const packageJson = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
 
@@ -75,7 +75,12 @@ async function main() {
 		const declared = selectorExtensions(packageJson);
 		const registered = new Set(allExtensions());
 
-		const missingFromPackage = [...registered].filter(e => !declared.has(e)).sort();
+		// NRRD is left to the 3D viewer, which opens it by default; two defaults would make
+		// VS Code ask. `.pt`, `.pth` and `.mat` are also text files, of Zope, Python and Unity.
+		// The browser viewer and the Explorer entries still take them.
+		const NOT_BY_DEFAULT = ['nrrd', 'pt', 'pth', 'mat'];
+		const missingFromPackage = [...registered].filter(e => !declared.has(e) && !NOT_BY_DEFAULT.includes(e)).sort();
+		assert.ok(NOT_BY_DEFAULT.every(e => !declared.has(e)));
 		assert.deepStrictEqual(missingFromPackage, [],
 			`the registry decodes these but package.json never opens them: ${missingFromPackage.join(', ')}`);
 
@@ -87,6 +92,20 @@ async function main() {
 		count++;
 	}
 
+	// The Explorer entries name every extension, so a new format reaches them too.
+	{
+		const listed = packageJson.contributes.menus['visualizer.submenu'].filter(item => /resourceFilename =~/.test(item.when));
+		assert.equal(listed.length, 2, 'Add Image to Visualizer Collection, Add Image as Layer');
+		for (const { title, when } of listed) {
+			const pattern = new RegExp(/resourceFilename =~ \/(.*?)\/i/.exec(when)[1], 'i');
+			const missing = [...allExtensions(), ...COMPOUND_EXTENSIONS].filter(extension => !pattern.test(`image.${extension}`));
+			assert.deepStrictEqual(missing, [], `"${title}" is missing for: ${missing.join(', ')}`);
+			for (const name of ['a.ppg', 'a.txt', 'a.gz', 'tif']) { assert.ok(!pattern.test(name), `"${title}" is not offered for ${name}`); }
+		}
+		console.log('✅ the Explorer entries cover every extension');
+		count++;
+	}
+
 	// --- resolution behaviour -------------------------------------------------
 	{
 		assert.strictEqual(resolveFormat('/x/a.TIF').kind, 'tiff', 'extension match is case-insensitive');
@@ -95,7 +114,18 @@ async function main() {
 		assert.strictEqual(layeredFormatOf('/x/a.afphoto'), 'affinity');
 		assert.strictEqual(layeredFormatOf('/x/a.tif'), null, 'a TIFF is not a layered document');
 		assert.ok(isTiffPath('/x/a.btf'), 'BigTIFF spellings count as TIFF');
+		for (const name of ['scan.BTF', 'photo.sgi', 'brain.nii.gz', 'm31.FITS.gz', 'm31.fit.gz', 'm31.ftz', 'a.b.tif', 'stack.ome.TIF.gz', 'x.npy.gz']) { assert.ok(isImageFileName(name), `${name} is collected from a folder`); }
+		for (const name of ['IM000001', 'notes.txt', 'data.gz', 'tif']) { assert.ok(!isImageFileName(name), `${name} is not collected from a folder`); }
 		assert.ok(isTiffPath('/x/dem.GeoTIFF'), 'the .geotiff suffix opens as TIFF');
+		for (const name of ['slide.svs', 'panel.qptiff', 'slide.scn', 'cells.STK', 'cells.lsm']) { assert.ok(isTiffPath(name), `${name} opens as TIFF`); }
+		assert.strictEqual(resolveFormat('/x/m31.fits.gz').kind, 'fits', 'a compressed FITS file opens as FITS');
+		assert.deepStrictEqual(COMPOUND_EXTENSIONS.filter(suffix => !packageJson.contributes.customEditors.some(editor =>
+			editor.selector.some(({ filenamePattern }) => filenamePattern === `*.${suffix}`))), [], 'package.json opens every compound suffix');
+		assert.strictEqual(resolveFormat('/x/a.ome.tif.gz').kind, 'tiff', 'a compressed TIFF opens as TIFF');
+		assert.strictEqual(resolveFormat('/x/a.zip.gz'), null);
+		assert.deepStrictEqual(['a.tif.gz', 'https://x/a.TIF.GZ?v=1#z', 'a.nii.gz', 'a.fits.gz', 'a.tif', 'a.gz'].map(opensUnwrapped),
+			[true, true, false, false, false, false], 'FITS and NIfTI decoders unpack their files themselves');
+		assert.deepStrictEqual(['a.b.tif.gz', 'https://x/a.TIF.GZ?v=1', 'a.nii.gz'].map(unwrappedPath), ['a.b.tif', 'https://x/a.TIF?v=1', 'a.nii.gz']);
 		assert.strictEqual(resolveFormat('/x/unknown.xyz'), null, 'unknown extensions resolve to null');
 		assert.strictEqual(extensionOf('/x/noextension'), '', 'a name without a dot has no extension');
 

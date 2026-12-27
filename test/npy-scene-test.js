@@ -69,7 +69,7 @@ function reader(file, withRows) {
 async function main() {
 	const wasm = await import(pathToFileURL(path.join(root, 'media', 'wasm', 'tiff-wasm.js')).href);
 	await wasm.default({ module_or_path: fs.readFileSync(path.join(root, 'media', 'wasm', 'tiff-wasm.wasm')) });
-	const { npyScenePlane, isNpyStack, parseNpyHeader } = await import(moduleUrl('npy-header.js'));
+	const { ciftiScenePlane, npyScenePlane, isNpyStack, parseNpyHeader } = await import(moduleUrl('npy-header.js'));
 	const { npySceneFactors, readNpyRegion, scanNpyPlane } = await import(moduleUrl('npy-scene.js'));
 	const { sampleRawPreview } = await import(moduleUrl('native-tiff.js'));
 	const decode = bytes => {
@@ -78,6 +78,9 @@ async function main() {
 		result.free();
 		return out;
 	};
+
+	const transpose = ({ width, height, channels, data }) => ({ width: height, height: width, channels,
+		data: data.map((_, i) => data[(i % height) * width + Math.floor(i / height)]) });
 
 	// One row past the canvas side limit, so a small file is still "too large".
 	const WIDTH = 32801;
@@ -92,15 +95,18 @@ async function main() {
 		['|u1', [53, WIDTH, 3], fill], ['<u2', [41, WIDTH, 4], fill], ['<f4', [41, WIDTH, 3], float], ['<f4', [41, WIDTH, 1], float],
 		// Tall enough that sampled rows lie more than a band apart.
 		['|u1', [700, 40000], fill],
+		// Fortran order: stored column by column.
+		['|u1', [53, WIDTH], fill, true], ['>u2', [53, WIDTH], fill, true], ['<u2', [53, WIDTH], fill, true],
+		['<f4', [53, WIDTH], float, true], ['<f8', [29, WIDTH], float, true],
 	];
 	let regions = 0;
-	for (const [dtype, shape, values] of layouts) {
-		const file = npy(dtype, shape, values);
-		const label = `${dtype} ${shape.join('x')}`;
+	for (const [dtype, shape, values, fortran = false] of layouts) {
+		const file = npy(dtype, shape, values, fortran);
+		const label = `${dtype} ${shape.join('x')}${fortran ? ' Fortran' : ''}`;
 		const plane = npyScenePlane(file.subarray(0, 4096), file.length);
 		assert.ok(plane, `${label}: taken as a scene`);
 		assert.equal(isNpyStack(file.subarray(0, 4096), Math.max(file.length, 8 * 1024 * 1024)), true, `${label}: host reads it in ranges`);
-		const whole = decode(file);
+		const whole = fortran ? transpose(decode(npy(dtype, [shape[1], shape[0]], values))) : decode(file);
 		assert.deepEqual([plane.width, plane.height, plane.channels], [whole.width, whole.height, whole.channels], `${label}: layout`);
 		const [height, width] = shape;
 		// The whole-array scan: the same grid elements, and the range of every finite sample.
@@ -199,13 +205,54 @@ async function main() {
 	assert.equal(npyScenePlane(header('<f4', [8000, 8000]), GB), null, 'an ordinary matrix opens whole');
 	assert.equal(npyScenePlane(header('|u1', [8000, 8000, 3]), GB) !== null, true, '192 M samples of RGB');
 	assert.equal(npyScenePlane(header('<f4', [24000, 24000]), GB), null, 'a truncated file');
-	assert.equal(npyScenePlane(header('<f4', [24000, 24000], true), 3 * GB), null, 'Fortran order');
+	assert.ok(npyScenePlane(header('<f4', [24000, 24000], true), 3 * GB).columnMajor, 'Fortran order');
+	assert.equal(npyScenePlane(header('|u1', [24000, 24000, 3], true), 3 * GB), null, 'Fortran order with channels');
+	assert.equal(isNpyStack(header('<f4', [9, 2000, 2000], true), 3 * GB), false, 'a Fortran-order stack');
 	assert.equal(npyScenePlane(header('<f4', [5, 24000, 24000]), 20 * GB), null, 'a stack keeps plane navigation');
 	assert.equal(npyScenePlane(header('<c8', [24000, 24000]), 6 * GB), null, 'complex values');
 	assert.equal(npyScenePlane(header('<U4', [24000, 24000]), 12 * GB), null, 'text');
 	assert.equal(isNpyStack(header('<f4', [5, 2000, 2000]), 80e6), true, 'stacks still read in ranges');
 	assert.equal(isNpyStack(header('<f4', [8000, 8000]), GB), false, 'ordinary matrices are still read whole');
+	assert.equal(isNpyStack(header('<f4', [9, 24000, 24000]), 20 * GB), true, 'a stack past 4 GB reads one plane at a time');
+	assert.equal(isNpyStack(header('<f4', [100000, 3]), 1.3e6), true, 'a small file too long for a canvas');
+	assert.equal(isNpyStack(header('<f4', [500, 3]), 1.3e6), false, 'a small matrix is read whole');
+	assert.deepEqual((({ width, height }) => [width, height])(npyScenePlane(header('<f4', [100000]), 1.3e6)), [100000, 1], 'a long vector is one row');
 	assert.ok(parseNpyHeader(header('<f4', [3, 4]).buffer), 'test headers are valid');
+
+	// Python literals NumPy accepts; Rust reads the same ones (npy_header.rs).
+	const literal = text => Uint8Array.from([0x93, 0x4e, 0x55, 0x4d, 0x50, 0x59, 1, 0, text.length & 0xff, text.length >> 8, ...Buffer.from(text, 'latin1')]).buffer;
+	for (const text of [
+		"{'descr' : '<i2' , 'fortran_order' : False , 'shape' : ( 2L , 3L ) }",
+		'{"shape":[2,3],"fortran_order":False,"descr":"<i2"}',
+	]) {
+		const { dtype, shape } = parseNpyHeader(literal(text));
+		assert.deepEqual([dtype, shape], ['<i2', [2, 3]], text);
+	}
+	assert.equal(parseNpyHeader(literal("{'descr': 'float32', 'fortran_order': False, 'shape': (2, 3), }")).dtype, '=f4');
+	assert.equal(parseNpyHeader(literal("{'descr': '<f4', 'shape': (2, 3), }")), null, 'an undeclared order');
+	assert.equal(parseNpyHeader(literal("{'descr': [('a', '<f4')], 'fortran_order': False, 'shape': (2, 3), }")), null, 'records open in Rust');
+
+	// CIFTI-2 matrices: dimensions 5 and 6 of a NIfTI-2 header.
+	const cifti = (columns, rows, { slope = 1, little = true, type = 16, first = 1 } = {}) => {
+		const bytes = new Uint8Array(544);
+		const view = new DataView(bytes.buffer);
+		view.setInt32(0, 540, little);
+		bytes.set([0x6e, 0x2b, 0x32, 0], 4);
+		view.setInt16(12, type, little);
+		[6, first, 1, 1, 1, columns, rows, 1].forEach((n, i) => view.setBigInt64(16 + i * 8, BigInt(n), little));
+		view.setBigInt64(168, 640n, little);
+		view.setFloat64(176, slope, little);
+		return bytes;
+	};
+	for (const little of [true, false]) {
+		assert.deepEqual(ciftiScenePlane(cifti(3, 91282, { little }), 5e6),
+			{ dtype: little ? '<f4' : '>f4', itemBytes: 4, width: 3, height: 91282, channels: 1, dataOffset: 640, channelAxis: false });
+	}
+	assert.equal(ciftiScenePlane(cifti(3, 91282), 640 + 3 * 91282 * 4 - 1), null, 'a truncated matrix');
+	assert.equal(ciftiScenePlane(cifti(360, 360), 5e6), null, 'a parcellated matrix opens whole');
+	assert.equal(ciftiScenePlane(cifti(3, 91282, { slope: 2 }), 5e6), null, 'a scaled matrix');
+	assert.equal(ciftiScenePlane(cifti(3, 91282, { type: 32 }), 5e6), null, 'complex values');
+	assert.equal(ciftiScenePlane(cifti(3, 91282, { first: 2 }), 5e7), null, 'an ordinary volume');
 
 	assert.deepEqual(npySceneFactors(24000, 24000), [1, 2, 4, 8, 16]);
 	assert.deepEqual(npySceneFactors(16384, 16384), [1, 2, 4, 8]);

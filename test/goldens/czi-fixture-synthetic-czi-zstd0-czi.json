@@ -5,17 +5,28 @@
   "height": 48,
   "channels": 1,
   "metadata": {
-    "documentName": "pylibCZIrw",
-    "channelNames": [
-      "pylibCZIrw"
+    "documentName": "CZI",
+    "attributes": [
+      {
+        "group": "Acquisition",
+        "entries": [
+          [
+            "Software",
+            "pylibCZIrw 6.1.0"
+          ],
+          [
+            "Comment",
+            "pylibCZIrw generated"
+          ]
+        ]
+      }
     ],
     "format": "CZI",
     "pixelTypeName": "Gray16",
     "subBlockCount": 1,
     "tileCount": 1,
     "selectors": [],
-    "selectedIndices": {},
-    "channelName": "pylibCZIrw"
+    "selectedIndices": {}
   },
   "numericDomain": {
     "bitsPerSample": 16,

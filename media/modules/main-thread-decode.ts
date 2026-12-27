@@ -1,7 +1,7 @@
 "use strict";
 /**
  * Main-thread Rust/WASM decode path for the formats that have no
- * TypeScript parser: HDR, TGA, PFM, NetPBM, NPY/NPZ, FITS, NetCDF, DICOM, CZI, ND2, LIF and SDT.
+ * TypeScript parser: EXR, HDR, TGA, PFM, NetPBM, NPY/NPZ, FITS, NetCDF, DICOM, CZI, ND2, LIF and SDT.
  *
  * `DecodeWorkerClient.decodeWithFallback` runs these when the decode worker is
  * unavailable or its response is not ok. That used to be where the TypeScript
@@ -19,18 +19,21 @@
  */
 import { initWasm } from './tiff-wasm-wrapper.js';
 import { initJxlDecoder } from './jxl-wasm-wrapper.js';
+import { isTensorFormat } from './format-registry.js';
 import {
 	decodeHdrWithWasm,
-	decodeTgaWithWasm,
+	decodeRgbaRasterWithWasm,
 	decodeSgiWithWasm,
 	decodeCziWithWasm,
 	decodeLifWithWasm,
 	decodeNd2WithWasm,
 	decodeSdtWithWasm,
 	decodeDicomWithWasm,
+	decodeExrWithWasm,
 	decodeFitsWithWasm,
 	decodeJpegxrWithWasm,
 	decodeJpeg2000WithWasm,
+	jpeg2000View,
 	decodeJxlWithWasm,
 	decodeNetcdfWithWasm,
 	decodeNpyWithWasm,
@@ -66,7 +69,21 @@ export async function decodeHdrLocal(buffer: ArrayBuffer) {
 
 export async function decodeTgaLocal(buffer: ArrayBuffer) {
 	const wasm = await requireWasm('TGA');
-	return decodeTgaWithWasm(wasm.decode_tga_rgba, buffer, 'main');
+	return decodeRgbaRasterWithWasm(wasm.decode_tga_rgba, 'tga', buffer, 'main');
+}
+
+export async function decodeBmpLocal(buffer: ArrayBuffer) {
+	const wasm = await requireWasm('BMP');
+	return decodeRgbaRasterWithWasm(wasm.decode_bmp_rgba, 'bmp', buffer, 'main');
+}
+
+/** HTJ2K files need the codec module, which `withCodecFallback` loads. */
+export async function decodeExrLocal(buffer: ArrayBuffer, options: Record<string, any> = {}) {
+	return withCodecFallback('exr', buffer, options, async () => {
+		if (options.externalCodec) { throw new Error(`[external-codec:${options.externalCodec}]`); }
+		const wasm = await requireWasm('EXR');
+		return decodeExrWithWasm(wasm.decode_exr_channels, buffer, options, 'main');
+	});
 }
 
 export async function decodePpmLocal(buffer: ArrayBuffer) {
@@ -83,9 +100,9 @@ export async function decodeNpyLocal(buffer: ArrayBuffer) {
  * JPEG XL. This one does NOT go through `requireWasm`: its decoder is a
  * separate module (see `jxl-wasm-wrapper.ts`), initialized on first use.
  */
-export async function decodeJxlLocal(buffer: ArrayBuffer) {
+export async function decodeJxlLocal(buffer: ArrayBuffer, options: Record<string, any> = {}) {
 	const wasm = await initJxlDecoder();
-	return decodeJxlWithWasm(wasm.decode_jxl_fast, buffer, 'main');
+	return decodeJxlWithWasm(wasm.decode_jxl_plane, buffer, 'main', options);
 }
 
 /**
@@ -141,12 +158,11 @@ export async function decodeJxrLocal(buffer: ArrayBuffer) {
  * heavy-codec module — a `.jp2` is a JPEG 2000 codestream and nothing else —
  * so there is no core attempt to make first.
  */
-export async function decodeJp2Local(buffer: ArrayBuffer) {
+export async function decodeJp2Local(buffer: ArrayBuffer, options: Record<string, any> = {}) {
 	const { initCodecDecoder } = await import('./codec-wasm-wrapper.js');
 	const { decodeJpeg2000BlocksParallel } = await import('./strip-parallel-decode.js');
 	const startedAt = performance.now();
-	// The module instantiates for the single-call fallback while the pool decodes.
-	const [wasm, parallel] = await Promise.all([initCodecDecoder(), decodeJpeg2000BlocksParallel(buffer)]);
+	const parallel = await decodeJpeg2000BlocksParallel(buffer, { view: jpeg2000View(options) });
 	if (parallel) {
 		const { decoded } = parallel;
 		decoded.decodeTimings = [
@@ -157,7 +173,13 @@ export async function decodeJp2Local(buffer: ArrayBuffer) {
 		];
 		return decoded as ReturnType<typeof decodeJpeg2000WithWasm>;
 	}
-	return decodeJpeg2000WithWasm(wasm.decode_jpeg2000_fast, buffer, 'main');
+	// Too small to split, or the pool failed: one call, in the decode worker
+	// when there is one.
+	const response = await options.decodeInWorker?.(buffer);
+	if (response?.ok) { return response.result as ReturnType<typeof decodeJpeg2000WithWasm>; }
+	if (response && (response.reason || !response.buffer?.byteLength)) { throw new Error(response.error); }
+	const wasm = await initCodecDecoder();
+	return decodeJpeg2000WithWasm(wasm.decode_jpeg2000_fast, response?.buffer ?? buffer, 'main', options);
 }
 
 export async function decodeFitsLocal(buffer: ArrayBuffer, options: Record<string, any> = {}) {
@@ -177,6 +199,18 @@ export async function decodeDicomLocal(buffer: ArrayBuffer, options: Record<stri
 	return withCodecFallback('dicom', buffer, options, () => decodeDicomCore(buffer, options));
 }
 
+/** Every DICOM data element as JSON (`formats/dicom_tags.rs`). */
+export async function dicomTagsLocal(bytes: Uint8Array): Promise<string> {
+	const wasm = await requireWasm('DICOM');
+	return wasm.dicom_tags(bytes);
+}
+
+/** One row of `dicomTagsLocal`'s listing with its value in full. */
+export async function dicomTagValueLocal(bytes: Uint8Array, index: number): Promise<string> {
+	const wasm = await requireWasm('DICOM');
+	return wasm.dicom_tag_value(bytes, index);
+}
+
 async function decodeDicomCore(buffer: ArrayBuffer, options: Record<string, any> = {}) {
 	const wasm = await requireWasm('DICOM');
 	return decodeDicomWithWasm(wasm.decode_dicom_fast, buffer, Number(options.frameIndex || 0), 'main');
@@ -194,6 +228,10 @@ export async function decodeLifLocal(buffer: ArrayBuffer, options: Record<string
 
 export async function decodeSdtLocal(buffer: ArrayBuffer, options: Record<string, any> = {}) {
 	const wasm = await requireWasm('SDT');
+	if (options.curveSpans) {
+		const views = new wasm.SdtViews();
+		try { return { curve: views.curve(new Uint8Array(buffer), JSON.stringify({ indices: options.indices }), options.curveSpans) } as any; } finally { views.free(); }
+	}
 	return decodeSdtWithWasm(wasm.decode_sdt_fast, buffer, options, 'main');
 }
 
@@ -211,10 +249,13 @@ export async function decodeSgiLocal(buffer: ArrayBuffer) {
 
 export async function decodeNumpySelectedLocal(buffer: ArrayBuffer, options: Record<string, any> = {}) {
     const wasm = await requireWasm('NumPy');
-    if (options.niftiDataset) {
-        const dataset = new wasm.NiftiDataset(new Uint8Array(buffer));
-        try { return decodeNumpySelectedWithWasm(json => dataset.decode(json), options, 'main'); }
-        finally { dataset.free(); }
+    if (options.volumeFormat && !isTensorFormat(options.volumeFormat)) {
+        const dataset = new wasm.VolumeDataset(new Uint8Array(buffer));
+        try {
+            // All of a compressed volume, so that damage anywhere is reported.
+            dataset.unpack_more(0xffffffff);
+            return decodeNumpySelectedWithWasm(json => dataset.decode(json), options, 'main');
+        } finally { dataset.free(); }
     }
     return decodeNumpySelectedWithWasm(json => wasm.decode_numpy_selected(new Uint8Array(buffer), json), options, 'main');
 }

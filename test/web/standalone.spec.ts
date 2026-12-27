@@ -74,7 +74,7 @@ test('downloads the microscopy example when its host ignores byte ranges', async
     await expect(page.locator('.nav-overlay [data-axis="C"] input')).toHaveAttribute('max', '1');
     await expect(page.locator('.nav-overlay [data-axis="Z"] input')).toHaveAttribute('max', '59');
     await page.locator('body > canvas:not(.measure-overlay)').click({ button: 'right' });
-    await page.getByText('Toggle Metadata Panel', { exact: true }).click();
+    await page.getByText('Show Metadata Panel', { exact: true }).click();
     await expect(page.locator('.metadata-panel')).toBeVisible();
     await expect(page.locator('.metadata-panel-row').filter({ hasText: 'Metadata Convention' })).toContainText('ImageJ');
     await page.locator('.metadata-panel-close').click();
@@ -356,7 +356,7 @@ test('honours explicit zoom width for a CZI canvas', async ({ page }) => {
 /**
  * JPEG XL is decoded by a SECOND WebAssembly module, downloaded on demand.
  * Both halves of that are worth asserting through a real browser: that nothing
- * fetches the ~2.2 MB payload until JPEG XL is actually encountered (otherwise the
+ * fetches the ~2.8 MB payload until JPEG XL is actually encountered (otherwise the
  * separate module buys nothing), and that once it is opened the file decodes
  * and renders — which exercises the decode worker, the module hand-off from
  * the main thread, and the shared scientific-array renderer together.

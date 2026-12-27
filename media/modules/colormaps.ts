@@ -1,4 +1,5 @@
 "use strict";
+import { COLORMAPS, LABEL_COLORMAP } from './colormap-choices.js';
 
 /**
  * Shared colormap definitions and lookup tables.
@@ -13,9 +14,7 @@
  * the inverse-lookup cube are cached so they are only built once per colormap.
  */
 
-export const COLORMAP_NAMES: string[] = [
-	'viridis', 'plasma', 'inferno', 'magma', 'jet', 'hot', 'cool', 'turbo', 'gray'
-];
+export const COLORMAP_NAMES: string[] = COLORMAPS.map(colormap => colormap.value);
 
 /** Perceptually-uniform colormap control points (matplotlib), interpolated to 256. */
 const CONTROL_POINTS: Record<string, number[][]> = {
@@ -47,6 +46,15 @@ const CONTROL_POINTS: Record<string, number[][]> = {
 		[0.595732, 0.180653, 0.421399], [0.776405, 0.266630, 0.373397],
 		[0.924010, 0.406370, 0.330720], [0.987622, 0.583041, 0.382914],
 		[0.996212, 0.771453, 0.543135], [0.987053, 0.991438, 0.749504]
+	],
+	// ColorBrewer RdBu, reversed: low is blue, the middle white, high is red.
+	rdbu: [
+		[0.019608, 0.188235, 0.380392], [0.129412, 0.400000, 0.674510],
+		[0.262745, 0.576471, 0.764706], [0.572549, 0.772549, 0.870588],
+		[0.819608, 0.898039, 0.941176], [0.968627, 0.968627, 0.968627],
+		[0.992157, 0.858824, 0.780392], [0.956863, 0.647059, 0.509804],
+		[0.839216, 0.376471, 0.301961], [0.698039, 0.094118, 0.168627],
+		[0.403922, 0.000000, 0.121569]
 	],
 	turbo: [
 		[0.18995, 0.07176, 0.23217], [0.25107, 0.25237, 0.63374],
@@ -121,6 +129,35 @@ function generateCool(): number[][] {
 }
 
 /**
+ * Black for 0, then 255 label colours. Hues step by the golden angle, so
+ * neighbouring labels are far apart; three lightness levels tell apart the
+ * labels whose hues come close again.
+ */
+function generateLabels(): number[][] {
+	const out: number[][] = [[0, 0, 0]];
+	for (let label = 1; label < 256; label++) {
+		const hue = (label * 137.508) % 360 / 30;
+		const lightness = [0.58, 0.42, 0.74][label % 3];
+		const chroma = 0.85 * Math.min(lightness, 1 - lightness);
+		const channel = (offset: number) => {
+			const k = (offset + hue) % 12;
+			return Math.round(255 * (lightness - chroma * Math.max(-1, Math.min(k - 3, 9 - k, 1))));
+		};
+		out.push([channel(0), channel(8), channel(4)]);
+	}
+	return out;
+}
+
+/**
+ * The table entry of a label: 0 for the background, and 1 to 255 repeating for
+ * the rest. The shaders in the WebGL and WebGPU renderers do the same.
+ */
+export function labelColorIndex(value: number): number {
+	const label = Math.floor(Math.abs(value) + 0.5);
+	return label === 0 ? 0 : (label - 1) % 255 + 1;
+}
+
+/**
  * Build the 256-entry [r,g,b] table for a colormap.
  */
 function buildColormap(name: string): number[][] | null {
@@ -130,6 +167,7 @@ function buildColormap(name: string): number[][] | null {
 		case 'jet': return generateJet();
 		case 'hot': return generateHot();
 		case 'cool': return generateCool();
+		case LABEL_COLORMAP: return generateLabels();
 		default: return null;
 	}
 }

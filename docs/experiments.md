@@ -17,14 +17,12 @@ settings, the registry and this page agree.
 - **JetBrains:** right-click the image › Experiments…. The choice is stored with
   the per-format settings.
 
-Changes apply immediately; nothing needs a reload except the VS Code
-walkthrough, which appears on the Welcome page once its setting is on.
+Changes apply immediately.
 
 ## The switches
 
 | Switch | Hosts | What changes | Where to look |
 | --- | --- | --- | --- |
-| `shortcutHints` | all | Context-menu entries show their key (G, I, A, Ctrl+C…); a new "Keyboard Shortcuts" entry and the `?` key open a list of every shortcut. | Right-click the image. Press `?`. |
 | `pageLandmarks` | all | A hidden heading names the open image and the canvas becomes one labelled image for screen readers. Nothing visible. | Screen reader or the accessibility tree. |
 | `websiteWheelZoom` | website | Plain scrolling zooms by default. Turning "Toggle scroll to zoom" off once is still remembered. | Scroll over an image on the website. |
 | `jetbrainsWheelZoom` | JetBrains | The same default in JetBrains IDEs. | Scroll over an image in a JetBrains editor. |
@@ -35,9 +33,13 @@ walkthrough, which appears on the Welcome page once its setting is on.
 | `compactPhoneToolbar` | website | Below 520 px wide with an image open, "Open URL" moves into More, so the image tabs keep readable names. | Narrow the window or use a phone. |
 | `accessibleImageTabs` | website | Each image tab is one button; its × is part of the tab. Click × to close, middle-click or Delete also close. Fixes the nested-buttons accessibility finding. | Open two images on the website. |
 | `groupedMoreMenu` | website | More gets File, Compare, Analyze, View and Help headings and gains Debayer… and Cells…. The menu scrolls if the window is short. | Open More. |
-| `lightHistogramColors` | all | In light themes the R, G and B curves are translucent tints, so where they overlap they mix instead of turning black. | Light theme, colour image, Histogram. |
 | `currentNameInExports` | all | Export warnings and written ORA/KRA/XCF documents say "Scientific Image Visualizer" instead of "TIFF Visualizer". Reading files back is unaffected. | Export a layered image as ORA or KRA. |
-| `walkthrough` | VS Code | Adds a "Get started with Scientific Image Visualizer" walkthrough (open, histogram, normalization, measure). | Help › Welcome › Walkthroughs. |
+
+## Already decided
+
+- Kept and now normal behaviour: keyboard shortcut hints in the image menu
+  (with the `?` list) and soft histogram colours in light themes.
+- Dropped: the VS Code getting-started walkthrough.
 
 ## Decisions that are not switches
 

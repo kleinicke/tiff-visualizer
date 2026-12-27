@@ -1,13 +1,10 @@
+import type { DatasetManifest, DicomFrameLayout, ViewerDatasetPlane } from './dataset';
 import type { ImageSettings } from './viewer-settings';
 
 export type ZoomState = { scale: number | string; x?: number; y?: number; offsetX?: number; offsetY?: number };
 export type CopiedPosition = { relativeX: number; relativeY: number; sourceWidth: number; sourceHeight: number; scale: number | string };
 export type CollectionState = { totalImages: number; currentIndex: number; show: boolean; [key: string]: unknown };
 export type FormatInfo = { width?: number; height?: number; samplesPerPixel?: number; bitsPerSample?: number; sampleFormat?: number; formatType?: string; isInitialLoad?: boolean; [key: string]: unknown };
-export type DatasetPlane = { coordinates: Record<string, number>; resourceUri: string; src: string; format: 'dicom' | 'tiff'; pageIndex?: number; frameIndex?: number };
-export type DatasetAxis = { key: string; label: string; size: number; valueLabels?: string[] };
-export type DatasetSeries = { id: string; label: string; axes: DatasetAxis[]; planes: DatasetPlane[] };
-export type DatasetManifest = { id: string; kind: 'dicom' | 'ome-tiff'; label: string; series: DatasetSeries[] };
 
 type MessageMap<M> = { [K in keyof M]: { type: K } & M[K] }[keyof M];
 type Empty = Record<never, never>;
@@ -20,16 +17,22 @@ export type AutomationRequest = { type: 'automationRequest'; id: string; operati
 
 export type HostToViewerMessage = AutomationRequest | MessageMap<{
   requestDepthPlane: { id: string };
+  /** Answered by `robustRange`. */
+  requestRobustRange: Empty;
+  /** PNG bytes for a `systemDecodeRequest`, or why there are none; consumed by system-decode.ts. */
+  systemDecodeResult: { id: string; bytes?: Uint8Array; error?: string };
+  /** The server's answer to a `remoteRangeRequest`, or why there is none; consumed by host-range.ts. */
+  remoteRangeResult: { id: string; status?: number; statusText?: string; contentRange?: string; retryAfter?: string; bytes?: Uint8Array; error?: string };
   clearImage: Empty; setScale: { scale: number | string };
   addLayerImages: { images: { src: string; resourceUri: string }[] };
   layerUrisResolved: { map: Record<string, string> };
   zoomIn: Empty; zoomOut: Empty; resetZoom: Empty; copyImage: Empty;
-  getLayerExportCompatibility: Empty; exportLayerDocument: { format: string };
+  getLayerExportCompatibility: Empty; exportLayerDocument: { format: string; colorBar?: boolean };
   'start-comparison': { peerUri: string }; showContextMenu: { x?: number; y?: number };
   pastePosition: { state?: CopiedPosition | null };
   updateSettings: { settings: ImageSettings; reason?: string; isInitialRender?: boolean };
   updateLoadStartTime: { timestamp: number }; updateImageCollectionOverlay: { data: CollectionState };
-  setDataset: { manifest: DatasetManifest | null; seriesIndex?: number; coordinates?: Record<string, number> };
+  setDataset: { manifest: DatasetManifest<ViewerDatasetPlane> | null; seriesIndex?: number; coordinates?: Record<string, number> };
   getComparisonState: Empty;
   restoreComparisonState: { state: { peerUris: string[]; isShowingPeer: boolean } };
   switchToImage: { uri: string; resourceUri: string; formatHint?: string; loadStartTime?: number; zoomState?: ZoomState; collection?: CollectionState;
@@ -47,40 +50,53 @@ export type HostToViewerMessage = AutomationRequest | MessageMap<{
   /** The collection's next image, pushed on request once the current one has loaded. */
   prefetchSource: { uri: string; token: string; size: number; mtime: number };
   switchToDatasetPlane: { uri: string; resourceUri: string; formatHint?: string; seriesIndex?: number; coordinates?: Record<string, number>; pageIndex?: number; frameIndex?: number };
-  toggleHistogram: Empty; toggleMetadata: Empty; toggleScaleBar: { shown?: boolean }; toggleChannels: Empty; toggleCells: Empty; toggleMeasure: Empty;
+  toggleHistogram: Empty; toggleMetadata: Empty; toggleScaleBar: { shown?: boolean }; toggleColorBar: { shown: boolean }; toggleChannels: Empty; toggleCells: Empty; toggleMeasure: Empty;
   cellSource: { requestId: number; spec?: unknown; error?: string; cancelled?: boolean };
   configuredCellSources: { resource: string; specs: unknown[] };
   measureHint: { text: string }; measureImportResult: { kind: 'imagej' | 'sidecar'; bytes: number[]; fileName?: string; automatic?: boolean };
   restoreHistogramState: { isVisible: boolean; scaleMode?: 'linear' | 'sqrt'; position?: { left: number; top: number } };
+  restoreMetadataState: { isVisible: boolean };
   requestHistogram: Empty; convertColormapToFloat: { colormap: string; min: number; max: number; inverted?: boolean; logarithmic?: boolean };
   revertToOriginal: Empty; setDisplayColormap: { colormap: string }; toggleDebayer: Empty;
   /** Image source bytes pushed by the host; consumed by the webview bootstrap. */
   sourceChunk: { token: string; offset: number; bytes?: Uint8Array; error?: string;
     rawPreview?: { head: Uint8Array; pixels: Uint8Array; min: number; max: number } };
   rawRegion: { token: string; id: number; bytes?: Uint8Array };
+  /** A byte range of a pushed source, in file order; consumed by pushed-source.ts. */
+  sourceRangeChunk: { token: string; id: number; offset: number; bytes?: Uint8Array; error?: string };
 }>;
 
 export type ViewerToHostMessage = MessageMap<{
   depthPlaneResult: { id: string; bytes?: Uint8Array; error?: string };
   automationResult: { id: string; result?: unknown; error?: string };
   'get-initial-data': Empty; ready: Empty;
+  /** Decode this file with a tool of the host's operating system; sent only when it offers one. */
+  systemDecodeRequest: { id: string; bytes: Uint8Array };
+  /** Read a range of an open remote image that the page itself may not; sent only when the host offers it. */
+  remoteRangeRequest: { id: string; url: string; offset: number; length: number };
+  remoteRangeCancel: { id: string };
   /** From the webview bootstrap: push the page's source from `offset` on. */
   sourceRequest: { token: string; offset: number; allowPreview?: boolean };
   rawRegionRequest: { token: string; id: number; x: number; y: number; width: number; height: number };
+  /** Push bytes `offset..offset + length` of the source behind `token`; replaces any earlier range push. */
+  sourceRangeRequest: { token: string; id: number; offset: number; length: number };
+  sourceRangeCancel: { token: string; id: number };
   measureCheckSidecar: Empty; requestInitialLayers: Empty;
   restorePeerImage: { peerUri: string }; error: { message: string }; notifyRevert: { message: string }; 'reopen-as-text': Empty;
   'show-loading': Empty; 'comparison-ready': Empty; formatInfo: { value: FormatInfo };
   size: { value: string }; zoom: { value: number | string }; pixelFocus: { value: string }; pixelBlur: Empty;
+  /** The range without the few lowest and highest samples; null when there is none. */
+  robustRange: { value: { min: number; max: number } | null };
   stats: { value: { min: number; max: number } }; 'refresh-status': Empty;
   executeCommand: { command: string }; toggleImage: Empty; toggleImageReverse: Empty;
   jumpToCollectionIndex: { index: number }; removeFromCollection: Empty;
-  registerDicomFrames: { frames: number; frameLabels?: string[] };
+  registerDicomFrames: { frames: number; frameLabels?: string[]; frameLayout?: DicomFrameLayout };
   registerOmeDataset: { dataset: Record<string, unknown> };
   navigateDataset: { seriesIndex: number; coordinates: Record<string, number> };
   resolveLayerUris: { resourceUris: string[] };
   'show-error': { message: string }; showMessage: { message: string; level?: 'info' | 'warning' | 'error' };
   positionCopied: { state: CopiedPosition }; layerModeChanged: { active: boolean };
-  didGetLayerExportCompatibility: { options: { format: string; compatible: boolean; label?: string; description?: string; detail?: string }[] };
+  didGetLayerExportCompatibility: { options: { format: string; colorBar?: boolean; compatible: boolean; label?: string; description?: string; detail?: string }[] };
   didExportLayerDocument: { format?: string; payload?: string; error?: string; warnings?: string[] };
   measureSaveText: { fileName: string; content: string; open?: boolean };
   measureSaveBinary: { fileName: string; bytes: number[] };
@@ -88,6 +104,7 @@ export type ViewerToHostMessage = MessageMap<{
   log: { value: string };
   comparisonStateResponse: { state: { peerUris: string[]; isShowingPeer: boolean } };
   measureVisibilityChanged: { isVisible: boolean }; histogramVisibilityChanged: { isVisible: boolean };
+  histogramPositionChanged: { position: { left: number; top: number } }; histogramScaleModeChanged: { mode: 'linear' | 'sqrt' };
   metadataVisibilityChanged: { isVisible: boolean }; channelsVisibilityChanged: { isVisible: boolean };
   resolveCell: { requestId: number; text: string }; browseCell: { requestId: number };
   configuredCells: { resource: string };
