@@ -87,6 +87,20 @@ async function main() {
 		count++;
 	}
 
+	// The Explorer entries name every extension, so a new format reaches them too.
+	{
+		const listed = packageJson.contributes.menus['visualizer.submenu'].filter(item => /resourceFilename =~/.test(item.when));
+		assert.equal(listed.length, 2, 'Add Image to Visualizer Collection, Add Image as Layer');
+		for (const { title, when } of listed) {
+			const pattern = new RegExp(/resourceFilename =~ \/(.*?)\/i/.exec(when)[1], 'i');
+			const missing = [...allExtensions(), ...COMPOUND_EXTENSIONS].filter(extension => !pattern.test(`image.${extension}`));
+			assert.deepStrictEqual(missing, [], `"${title}" is missing for: ${missing.join(', ')}`);
+			for (const name of ['a.ppg', 'a.txt', 'a.gz', 'tif']) { assert.ok(!pattern.test(name), `"${title}" is not offered for ${name}`); }
+		}
+		console.log('✅ the Explorer entries cover every extension');
+		count++;
+	}
+
 	// --- resolution behaviour -------------------------------------------------
 	{
 		assert.strictEqual(resolveFormat('/x/a.TIF').kind, 'tiff', 'extension match is case-insensitive');

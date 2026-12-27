@@ -547,6 +547,18 @@ body img {
 	white-space: nowrap;
 }
 
+.dataset-axis-reading {
+	/* On a line of its own under the slider, whose width it must not change. */
+	grid-column: 2 / -1;
+	grid-row: 2;
+	margin-top: -4px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--vscode-descriptionForeground, #aaa);
+	font-variant-numeric: tabular-nums;
+}
+
 .dataset-axis-hint {
 	white-space: nowrap;
 	text-align: left;

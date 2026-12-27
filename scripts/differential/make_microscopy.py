@@ -40,8 +40,13 @@ def czi(tiles):
     """`tiles`: (samples in stored order, x, y, {axis: index}, compression, encoded bytes)."""
     out, entries, at = [], [], 32 + 512
     for data, x, y, axes, compression, encoded in tiles:
-        n = data.shape[2] if data.ndim == 3 else 1
-        dims = [('X', x, data.shape[1]), ('Y', y, data.shape[0])] + [(axis, index, 1) for axis, index in axes.items()]
+        # Colour samples come last, the slices of a stack first.
+        stack = data.ndim == 3 and data.shape[2] != 3
+        n = data.shape[2] if data.ndim == 3 and not stack else 1
+        rows, columns = data.shape[1:] if stack else data.shape[:2]
+        dims = [('X', x, columns), ('Y', y, rows)] + [(axis, index, 1) for axis, index in axes.items()]
+        if stack:
+            dims.append(('Z', 0, data.shape[0]))
         entry = b'DV' + struct.pack('<iqii', PIXEL_TYPES[data.dtype.str[1:], n], at, 0, compression) + bytes(6) + struct.pack('<i', len(dims))
         for axis, start, size in dims:
             entry += axis.encode().ljust(4, b'\0') + struct.pack('<iifi', start, size, float(start), size)
@@ -83,6 +88,44 @@ def make_czi(c):
                 assert np.array_equal(stored, plane, equal_nan=True), 'czifile reads other samples'
                 c.add(name, read[z, ch], decoder='czi', label=f'{name}#z{z}c{ch}',
                       options={'indices': {'Z': z, 'C': ch}})
+
+    # Acquisitions that do not fill a regular grid of single-plane tiles.
+    def add(name, tiles, planes):
+        with c.variant(name):
+            c.path(name).write_bytes(czi(tiles))
+            with czifile.CziFile(c.path(name)) as f:
+                scene = next(iter(f.scenes.values()))
+                read, axes = scene.asarray(), scene.dims
+            for label, index, options, expected in planes:
+                plane = read[tuple(slice(None) if axis in 'YX' else index.get(axis, 0) for axis in axes)]
+                assert np.array_equal(plane.reshape(expected.shape), expected), f'czifile reads other samples: {label}'
+                c.add(name, expected, decoder='czi', label=name + label, options={'indices': options} if options else None)
+
+    a = samples('u2', 3, 2, H, W)  # Z, C, Y, X
+    empty = np.zeros((H, W), 'u2')
+    tile = lambda plane, x=0, y=0, **axes: (plane, x, y, axes, 0, plane.tobytes())
+    # Channel 1 in the middle slice only: it is shown empty elsewhere, and the
+    # file opens on its first tile where the lowest plane does not exist.
+    add('sparse-grid.czi', [tile(a[z, 0], C=0, Z=z) for z in range(3)] + [tile(a[1, 1], C=1, Z=1)],
+        [('#z1c1', dict(Z=1, C=1), dict(Z=1, C=1), a[1, 1]), ('#z2c1', dict(Z=2, C=1), dict(Z=2, C=1), empty)])
+    add('sparse-start.czi', [tile(a[1, 0], C=0, Z=1), tile(a[0, 1], C=1, Z=0)],
+        [('#opened', dict(Z=1, C=0), None, a[1, 0]), ('#z0c0', dict(), dict(Z=0, C=0), empty)])
+    # A whole stack in one subblock, and a line scan whose rows are time points.
+    add('stack-in-one-tile.czi', [(a[:, 0], 0, 0, {}, 0, a[:, 0].tobytes())],
+        [(f'#z{z}', dict(Z=z), dict(Z=z), a[z, 0]) for z in range(3)])
+    line = a[0, 0]
+    with c.variant('line-scan.czi'):
+        name = 'line-scan.czi'
+        c.path(name).write_bytes(czi([(line[t:t + 1], 0, 0, dict(T=t), 0, line[t].tobytes()) for t in range(H)]))
+        with czifile.CziFile(c.path(name)) as f:
+            assert np.array_equal(np.squeeze(f.asarray()), line), 'czifile reads other samples'
+        c.add(name, line, decoder='czi', label=name)
+    # The tile with the higher mosaic index lies on top, wherever it is listed.
+    with c.variant('mosaic-order.czi'):
+        name = 'mosaic-order.czi'
+        low, high = a[0, 0], a[1, 0]
+        c.path(name).write_bytes(czi([tile(high, x=20, C=0, M=1), tile(low, C=0, M=0)]))
+        c.add(name, np.concatenate([low[:, :20], high], axis=1), decoder='czi', label=name)
 
 
 # ---- LIF ----

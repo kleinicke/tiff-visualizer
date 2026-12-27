@@ -45,6 +45,9 @@ export function describeLoadError(message: string): string {
 		return 'This is not a TIFF file, or its header is damaged: the file does not start with a TIFF signature. '
 			+ 'If it is another image format, give it the matching file extension.';
 	}
+	if (/\bunreachable\b|memory access out of bounds/.test(message) && !/stopped unexpectedly/.test(message)) {
+		return `The decoder stopped unexpectedly on this file, which may be damaged or need more memory than is available (${message})`;
+	}
 	// Rust's I/O wording for a short read says nothing about the file.
 	const reworded = message.replace(TRUNCATED, 'the file ends early (it is truncated or damaged)');
 	if (FETCH_FAILED.test(reworded)) {

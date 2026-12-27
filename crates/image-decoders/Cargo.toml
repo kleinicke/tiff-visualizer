@@ -71,7 +71,7 @@ codec-lzma = ["dep:xz4rust"]
 codec-webp = ["tiff?/webp"]
 # NetCDF-4, which is HDF5 underneath. About 400 KiB gzipped, so it rides in the
 # codec module; a classic CDF file never loads it.
-codec-hdf5 = ["netcdf", "dep:hdf5-pure"]
+codec-hdf5 = ["netcdf", "dep:hdf5-pure", "dep:flate2", "dep:ruzstd"]
 
 tiff = ["demosaic", "dep:tiff", "dep:ruzstd", "dep:weezl", "dep:flate2", "dep:zune-inflate", "dep:zune-jpeg", "dep:hayro-ccitt", "dep:png"]
 exr = ["dep:exr", "dep:ruzstd", "dep:zune-inflate"]
