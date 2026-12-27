@@ -1,9 +1,9 @@
 import { writePsdUint8Array } from 'ag-psd';
 import { strToU8, zipSync } from 'fflate';
 import UPNG from 'upng-js';
-import { isPassThroughGroup, type Layer, type LayerAdjustment } from './layer-compositor.js';
+import { isDocumentBlendMode, isPassThroughGroup, type Layer, type LayerAdjustment } from './layer-compositor.js';
 import { writeLayerStackAsXcf } from './xcf-writer.js';
-import { exportedSourceMode, undrawnSourceMode, type BlendExportFormat } from './document-blend-modes.js';
+import { droppedBlendMode, exportedSourceMode, type BlendExportFormat } from './document-blend-modes.js';
 
 export type LayerExportFormat = 'png' | 'ora' | 'xcf' | 'kra' | 'psd';
 
@@ -20,8 +20,6 @@ export interface LayerDocumentWriteResult {
 	warnings: string[];
 }
 
-const DOCUMENT_BLEND_MODES = new Set(['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'difference', 'exclusion']);
-const XCF_BLEND_MODES = new Set(['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'difference', 'exclusion']);
 const KRA_FILTERS = new Set(['levels', 'hue/saturation', 'brightness/contrast', 'invert', 'color balance', 'threshold', 'posterize']);
 const XCF_FILTERS = new Set(['levels', 'curves', 'hue/saturation', 'brightness/contrast', 'exposure', 'invert', 'channel mixer', 'color balance', 'black & white', 'threshold', 'posterize']);
 
@@ -89,22 +87,20 @@ function formatList(values: string[]): string {
 	return unique(values).join(', ');
 }
 
-/** The document's own mode names, for the format menu and the warnings. */
 function droppedModes(layers: Layer[], format: BlendExportFormat): string[] {
-	return layers.filter(layer => undrawnSourceMode(layer) && exportedSourceMode(layer, format) === undefined).map(layer => layer.sourceBlendMode!);
+	return layers.map(layer => droppedBlendMode(layer, format)).filter(mode => mode !== undefined);
 }
 
 function warnDroppedMode(layer: Layer, format: BlendExportFormat, warnings: string[]): void {
-	if (undrawnSourceMode(layer) && exportedSourceMode(layer, format) === undefined) {
-		warnings.push(`“${layer.name || 'Layer'}” blend mode ${layer.sourceBlendMode} was exported as normal`);
-	}
+	const mode = droppedBlendMode(layer, format);
+	if (mode !== undefined) { warnings.push(`“${layer.name || 'Layer'}” blend mode ${mode} was exported as normal`); }
 }
 
 function oraCompositeMode(layer: Layer): string {
 	const source = exportedSourceMode(layer, 'ora');
 	if (source !== undefined) { return String(source); }
 	const value = layer.blendMode || 'normal';
-	return value === 'normal' ? 'svg:src-over' : `svg:${value}`;
+	return value === 'normal' || !isDocumentBlendMode(value) || droppedBlendMode(layer, 'ora') !== undefined ? 'svg:src-over' : `svg:${value}`;
 }
 
 export function analyzeLayerExports(layers: Layer[]): LayerExportCompatibility[] {
@@ -113,11 +109,10 @@ export function analyzeLayerExports(layers: Layer[]): LayerExportCompatibility[]
 	const hasClipping = layers.some(layer => !!layer.clipped);
 	const highPrecisionLayers = layers.filter(layer => layer.data && layer.sourceNumericType && layer.sourceNumericType !== 'uint8').length;
 	const hasGroupMasks = layers.some(layer => layer.kind === 'group' && !!layer.rasterMask);
-	const viewerModes = layers.map(layer => layer.blendMode || 'normal').filter(mode => !DOCUMENT_BLEND_MODES.has(mode));
-	const unsupportedPsdModes = [...viewerModes, ...droppedModes(layers, 'psd')];
-	const unsupportedKraModes = [...viewerModes, ...droppedModes(layers, 'kra')];
-	const unsupportedOraModes = [...viewerModes, ...droppedModes(layers, 'ora')];
-	const unsupportedXcfModes = [...layers.map(layer => layer.blendMode || 'normal').filter(mode => !XCF_BLEND_MODES.has(mode)), ...droppedModes(layers, 'xcf')];
+	const unsupportedPsdModes = droppedModes(layers, 'psd');
+	const unsupportedKraModes = droppedModes(layers, 'kra');
+	const unsupportedOraModes = droppedModes(layers, 'ora');
+	const unsupportedXcfModes = droppedModes(layers, 'xcf');
 	const unsupportedKraFilters = adjustments.filter(type => !KRA_FILTERS.has(type));
 	const unsupportedXcfFilters = adjustments.filter(type => !XCF_FILTERS.has(type));
 	const partialXcfFilters = layers.filter(layer => {
@@ -268,9 +263,8 @@ function psdAdjustment(value: LayerAdjustment): any {
 function psdBlendMode(layer: Layer): string {
 	const source = exportedSourceMode(layer, 'psd');
 	if (source !== undefined) { return String(source); }
-	const mode = layer.blendMode;
-	const supported = new Set(['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'difference', 'exclusion', 'subtract', 'divide']);
-	return supported.has(mode || 'normal') ? (mode || 'normal') : 'normal';
+	const mode = layer.blendMode || 'normal';
+	return isDocumentBlendMode(mode) ? mode : 'normal';
 }
 
 /** Groups imported as pass-through keep that mode while their blend mode is unchanged. */
@@ -288,7 +282,6 @@ function writePsd(layers: Layer[], width: number, height: number, rendered: Imag
 			blendMode: psdBlendMode(layer), clipping: !!layer.clipped,
 		};
 		warnDroppedMode(layer, 'psd', warnings);
-		if (common.blendMode === 'normal' && (layer.blendMode || 'normal') !== 'normal') { warnings.push(`“${common.name}” blend mode ${layer.blendMode} was exported as normal`); }
 		if (layer.kind === 'group') { return { ...common, ...(exportsPassThrough(layer) ? { blendMode: 'pass through' } : {}), children: build(layer.id as string), opened: true, mask: maskImageData(layer) }; }
 		if (layer.kind === 'adjustment' && layer.adjustment) { return { ...common, adjustment: psdAdjustment(layer.adjustment), mask: maskImageData(layer) }; }
 		const data = layerRgba(layer, warnings, false);
@@ -445,8 +438,8 @@ function kraFilterConfig(adjustment: LayerAdjustment): { name: string; xml: stri
 function kraCompositeOp(layer: Layer): string {
 	const source = exportedSourceMode(layer, 'kra');
 	if (source !== undefined) { return String(source); }
-	const mode = layer.blendMode;
-	return mode === 'difference' ? 'diff' : mode || 'normal';
+	const mode = layer.blendMode || 'normal';
+	return mode === 'difference' ? 'diff' : isDocumentBlendMode(mode) ? mode : 'normal';
 }
 
 function writeKra(layers: Layer[], width: number, height: number, rendered: ImageData): LayerDocumentWriteResult {

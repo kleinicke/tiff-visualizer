@@ -875,34 +875,11 @@ impl JpegResult {
     }
 }
 
-/// Decode a complete JPEG codestream. DICOM parsing and frame extraction stay
-/// in TypeScript; this reuses the same zune-jpeg codec already used by TIFF.
-///
-/// # Output is not bit-stable across build flags
-///
-/// Enabling `-C target-feature=+simd128` changes this decoder's output by +/-1
-/// on a minority of samples (measured: 3687 of 262144 on a 512x512 JPEG-baseline
-/// DICOM, maximum absolute difference 1). Nothing here is wrong in either build.
-///
-/// The JPEG standard (ISO/IEC 10918-1) does NOT specify a bit-exact inverse DCT:
-/// it defines an accuracy tolerance and lets implementations choose their own
-/// IDCT. zune-jpeg's hand-written SIMD is AVX2-gated and so is not active on
-/// wasm32; what changes is that LLVM autovectorizes its *scalar* IDCT
-/// differently once simd128 is available, and the intermediate rounding lands
-/// differently. Two conformant JPEG decoders routinely disagree by +/-1 for the
-/// same reason.
-///
-/// Consequences worth knowing:
-/// - Only LOSSY JPEG pixel data is affected. Uncompressed and lossless DICOM
-///   transfer syntaxes are bit-exact (verified: `1.2.840.10008.1.2.1` shows zero
-///   differing samples, `1.2.840.10008.1.2.4.50` shows the +/-1 spread).
-/// - Pixel-inspector readouts on lossy JPEG images can therefore differ by 1
-///   between builds. For lossy data there is no single "correct" stored value to
-///   be off by; quantitative work should not be reading lossy JPEG anyway.
-/// - `test/goldens/external/dicom-fixture-external-0002-dcm.json` has moved
-///   when SIMD was enabled and again when DICOM JPEG Baseline was switched to
-///   this shared decoder. Re-capturing it is a decision to accept IDCT
-///   variance, not a routine refresh.
+/// Decode a complete 8-bit JPEG codestream to its stored samples, YCbCr turned
+/// into RGB. The standard leaves the last bit of the inverse DCT open; zune-jpeg
+/// 0.5.17 and later give the same samples as libjpeg-turbo, on every sampling,
+/// quality and coding process tested, which `jpeg_tests` and the
+/// reference-reader corpus hold on to.
 #[cfg(feature = "jpeg")]
 pub fn decode_jpeg_fast(data: &[u8]) -> Result<JpegResult, DecodeError> {
     decode_jpeg_impl(data, None)
@@ -1010,13 +987,17 @@ fn decode_jpeg_impl(
 }
 
 /// What to tell the user about a JPEG whose data ends early; empty for a
-/// complete one, which costs only a look for its end marker. A progressive
-/// file cut short lacks detail, not rows, and is not recognised.
+/// complete one, which costs only a look for its end marker.
 #[cfg(feature = "jpeg")]
 pub fn jpeg_damage_note(data: &[u8]) -> String {
     let Some((_, height)) = jpeg_frame_size(data) else {
         return String::new();
     };
+    // A cut progressive file lacks detail everywhere, not rows at the bottom.
+    let progressive = formats::ljpeg::segments(data).any(|(marker, _)| marker == 0xc2);
+    if progressive && jpeg_scan_without_end(data) {
+        return formats::ljpeg::cut_short(height as u32, height as u32);
+    }
     let options = zune_jpeg::zune_core::options::DecoderOptions::default();
     match missing_jpeg_rows(data, options, height as u32) {
         0 => String::new(),
@@ -1039,6 +1020,21 @@ fn jpeg_frame_size(data: &[u8]) -> Option<(usize, usize)> {
     Some((side(3)?, side(1)?))
 }
 
+/// Whether no end marker follows the first scan. A thumbnail before it has one
+/// of its own.
+#[cfg(feature = "jpeg")]
+fn jpeg_scan_without_end(data: &[u8]) -> bool {
+    formats::ljpeg::segments(data)
+        .find(|(marker, _)| *marker == 0xda)
+        .map(|(_, body)| body.as_ptr() as usize - data.as_ptr() as usize)
+        .is_some_and(|scan| {
+            !data[scan..]
+                .windows(2)
+                .rev()
+                .any(|pair| pair == [0xff, 0xd9])
+        })
+}
+
 /// How many rows at the bottom of a sequential JPEG are filler because the
 /// data ends early. The decoder fills them in silence, so a stream without its
 /// end marker is decoded once more, strictly, which stops at the gap.
@@ -1048,15 +1044,7 @@ fn missing_jpeg_rows(
     options: zune_jpeg::zune_core::options::DecoderOptions,
     height: u32,
 ) -> u32 {
-    let scan = formats::ljpeg::segments(data)
-        .find(|(marker, _)| *marker == 0xda)
-        .map(|(_, body)| body.as_ptr() as usize - data.as_ptr() as usize);
-    let Some(scan) = scan else { return 0 };
-    if data[scan..]
-        .windows(2)
-        .rev()
-        .any(|pair| pair == [0xff, 0xd9])
-    {
+    if !jpeg_scan_without_end(data) {
         return 0;
     }
     let closed = [data, &[0xff, 0xd9]].concat();
@@ -3800,6 +3788,11 @@ mod jpeg_tests {
         let data = include_bytes!("../../../test-samples/jpegfamily/baseline-420.jpg");
         let whole = super::decode_jpeg_with_channels(data, 3).unwrap();
         assert_eq!(whole.missing_rows, 0);
+        // libjpeg-turbo 3 gives the same samples.
+        let hash = whole.data_u8.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, v| {
+            (h ^ u64::from(*v)).wrapping_mul(0x0100_0000_01b3)
+        });
+        assert_eq!(hash, 0x53bf_89d1_467b_6f93);
         let row = whole.width as usize * 3;
         for percent in [25, 50, 95] {
             let cut = super::decode_jpeg_with_channels(&data[..data.len() * percent / 100], 3);

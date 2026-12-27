@@ -63,9 +63,9 @@ heavy-codecs = [
 ]
 codec-jpeg2000 = ["dep:hayro-jpeg2000"]
 codec-jpegxr = ["dep:jpegxr-wasm"]
-# JPEG-LS, lossless JPEG and 12-bit sequential JPEG: DICOM transfer syntaxes
+# JPEG-LS, lossless, 12-bit and arithmetic-coded JPEG: DICOM transfer syntaxes
 # and the rare standalone `.jpg` a browser cannot draw.
-codec-jpegls = ["dep:pure_jpegls", "dep:pure_jpegli"]
+codec-jpegls = ["jpeg", "dep:pure_jpegls", "dep:pure_jpegli", "zune-jpeg/arith"]
 codec-lerc = ["dep:lerc-reader", "dep:lerc-core"]
 codec-lzma = ["dep:xz4rust"]
 codec-webp = ["dep:image-webp"]

@@ -1,4 +1,4 @@
-import { exportedSourceMode, undrawnSourceMode } from './document-blend-modes.js';
+import { droppedBlendMode, exportedSourceMode } from './document-blend-modes.js';
 import { isPassThroughGroup, type Layer, type LayerAdjustment } from './layer-compositor.js';
 
 export interface XcfWriteResult { data: Uint8Array; warnings: string[]; }
@@ -281,9 +281,9 @@ export function writeLayerStackAsXcf(layers: Layer[], canvasWidth: number, canva
 		// 61: GimpLayerMode PASS_THROUGH, kept for groups imported that way.
 		const mode = isGroup && isPassThroughGroup(layer) && (layer.blendMode || 'normal') === 'normal' ? 61
 			: exportedSourceMode(layer, 'xcf') as number | undefined ?? XCF_MODE[layer.blendMode || 'normal'];
-		if (undrawnSourceMode(layer) && exportedSourceMode(layer, 'xcf') === undefined) { warnings.push(`“${layer.name || 'Layer'}” blend mode ${layer.sourceBlendMode} was exported as normal`); }
+		const dropped = droppedBlendMode(layer, 'xcf');
+		if (dropped !== undefined) { warnings.push(`“${layer.name || 'Layer'}” blend mode ${dropped} was exported as normal`); }
 		propU32(writer, 7, mode ?? 0);
-		if (mode === undefined && (layer.blendMode || 'normal') !== 'normal') { warnings.push(`“${layer.name || 'Layer'}” blend mode ${layer.blendMode} was exported as normal`); }
 		if (isGroup) { writer.u32(29); writer.u32(0); }
 		propPath(writer, path); endProps(writer);
 		const hierarchyPointer = writer.pointer(); writer.u64(0);

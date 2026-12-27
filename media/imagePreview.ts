@@ -83,7 +83,7 @@ import { WebGPULayerCompositor } from './modules/webgpu-layer-compositor.js';
 import { PerfTrace } from './modules/perf-trace.js';
 import { canvasHolds2d, noteCanvas2d, readWebGLCanvasPixels, setWebGLLateFailureHandler } from './modules/webgl2-float-renderer.js';
 import { LayerManager } from './modules/layer-manager.js';
-import { importedBlendMode } from './modules/layer-compositor.js';
+import { importedBlendMode } from './modules/document-blend-modes.js';
 import type { LayerInput } from './modules/layer-manager.js';
 import { LayersPanel } from './modules/layers-panel.js';
 import { loadChannelPlanes, omeChannelAxis, type ChannelAxis } from './modules/channel-axis.js';

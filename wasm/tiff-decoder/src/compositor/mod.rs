@@ -1,12 +1,13 @@
 mod adjustments;
 mod blend;
+mod document;
 mod exact;
 
 pub use exact::ExactRgbaComposite;
 use exact::Hue;
 
 use adjustments::{apply_direct_adjustment, validate_direct_adjustment};
-use blend::{arithmetic_layer_channel, composite_rgba_channel};
+use blend::{arithmetic_layer_channel, composite_rgba};
 use wasm_bindgen::prelude::*;
 
 /// Persistent full-resolution RGBA compositor used by the layer worker.
@@ -915,17 +916,16 @@ impl RgbaLayerCompositor {
             }
             let destination_alpha = output[3] / self.type_max;
             let output_alpha = source_alpha + destination_alpha * (1.0 - source_alpha);
-            for channel in 0..3 {
-                output[channel] = composite_rgba_channel(
-                    output[channel],
-                    source[source_index + channel] * value_scale,
-                    blend_mode,
-                    source_alpha,
-                    destination_alpha,
-                    output_alpha,
-                    self.type_max,
-                );
-            }
+            let color = composite_rgba(
+                [output[0], output[1], output[2]],
+                std::array::from_fn(|channel| source[source_index + channel] * value_scale),
+                blend_mode,
+                source_alpha,
+                destination_alpha,
+                output_alpha,
+                self.type_max,
+            );
+            output[..3].copy_from_slice(&color);
             output[3] = output_alpha * self.type_max;
         }
         Ok(())
@@ -1215,19 +1215,16 @@ impl RgbaLayerCompositor {
                 let destination_alpha = self.data[destination_index + 3] / self.type_max;
                 let output_alpha = source_alpha + destination_alpha * (1.0 - source_alpha);
                 let was_covered = destination_alpha > 0.0;
-                for channel in 0..3 {
-                    let source_value = sample(source_index + channel) * value_scale;
-                    let below = self.data[destination_index + channel];
-                    self.data[destination_index + channel] = composite_rgba_channel(
-                        below,
-                        source_value,
-                        blend_mode,
-                        source_alpha,
-                        destination_alpha,
-                        output_alpha,
-                        self.type_max,
-                    );
-                }
+                let color = composite_rgba(
+                    std::array::from_fn(|channel| self.data[destination_index + channel]),
+                    std::array::from_fn(|channel| sample(source_index + channel) * value_scale),
+                    blend_mode,
+                    source_alpha,
+                    destination_alpha,
+                    output_alpha,
+                    self.type_max,
+                );
+                self.data[destination_index..destination_index + 3].copy_from_slice(&color);
                 self.data[destination_index + 3] = output_alpha * self.type_max;
                 if !was_covered {
                     self.covered_count += 1;
@@ -1318,24 +1315,23 @@ impl RgbaLayerCompositor {
                 let destination_alpha = self.data[destination_index + 3] / self.type_max;
                 let output_alpha = source_alpha + destination_alpha * (1.0 - source_alpha);
                 let was_covered = destination_alpha > 0.0;
-                for channel in 0..3 {
-                    let source_channel = if channels <= 2 {
-                        0
-                    } else {
-                        channel.min(channels as usize - 1)
-                    };
-                    let source_value = sample(source_index + source_channel) * value_scale;
-                    let below = self.data[destination_index + channel];
-                    self.data[destination_index + channel] = composite_rgba_channel(
-                        below,
-                        source_value,
-                        blend_mode,
-                        source_alpha,
-                        destination_alpha,
-                        output_alpha,
-                        self.type_max,
-                    );
-                }
+                let color = composite_rgba(
+                    std::array::from_fn(|channel| self.data[destination_index + channel]),
+                    std::array::from_fn(|channel| {
+                        let source_channel = if channels <= 2 {
+                            0
+                        } else {
+                            channel.min(channels as usize - 1)
+                        };
+                        sample(source_index + source_channel) * value_scale
+                    }),
+                    blend_mode,
+                    source_alpha,
+                    destination_alpha,
+                    output_alpha,
+                    self.type_max,
+                );
+                self.data[destination_index..destination_index + 3].copy_from_slice(&color);
                 self.data[destination_index + 3] = output_alpha * self.type_max;
                 if !was_covered {
                     self.covered_count += 1;
