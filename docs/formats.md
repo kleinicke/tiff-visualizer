@@ -451,7 +451,11 @@ exactly carry no second copy.
   Values are the physical ones: Rescale Slope and Intercept, per frame in
   enhanced multi-frame files, a Modality LUT, or the scaling of a dose grid.
   The pixel readout adds the unit the file states, such as `HU`, `Bq/ml` or
-  `Gy`. Pixel Padding stays readable but does not count in the automatic range,
+  `Gy`. For PET images in `Bq/ml` it adds the standardised uptake value (SUV,
+  by body weight), as do the statistics of a selected ROI. The stored values stay
+  as they are. The metadata panel shows the factor and what it was computed
+  from, or what the file leaves out, which is common in anonymised files.
+  Pixel Padding stays readable but does not count in the automatic range,
   the histogram or measurements. Measurements take their scale from Pixel
   Spacing, the 2D regions of an ultrasound image, or the detector or film
   scanner spacing.
