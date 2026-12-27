@@ -269,6 +269,11 @@ brightness. The viewer normalizes against 4095 instead, and defaults such files
 to auto-normalize, because reflectance values occupy only the low end of even
 the 12-bit range.
 
+Color files of up to 8 bits open with their stored colors, like a PNG. Gray
+files, files with more than 8 bits, signed ones and files with a fourth
+component that is not transparency, or more than four, open on the range of
+their own values.
+
 Samples of 1 to 20 bits decode, signed or unsigned, and components may differ in
 both. Deeper ones are refused with a message.
 
@@ -364,6 +369,12 @@ shows them as brain viewers do, with the front or the top of the head up:
 left, **Neurological** is the mirror image. The choice stays
 for the volumes opened after it, layers turn along, and the pixel readout keeps
 naming the stored position; measurements and exports use the turned picture.
+Letters at the edges name the sides of the patient when the file says how they
+lie: **L** left, **R** right, **A** front (anterior), **P** back (posterior),
+**S** top of the head (superior), **I** towards the feet (inferior). On a slice
+tilted by more than about 20° a second letter follows, such as **AS**. They turn
+with the picture, stay on screen when you zoom in, and are left out of exports.
+**Hide Orientation Letters** in the right-click menu turns them off for all files.
 **View** cuts the volume in the two other directions, named
 Axial, Coronal and Sagittal when the file says how the patient lies and by the
 voxel axes (XY, XZ, YZ) otherwise. Those views are stretched on screen to the
@@ -569,6 +580,12 @@ exactly carry no second copy.
   bits of the pixels, stay hidden until you choose **Show Notes and Marks** in
   the right-click menu. They lie over the image and change neither values nor
   exports. Annotations in separate presentation state files are not read.
+  Letters at the edges name the sides of the patient: **R** right, **L** left,
+  **A** front, **P** back, **H** head and **F** feet. They come from the slice's
+  directions or, in radiographs, from the letters in the file; a file with
+  neither, and one of a four-legged animal, shows none.
+  Colour pictures with 8 bits per colour or a colour palette open as they were
+  recorded; gray images, such as CT and MRI, use the automatic range.
   Values are the physical ones: Rescale Slope and Intercept, per frame in
   enhanced multi-frame files, a Modality LUT, or the scaling of a dose grid.
   The pixel readout adds the unit the file states, such as `HU`, `Bq/ml` or

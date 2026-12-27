@@ -105,4 +105,5 @@ export interface IImagePreview extends IViewerCommandTarget {
 	toggleCells(): void;
 	toggleScaleBar(): void;
 	toggleColorBar(): void;
+	toggleOrientationLetters(): void;
 }

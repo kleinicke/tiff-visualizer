@@ -31,13 +31,14 @@
 //!
 //! Held equal to the frozen goldens by `test/rust-scientific-conformance-test.js`.
 
-use super::dicom_frames::{frame_layout, segment_names, FrameSequences};
+use super::dicom_frames::{frame_layout, numbers, orientation, segment_names, FrameSequences};
 use super::dicom_items::{items, ItemFields, Nested};
 use super::dicom_mosaic;
 use super::dicom_overlay::overlays;
 use super::dicom_slide::{self, Slide, Tiling};
 use super::dicom_uptake::{uptake, RADIOPHARMACEUTICALS};
 use super::json_value::{push_opt, to_json_string, JsonValue};
+use super::patient_sides::{sides, sides_from_letters, LEFT_BACK_HEAD};
 use super::scientific_common::{ascii, get_slice, js_number, scaled_domain, ScientificParsed};
 use crate::DecodeError;
 use std::collections::HashMap;
@@ -2966,6 +2967,38 @@ pub(crate) fn decode_dicom_with(
     decode_frame(context, info, shown, shares)
 }
 
+/// The sides of the patient around stored frame `frame`, when the file says how
+/// they lie: a slice by its directions, a radiograph by letters.
+fn patient_sides(context: &DicomContext, frame: usize) -> Option<JsonValue> {
+    let (data, little) = (context.data, context.encoding.little);
+    let text = |tag: u32| {
+        let el = context.tags.get(&tag)?;
+        let text = ascii(data, el.offset, el.length as usize);
+        Some(trim_dicom_string(&text).to_string())
+    };
+    // Four-legged animals have other names for their sides.
+    if text(0x0010_2210).is_some_and(|kind| kind == "QUADRUPED") {
+        return None;
+    }
+    let group = |sequence: u32, index: usize| {
+        let item = items(data, *context.sequences.get(&sequence)?, little).nth(index)?;
+        orientation(&ItemFields::read(data, item, little))
+    };
+    let direction = numbers::<6>(text(0x0020_0037))
+        .or_else(|| group(FRAME_GROUPS, frame))
+        .or_else(|| group(SHARED_GROUPS, 0));
+    let Some([rx, ry, rz, cx, cy, cz]) = direction else {
+        return sides_from_letters(&text(0x0020_0020)?);
+    };
+    // Rows and columns run across each other, or the numbers are none.
+    let length = |v: [f64; 3]| v.iter().map(|n| n * n).sum::<f64>().sqrt();
+    let across = (rx * cx + ry * cy + rz * cz).abs();
+    if across > 0.1 * length([rx, ry, rz]) * length([cx, cy, cz]) {
+        return None;
+    }
+    sides([rx, ry, rz], [cx, cy, cz], LEFT_BACK_HEAD)
+}
+
 /// Decode frame `info.frame` of `context`, which is frame `shown` of the file.
 pub(super) fn decode_frame(
     context: DicomContext,
@@ -3111,6 +3144,11 @@ pub(super) fn decode_frame(
         entry.1 = JsonValue::Str(photometric.clone());
     }
     fields.push(("frameIndex".to_string(), JsonValue::Num(shown as f64)));
+    push_opt(
+        &mut fields,
+        "sides",
+        patient_sides(&context, safe_frame as usize),
+    );
     if !overlays.is_empty() {
         fields.push(("overlays".to_string(), JsonValue::Arr(overlays)));
     }

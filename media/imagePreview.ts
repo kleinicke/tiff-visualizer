@@ -109,6 +109,7 @@ import { loadChannelPlanes, omeChannelAxis, type ChannelAxis } from './modules/c
 import { OmeAxis, omeCoordinatesToIfd, omeIfdToCoordinates, omeMissingPlaneMessage } from './modules/ome-tiff.js';
 import { installRangeDoubleClickReset, datasetAxisSignature } from './modules/range-controls.js';
 import { ImageNotesOverlay, noteNames, type ImageNotes } from './modules/image-notes.js';
+import { PatientSidesOverlay, sameSides, type PatientSides } from './modules/patient-sides.js';
 import { ColorBarOverlay, colorBarModel, withColorBar, type ColorBarModel } from './modules/color-bar.js';
 import type { LayerExportFormat } from './modules/layer-document-writers.js';
 import { LayeredPreviewProcessor } from './modules/layered-preview-processor.js';
@@ -1114,16 +1115,43 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	}
 	roiOverlay.setAnchorScaleBarToImage(settingsManager.settings.scaleBarAnchorToImage !== false);
 
+	/** Set by the website for its own fixed toolbar and status bar. */
+	function hostInsets(): { top: number, bottom: number } {
+		const style = getComputedStyle(document.documentElement);
+		const inset = (name: string) => Math.max(0, Number.parseFloat(style.getPropertyValue(name)) || 0);
+		return { top: inset('--web-toolbar-bottom'), bottom: inset('--measure-scale-bar-bottom-inset') };
+	}
+
 	const colorBar = new ColorBarOverlay({
 		getImageElement: () => hasLoadedImage ? imageElement : null,
-		getInsets: () => {
-			// Set by the website for its own fixed toolbar and status bar.
-			const style = getComputedStyle(document.documentElement);
-			const inset = (name: string) => Math.max(0, Number.parseFloat(style.getPropertyValue(name)) || 0);
-			return { top: inset('--web-toolbar-bottom'), bottom: inset('--measure-scale-bar-bottom-inset') };
-		},
+		getInsets: hostInsets,
 		onPositionChanged: () => scheduleSaveState(),
 	});
+
+	/** Letters for the patient's left, right, front, back, head and feet at the edges of a slice. */
+	const patientSides = new PatientSidesOverlay({
+		getImageElement: () => hasLoadedImage ? imageElement : null,
+		getInsets: hostInsets,
+	});
+
+	/** The letters of the displayed image; null unless its file says how the patient lies. */
+	function currentPatientSides(): PatientSides | null {
+		if (!hasLoadedImage) { return null; }
+		const metadata = currentLoadFormat === 'DICOM' ? dicomProcessor.metadata : isVolumeFormat(currentLoadFormat) ? npyProcessor.metadata : null;
+		const sides: PatientSides | undefined = metadata?.sides;
+		if (!sides) { return null; }
+		if (layerManager.active && layerManager.hasCompositeStack()) {
+			// They hold for the whole stack only while every layer lies like the file itself.
+			const agrees = layerManager.layers.filter(layer => layer.visible).every(layer => {
+				if (layer.offsetX || layer.offsetY) { return false; }
+				if (layer.id === _layerBaseId) { return true; }
+				const own = layer.uri ? volumeLayers.sidesOf(layer.uri) : undefined;
+				return own !== undefined && (own === null || sameSides(own, sides));
+			});
+			if (!agrees) { return null; }
+		}
+		return sides;
+	}
 
 	/** Notes and marks stored in a DICOM file; off until asked for, then for the files after it too. */
 	const imageNotes = new ImageNotesOverlay(() => hasLoadedImage ? imageElement : null);
@@ -1163,6 +1191,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 	function updateColorBar(): void {
 		updateImageNotes();
+		patientSides.setSides(settingsManager.settings.showPatientSides === false ? null : currentPatientSides());
 		colorBar.setModel(settingsManager.settings.showColorBar ? currentColorBar() : null);
 	}
 
@@ -1193,6 +1222,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		roiOverlay.scheduleRedraw();
 		colorBar.scheduleRedraw();
 		imageNotes.scheduleRedraw();
+		patientSides.scheduleRedraw();
 		imageCells?.redraw();
 		mouseHandler.refreshAtPointer();
 		// Zooming past a pyramid level's resolution is exactly when the finer
@@ -1678,7 +1708,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	 * it.
 	 */
 	function isOverlayChrome(element: Element): boolean {
-		return !!element.closest('.histogram-overlay, .color-bar-overlay, .image-notes-overlay')
+		return !!element.closest('.histogram-overlay, .color-bar-overlay, .image-notes-overlay, .patient-sides-overlay')
 			|| element.classList.contains('measure-overlay')
 			|| element.classList.contains('cells-overlay')
 			|| element.classList.contains('detail-patch');
@@ -2759,6 +2789,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		});
 		colorBar.setModel(null);
 		imageNotes.setNotes(null);
+		patientSides.setSides(null);
 		container.classList.add('error');
 		container.classList.remove('loading');
 		const errorEl = container.querySelector('.image-load-error p');
@@ -4313,6 +4344,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				hasLoadedImage = false;
 				colorBar.setModel(null);
 				imageNotes.setNotes(null);
+				patientSides.setSides(null);
 				zoomController.hasLoadedImage = false;
 				zoomController.imageElement = null;
 				zoomController.canvas = null;
@@ -4844,6 +4876,18 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				if (shown && measureCalibration.origin === 'none') { explainMissingScaleBar(); }
 				break;
 			}
+
+			case 'toggleOrientationLetters':
+				settingsManager.settings.showPatientSides = message.shown;
+				updateColorBar();
+				if (message.shown && hasLoadedImage && !currentPatientSides()) {
+					vscode.postMessage({
+						type: 'showMessage',
+						level: 'info',
+						message: 'Orientation letters are on, but this file does not say how the patient lies.',
+					});
+				}
+				break;
 
 			case 'toggleColorBar':
 				settingsManager.settings.showColorBar = message.shown;
@@ -5985,6 +6029,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 					showImageNotes = !showImageNotes;
 					updateImageNotes();
 					saveState();
+				}));
+			}
+
+			if (currentPatientSides()) {
+				displayItems.push(createMenuItem(settingsManager.settings.showPatientSides === false ? 'Show Orientation Letters' : 'Hide Orientation Letters', () => {
+					vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.toggleOrientationLetters' });
 				}));
 			}
 

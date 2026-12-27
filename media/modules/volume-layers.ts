@@ -1,3 +1,4 @@
+import type { PatientSides } from './patient-sides.js';
 import { isRawVolume, volumeFormatOf } from './format-registry.js';
 import type { RawLayout } from '../../shared/raw-layout.js';
 import type { ActiveImage } from './active-image.js';
@@ -126,6 +127,12 @@ export class VolumeLayers {
 		if (planeAxes(processor.metadata).size > 0) { this.layers.set(resourceUri, layer); }
 		else if (this.layers.size === 0) { this.release(); }
 		return processor.activeImage;
+	}
+
+	/** How the plane of a volume layer lies (`sides`), null when its file does not say; undefined for any other layer. */
+	sidesOf(resourceUri: string): PatientSides | null | undefined {
+		const layer = this.layers.get(resourceUri);
+		return layer && (layer.processor.metadata?.sides ?? null);
 	}
 
 	/**

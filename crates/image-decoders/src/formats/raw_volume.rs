@@ -11,6 +11,7 @@ use super::inflate_index::InflateIndex;
 use super::json_value::{self, JsonValue as J};
 use super::npy::{numeric_info_from_dtype, read_npy_exact, read_npy_samples};
 use super::numpy_dataset::{complex_part_bytes, complex_view, COMPLEX_COMPONENTS};
+use super::patient_sides::{sides, RIGHT_FRONT_UP};
 use super::scientific_common::{needed_range, needed_ranges, scaled_domain, SparseFile};
 use super::{headerless, metaimage, mrc, nifti, nrrd};
 use crate::{DecodeError, DecodedArray};
@@ -606,6 +607,23 @@ impl RawVolume {
         Some(turn)
     }
 
+    /// The sides of the patient around the displayed plane: `axes` count
+    /// along its rows and its columns, after `turn`.
+    fn sides(&self, axes: (usize, usize), turn: usize) -> Option<J> {
+        if self.axes != (0, 1) || self.affine.len() != 12 {
+            return None;
+        }
+        let along = |axis: usize, mirrored: bool| {
+            let sign = if mirrored { -1.0 } else { 1.0 };
+            [0, 1, 2].map(|row| self.affine[row * 4 + axis] * sign)
+        };
+        sides(
+            along(axes.0, turn & MIRROR_X > 0),
+            along(axes.1, turn & MIRROR_Y > 0),
+            RIGHT_FRONT_UP,
+        )
+    }
+
     /// The plane of `view` out of the volume whose first voxel is at `start`,
     /// `position` steps along the direction it steps in.
     fn cut<'a>(
@@ -891,6 +909,9 @@ impl RawVolume {
             ),
             field("spatialUnit", J::Str(self.spatial_unit.into())),
         ];
+        if let Some(sides) = self.sides(axes, turn) {
+            metadata.push(field("sides", sides));
+        }
         if turn > 0 {
             metadata.push(field("turn", J::Num(turn as f64)));
         }

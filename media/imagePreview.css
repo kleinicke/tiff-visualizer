@@ -2283,6 +2283,41 @@ body:has(.layered-preview-overlay:not([hidden])) .dataset-overlay { top: 48px; }
 	height: 100%;
 }
 
+/* Which side of the patient lies at each edge (patient-sides.ts). */
+.patient-sides-overlay {
+	position: fixed;
+	z-index: 5;
+	pointer-events: none;
+	font: 600 15px/1 var(--vscode-font-family, system-ui, sans-serif);
+	color: #fff;
+	text-shadow: 0 0 2px #000, 0 0 2px #000, 0 0 4px #000;
+}
+
+.patient-sides-overlay[hidden] {
+	display: none;
+}
+
+.patient-sides-overlay span {
+	position: absolute;
+}
+
+.patient-sides-overlay [data-edge='left'],
+.patient-sides-overlay [data-edge='right'] {
+	top: 50%;
+	transform: translateY(-50%);
+}
+
+.patient-sides-overlay [data-edge='top'],
+.patient-sides-overlay [data-edge='bottom'] {
+	left: 50%;
+	transform: translateX(-50%);
+}
+
+.patient-sides-overlay [data-edge='left'] { left: 0; }
+.patient-sides-overlay [data-edge='right'] { right: 0; }
+.patient-sides-overlay [data-edge='top'] { top: 0; }
+.patient-sides-overlay [data-edge='bottom'] { bottom: 0; }
+
 /* The intensity color bar beside the image (color-bar.ts): above the measurement
    overlay so it can be dragged, below the panels. */
 .color-bar-overlay {

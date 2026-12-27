@@ -55,7 +55,7 @@ export type HostToViewerMessage = AutomationRequest | MessageMap<{
   /** The collection's next image, pushed on request once the current one has loaded. */
   prefetchSource: { uri: string; token: string; size: number; mtime: number };
   switchToDatasetPlane: { uri: string; resourceUri: string; formatHint?: string; seriesIndex?: number; coordinates?: Record<string, number>; pageIndex?: number; frameIndex?: number };
-  toggleHistogram: Empty; toggleMetadata: Empty; toggleScaleBar: { shown?: boolean }; toggleColorBar: { shown: boolean }; toggleChannels: Empty; toggleCells: Empty; toggleMeasure: Empty;
+  toggleHistogram: Empty; toggleMetadata: Empty; toggleScaleBar: { shown?: boolean }; toggleColorBar: { shown: boolean }; toggleOrientationLetters: { shown: boolean }; toggleChannels: Empty; toggleCells: Empty; toggleMeasure: Empty;
   cellSource: { requestId: number; spec?: unknown; error?: string; cancelled?: boolean };
   configuredCellSources: { resource: string; specs: unknown[] };
   measureHint: { text: string }; measureImportResult: { kind: 'imagej' | 'sidecar'; bytes: number[]; fileName?: string; automatic?: boolean };

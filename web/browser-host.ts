@@ -64,6 +64,7 @@ interface ViewerSettings extends DisplaySettings {
   colorPickerShowModified?: boolean;
   showScaleBar?: boolean;
   showColorBar?: boolean;
+  showPatientSides?: boolean;
   gpuAcceleration?: boolean;
   resourceUri?: string;
   src?: string;
@@ -159,6 +160,7 @@ let state: any = (ideInitialState ? ideInitialState.document : comparePane ? nul
 let compareBase: BrowserFileEntry | null = null;
 let showScaleBar = true;
 let showColorBar = false;
+let showPatientSides = true;
 let currentSettings = baseSettings();
 let pendingImportKind: 'imagej' | 'sidecar' = 'sidecar';
 let dragDepth = 0;
@@ -185,6 +187,7 @@ function baseSettings(): ViewerSettings {
     colorPickerShowModified: false,
     showScaleBar,
     showColorBar,
+    showPatientSides,
     scrollToZoom: readScrollToZoom(),
     netcdfNorthUp: readNetcdfNorthUp(),
     gpuAcceleration: true,
@@ -1410,6 +1413,11 @@ function executeCommand(command: string): void {
     currentSettings.showColorBar = showColorBar;
     for (const settings of formatSettings.values()) { settings.showColorBar = showColorBar; }
     sendToViewer({ type: 'toggleColorBar', shown: showColorBar });
+  } else if (command === 'tiffVisualizer.toggleOrientationLetters') {
+    showPatientSides = !showPatientSides;
+    currentSettings.showPatientSides = showPatientSides;
+    for (const settings of formatSettings.values()) { settings.showPatientSides = showPatientSides; }
+    sendToViewer({ type: 'toggleOrientationLetters', shown: showPatientSides });
   } else if (command === 'tiffVisualizer.browseAndAddToCollection') {
     document.getElementById('web-file-input')?.click();
   } else if (command === 'tiffVisualizer.addLayer') {
