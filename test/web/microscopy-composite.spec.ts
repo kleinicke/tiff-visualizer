@@ -54,7 +54,7 @@ for (const { file, names, mean } of CASES) {
     await page.evaluate(() => {
       const seen = new Set<string>();
       (window as any).seenPixels = seen;
-      const look = () => {
+      const read = () => {
         for (const canvas of document.querySelectorAll<HTMLCanvasElement>('body > canvas:not(.measure-overlay)')) {
           if (!canvas.offsetParent && canvas.style.display === 'none') { continue; }
           const copy = document.createElement('canvas');
@@ -63,9 +63,14 @@ for (const { file, names, mean } of CASES) {
           context.drawImage(canvas, canvas.width - 1, canvas.height - 1, 1, 1, 0, 0, 1, 1);
           seen.add(Array.from(context.getImageData(0, 0, 1, 1).data.slice(0, 3)).join(','));
         }
+      };
+      const look = () => {
+        read();
         requestAnimationFrame(() => setTimeout(look, 0));
       };
       look();
+      // Also each canvas at the moment it is put in place, whatever the timing.
+      new MutationObserver(read).observe(document.body, { childList: true });
     });
     await overlay.locator('label', { hasText: /^(Z|Frame)\b/ }).locator('input[type=range]').fill('1');
     await expect(overlay).not.toHaveClass(/loading/);
@@ -87,3 +92,41 @@ for (const { file, names, mean } of CASES) {
     expect(problems).toEqual([]);
   });
 }
+
+test('stepping Z in an OME-TIFF composite never shows one channel in grey', async ({ page }) => {
+  await captureViewerMessages(page);
+  const problems = collectProblems(page);
+  await openInViewer(page, 'test-samples/ome_3ch_z.ome.tif');
+  await page.evaluate(() => window.postMessage({ type: 'toggleChannels' }, '*'));
+  const panel = page.locator('.channels-panel');
+  await expect(panel.locator('.channel-row')).toHaveCount(3, { timeout: 15_000 });
+  await panel.getByRole('button', { name: 'Composite' }).click();
+  // A colour chosen by hand belongs to the file, so the step keeps it.
+  await panel.locator('.channel-swatch').first().fill('#ff00ff');
+  const coloured = () => page.evaluate(() => (window as any).anyColour());
+  await page.evaluate(() => {
+    const w = window as any;
+    w.anyColour = () => [...document.querySelectorAll<HTMLCanvasElement>('body > canvas:not(.measure-overlay)')].every(canvas => {
+      const copy = document.createElement('canvas');
+      copy.width = canvas.width; copy.height = canvas.height;
+      const context = copy.getContext('2d')!;
+      context.drawImage(canvas, 0, 0);
+      const { data } = context.getImageData(0, 0, copy.width, copy.height);
+      return data.some((value, i) => i % 4 === 0 && (value !== data[i + 1] || value !== data[i + 2]));
+    });
+  });
+  await expect.poll(coloured).toBe(true);
+  await page.evaluate(() => {
+    const w = window as any;
+    w.shown = [];
+    new MutationObserver(() => w.shown.push(w.anyColour())).observe(document.body, { childList: true });
+  });
+  const z = page.locator('.dataset-overlay [data-axis="Z"]');
+  await z.locator('input[type=range]').fill('1');
+  await expect(z.locator('.dataset-axis-value')).toHaveText('2 / 2');
+  await expect.poll(() => page.evaluate(() => (window as any).shown.length)).toBeGreaterThan(0);
+  await page.waitForTimeout(300);
+  expect(await page.evaluate(() => (window as any).shown)).not.toContain(false);
+  await expect(panel.locator('.channel-swatch').first()).toHaveValue('#ff00ff');
+  expect(problems).toEqual([]);
+});
