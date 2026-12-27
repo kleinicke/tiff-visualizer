@@ -30,12 +30,12 @@ import initJxlWasm, { decode_jxl_fast } from './wasm/jxl-wasm.js';
 import initCodecWasm, {
 	czi_layout as codec_czi_layout, czi_region_plan as codec_czi_region_plan, decode_czi_region as codec_decode_czi_region, decode_czi_tile as codec_decode_czi_tile,
 	decode_czi_fast as codec_decode_czi_fast, decode_dicom_fast as codec_decode_dicom_fast,
-	decode_exr_channels as codec_decode_exr_channels, decode_jpeg2000_fast, decode_jpegxr_fast,
+	decode_exr_channels as codec_decode_exr_channels, decode_jpeg2000_fast, decode_jpeg_lossless_fast, decode_jpegxr_fast,
 	decode_netcdf_fast as codec_decode_netcdf_fast, decode_netcdf_ranged as codec_decode_netcdf_ranged, decode_tiff as codec_decode_tiff,
 	decode_tiff_page as codec_decode_tiff_page, decode_tiff_preview as codec_decode_tiff_preview,
 	tiff_page_count as codec_tiff_page_count, tiff_preview_reduction as codec_tiff_preview_reduction,
 } from './wasm/codec-wasm.js';
-import { takeTiffRegion, decodeHdrWithWasm, decodeRgbaRasterWithWasm, decodeSgiWithWasm, decodeCziWithWasm, decodeCziRegionWithWasm, decodeCziTileWithWasm, decodeRangedWithWasm, decodeLifWithWasm, decodeNd2WithWasm, decodeSdtWithWasm, decodeDicomWithWasm, decodeExrWithWasm, exrChannelGroup, exrChannelLabel, parseExrChannelMetadata, decodeFitsWithWasm, decodeJpeg2000WithWasm, decodeJpegxrWithWasm, decodeJxlWithWasm, decodeNetcdfWithWasm, decodeNpyWithWasm, decodeNumpySelectedWithWasm, decodePfmWithWasm, decodePpmWithWasm } from './modules/wasm-decoders.js';
+import { takeTiffRegion, decodeHdrWithWasm, decodeRgbaRasterWithWasm, decodeSgiWithWasm, decodeCziWithWasm, decodeCziRegionWithWasm, decodeRangedWithWasm, decodeLifWithWasm, decodeNd2WithWasm, decodeSdtWithWasm, decodeDicomWithWasm, decodeExrWithWasm, exrChannelGroup, exrChannelLabel, parseExrChannelMetadata, decodeFitsWithWasm, decodeCodedJpegWithWasm, decodeJpeg2000WithWasm, decodeJpegxrWithWasm, decodeJxlWithWasm, decodeNetcdfWithWasm, decodeNpyWithWasm, decodeNumpySelectedWithWasm, decodePfmWithWasm, decodePpmWithWasm, decodeCziTileWithWasm } from './modules/wasm-decoders.js';
 import { MIN_PARALLEL_TIFF_PIXELS, MIN_PARALLEL_TIFF_STRIPS, shouldUseParallelTiffPlan } from './modules/tiff-parallel-policy.js';
 import { chooseOpenLevel, parsePageDirectory } from './modules/tiff-pages.js';
 import { linkSubIfdOverviews } from './modules/scene/tiff-subifd.js';
@@ -791,6 +791,7 @@ async function cziTile(buffer: ArrayBuffer, options: Record<string, any>) {
  * Formats the codec module can finish when the core module reports a codec it
  * does not carry. JPEG 2000 files are absent: the page first splits them
  * across the strip pool, and asks for this decode with `codec` if it cannot.
+ * It asks for the JPEGs no browser draws (`jpeg-lossless`) the same way.
  */
 const CODEC_FORMATS = new Set(['tiff', 'exr', 'dicom', 'netcdf', 'netcdf-ranged', 'czi', 'jxr']);
 /** The cached source (`sourceCacheKey`) known to need the codec module. */
@@ -814,6 +815,7 @@ async function decodeWithCodecModule(format: string, buffer: ArrayBuffer, option
 		case 'czi': return decodeCziWithWasm(codec_decode_czi_fast, buffer, options, 'worker');
 		case 'jxr': return decodeJpegxrWithWasm(decode_jpegxr_fast, buffer, 'worker');
 		case 'jp2': return decodeJpeg2000WithWasm(decode_jpeg2000_fast, buffer, 'worker', options);
+		case 'jpeg-lossless': return decodeCodedJpegWithWasm(decode_jpeg_lossless_fast, buffer, 'worker');
 		default: throw new Error(`${format} has no codec-module decoder`);
 	}
 }
@@ -826,7 +828,7 @@ async function decodeWithCodecModule(format: string, buffer: ArrayBuffer, option
  * request; it says so with `suppliesCodec`.
  */
 async function decodeAnyCodec(id: number, format: string, source: ArrayBuffer, options: Record<string, any> | undefined, suppliesCodec: boolean): Promise<any> {
-	if (options?.codec && format === 'jp2') { return decodeWithCodecModule(format, source, options); }
+	if (options?.codec && (format === 'jp2' || format === 'jpeg-lossless')) { return decodeWithCodecModule(format, source, options); }
 	const cacheKey = String(options?.sourceCacheKey || '');
 	let missing: unknown;
 	const ranged = format.endsWith('-ranged');
