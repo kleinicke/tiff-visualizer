@@ -19,6 +19,7 @@
 - Use the real range of 12 and 14-bit cameras in gamma mode for CZI, ND2 and LIF files, instead of the full 16 bits, which showed them almost black.
 - Show colour pictures with 8 bits per colour in CZI, ND2, LIF and JPEG XR files as they were stored, instead of stretching their brightness.
 - Open HDR screenshots from Windows (`.jxr`) with a white desktop instead of almost black. The pixel readout still shows the stored values.
+- Open Leica LAS X projects (`.xlef`) with all their images from LOF and TIFF files.
 - Offer the brightness range last set in ZEN for CZI files, as **Saved in ZEN** in the range menu.
 - Name the CZI sliders Scene, Phase, Illumination, View, Rotation and Block instead of single letters.
 - Plot the decay curve of lifetime images (`.sdt`): the pixel under the pointer beside the selected ROIs or the whole image. Choose **Show Decay Curve** in the right-click menu.

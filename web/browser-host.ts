@@ -8,7 +8,7 @@ import { sourceNameFromPath } from '../shared/cell-paths';
 import { parseAutomationRequest, type HostToViewerMessage, type ViewerToHostMessage } from '../shared/viewer-protocol';
 import { defaultDisplaySettings, numpyRangeModes, setDisplayMode, type DisplaySettings } from '../shared/display-settings';
 import { formatNumber, formatRange } from '../shared/number-format';
-import { startSelectedSource, startSelectedTiff, STREAMED_TIFF_MIN_BYTES } from '../media/modules/selected-file.js';
+import { setSiblingLookup, startSelectedSource, startSelectedTiff, STREAMED_TIFF_MIN_BYTES } from '../media/modules/selected-file.js';
 import { sharedTiffModule } from '../media/modules/shared-tiff-module.js';
 import { countTiffImages } from '../media/modules/ranged-datasets.js';
 import { autoRanges } from '../media/modules/auto-ranges.js';
@@ -781,6 +781,8 @@ async function openFiles(selected: File[], sourceUrl?: string): Promise<void> {
     if (emptyNames.length === 0) showToast('No files were selected.');
     return;
   }
+  // A LAS X project opens as one dataset; the files it consists of come after it.
+  nextFiles.sort((a, b) => Number(/\.xlef$/i.test(b.name)) - Number(/\.xlef$/i.test(a.name)));
   const detected = await Promise.all(nextFiles.map(async file => {
     try {
       const prefix = new Uint8Array(await file.slice(0, IMAGE_HEADER_PROBE_BYTES).arrayBuffer());
@@ -873,6 +875,31 @@ const droppedPaths = new WeakMap<File, string>();
 function folderPath(file: File): string {
   return droppedPaths.get(file) || file.webkitRelativePath || file.name;
 }
+
+/** `path` read from the folder of the file at `base`; undefined above the top folder. */
+function pathFrom(base: string, path: string): string | undefined {
+  const parts = base.split('/').slice(0, -1);
+  for (const part of path.split('/')) {
+    if (part === '..') { if (!parts.length) return undefined; parts.pop(); }
+    else if (part && part !== '.') parts.push(part);
+  }
+  return parts.join('/');
+}
+
+/** The files a dataset names, among the opened ones or, in the IDE, beside the opened one. */
+setSiblingLookup((uri, path) => {
+  if (embeddedIde) {
+    const base = new URL('../sibling/', location.href).href;
+    const target = pathFrom(uri.startsWith(base) ? decodeURIComponent(uri.slice(base.length)) : '', path);
+    return target && base + target.split('/').map(encodeURIComponent).join('/');
+  }
+  const from = files.find(entry => entry.url === uri)?.file;
+  const lower = (text: string) => text.toLowerCase();
+  const target = from && pathFrom(folderPath(from), path);
+  const same = files.find(entry => entry.file && target && lower(folderPath(entry.file)) === lower(target));
+  // Files picked one by one have names only.
+  return (same ?? files.find(entry => entry.file && folderPath(entry.file) === entry.name && lower(entry.name) === lower(path.split('/').pop()!)))?.url;
+});
 
 /** Returns false when the folder holds no DICOM images, without reporting it. */
 async function openDicomFolder(selected: File[], quietWhenEmpty = false): Promise<boolean> {
