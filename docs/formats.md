@@ -690,6 +690,8 @@ exactly carry no second copy.
   that range in gamma mode, 0 to 4095 for 12 bits, unless a sample is above it.
   Colour pictures with 8 bits per colour in these files open with their stored
   colours; gray and 16-bit ones use the automatic range.
+  The range set in ZEN when a CZI was saved is offered as **Saved in ZEN** beside
+  the automatic one, for each channel; it stays the same from slice to slice.
 
 - **SDT** — Becker & Hickl FLIM/TCSPC measurements. Each spatial pixel stores
   a photon-arrival histogram rather than one intensity. The `Mode` control
