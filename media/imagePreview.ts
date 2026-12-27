@@ -35,6 +35,7 @@ import { TgaProcessor } from './modules/tga-processor.js';
 import { WebImageProcessor } from './modules/web-image-processor.js';
 import { HeicProcessor } from './modules/heic-processor.js';
 import { setSystemDecodeChannel } from './modules/system-decode.js';
+import { setHostRangeChannel } from './modules/host-range.js';
 import { ZoomController } from './modules/zoom-controller.js';
 import { MouseHandler } from './modules/mouse-handler.js';
 import { HistogramOverlay } from './modules/histogram-overlay.js';
@@ -265,6 +266,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	const webImageProcessor = new WebImageProcessor(settingsManager, vscode);
 	const heicProcessor = new HeicProcessor(settingsManager, vscode);
 	setSystemDecodeChannel(settingsManager.settings.systemImageDecoder ? originalVscode : null);
+	setHostRangeChannel(settingsManager.settings.remoteRangeHost ? originalVscode : null);
 	let fitsProcessor: any = dormantProcessor();
 	let jxlProcessor: any = dormantProcessor();
 	let jxrProcessor: any = dormantProcessor();
@@ -2102,6 +2104,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				sourceNodeId: l.sourceNodeId,
 				sourceSupport: l.sourceSupport,
 				sourceBlendMode: l.sourceBlendMode,
+				compositing: l.compositing,
 				sourceNumericType: l.sourceNumericType,
 				isBase: l.id === _layerBaseId,
 			})),
@@ -3281,6 +3284,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			sourceNodeId: asset.nodeId,
 			sourceSupport: asset.support,
 			sourceBlendMode: asset.blendMode,
+			compositing: asset.compositing,
 		}, {
 			offsetX: asset.x, offsetY: asset.y, opacity: asset.opacity,
 			visible: asset.visible,
@@ -3867,6 +3871,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				sourceNodeId: meta.sourceNodeId ?? layer.sourceNodeId,
 				sourceSupport: meta.sourceSupport ?? layer.sourceSupport,
 				sourceBlendMode: meta.sourceBlendMode ?? layer.sourceBlendMode,
+				compositing: meta.compositing,
 				sourceNumericType: meta.sourceNumericType ?? layer.sourceNumericType,
 			});
 			if (meta.id && layer.id) { restoredIds.set(meta.id, layer.id); }
