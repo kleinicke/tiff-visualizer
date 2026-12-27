@@ -252,5 +252,4 @@ pub fn global_loader() -> &'static RawLoader {
 
 #[cfg(test)]
 pub(crate) fn init_test_logger() {
-  let _ = env_logger::builder().is_test(true).filter_level(log::LevelFilter::Debug).try_init();
 }

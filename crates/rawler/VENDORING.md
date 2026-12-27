@@ -17,7 +17,8 @@ for the time. Its build script also embeds a lens database of no use here.
    features, and `uuid` without `v4`, which needs randomness.
 2. **`data/cameras.toml`** is what the build script wrote: every file of the
    upstream `data/cameras` in one. `src/decoders/mod.rs` includes it directly.
-3. **`src/lens.rs`** has an empty lens database. Lens names are not shown.
+3. **`src/lens.rs`** has an empty lens database. Lens names are not shown, and its test
+   expects none.
 4. **`src/decompressors/crx/decoder.rs`** no longer measures its own time.
 5. **`src/decompressors/ljpeg`** reads files with restart markers, as Samsung
    phones write them. They came out as noise.
@@ -25,7 +26,8 @@ for the time. Its build script also embeds a lens database of no use here.
    0. The camera subtracted it already, and a second time tinted them green.
 7. **`src/formats/tiff`** compares a tag's length with the file before it
    reserves memory. Some phones write tags that claim gigabytes.
-8. Removed: `src/bin`, `src/devtools/rawdb.rs`, tests, benches and test data.
+8. Removed: `src/bin`, `src/devtools/rawdb.rs`, tests, benches and test data,
+   and the log output of the unit tests, which needs another crate.
 
 ## The license and replacing the library
 
