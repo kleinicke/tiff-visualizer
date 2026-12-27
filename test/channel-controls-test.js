@@ -58,8 +58,9 @@ async function main() {
         document: { createElement: () => ({ classList: { add() {} }, getContext: () => ({
             drawImage() {}, getImageData: () => ({ data: pixels }),
         }) }) },
-        queueMicrotask,
+        queueMicrotask, NATIVE_ELEMENT_PIXELS: 100_000,
     };
+    run(extract('media/modules/png-processor.ts', ['greySamples']), png);
     run('class Reader {\n' + extract('media/modules/png-processor.ts', ['_processWithNativeAPI', 'getColorAtPixel']) + '\n}\nglobalThis.Reader = Reader;', png);
     for (const [sourceChannels, values, expected] of [
         [1, [32, 32, 32, 255, 64, 64, 64, 255], '64'],
@@ -74,8 +75,9 @@ async function main() {
         await reader._processWithNativeAPI('image.png', { encodedChannels: sourceChannels });
         assert.deepEqual(loadedImage.listeners, {}, 'native load and error listeners released');
         assert.equal(reader.getColorAtPixel(1, 0, 2, 1), expected);
-        assert.equal(reader._lastRaw.channels, 4, 'canvas storage stride stays RGBA');
-        if (sourceChannels === 1 && values[7] === 255) {
+        const opaqueGrey = sourceChannels === 1 && values[7] === 255;
+        assert.equal(reader._lastRaw.channels, opaqueGrey ? 1 : 4, 'opaque grey is one channel, all else keeps the canvas stride');
+        if (opaqueGrey) {
             reader.settingsManager.settings.normalizedFloatMode = true;
             assert.equal(reader.getColorAtPixel(1, 0, 2, 1), (64 / 255).toPrecision(4));
         }

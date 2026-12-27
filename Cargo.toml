@@ -2,20 +2,12 @@
 members = [
     "crates/image-decoders",
     "crates/jpegxr",
-    "crates/pure-jpegli",
-    "crates/pure-jpegls",
     "crates/hayro-jpeg2000",
     "wasm/tiff-decoder",
     "wasm/jxl-decoder",
     "wasm/transcripts-decoder",
 ]
 resolver = "2"
-
-# pure_jpegli: vendored with a predictor fix; see crates/pure-jpegli/VENDORING.md.
-[patch.crates-io]
-pure_jpegli = { path = "crates/pure-jpegli" }
-# pure_jpegls: vendored to decode interleaved scans; see crates/pure-jpegls/VENDORING.md.
-pure_jpegls = { path = "crates/pure-jpegls" }
 
 [profile.release]
 opt-level = 3
