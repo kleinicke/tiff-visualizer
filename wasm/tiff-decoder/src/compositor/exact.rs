@@ -1,7 +1,6 @@
 //! `compositePrepared` from `media/modules/layer-compositor.ts`, bit for bit,
-//! for its common RGBA paths: 4-channel layers in the normal and full-canvas
-//! document fast paths, clipping surfaces, and level/curve and hue/saturation
-//! adjustments.
+//! for its common RGBA paths: 4-channel layers in every document mode, with
+//! masks and clipping, and level/curve and hue/saturation adjustments.
 //!
 //! The TypeScript compositor stores samples in `Float32Array`s and computes in
 //! doubles. This does the same (f32 storage, f64 arithmetic with the same
@@ -9,8 +8,8 @@
 //! `Math.min`/`Math.max`'s NaN and signed-zero rules, so every stored sample
 //! equals the TypeScript one. `RgbaLayerCompositor` (f32 arithmetic) is faster
 //! still but only close. The caller decides eligibility and falls back to
-//! TypeScript for everything else (masks, arithmetic modes, other channel
-//! counts, offset document layers, the remaining adjustments).
+//! TypeScript for everything else (arithmetic and mask modes, other channel
+//! counts, the remaining adjustments).
 
 use super::document::{blend_document_color, blend_document_unit, is_whole_color};
 use wasm_bindgen::prelude::*;
@@ -415,6 +414,41 @@ struct Placement {
     y_end: usize,
 }
 
+/// The mask of the layer that is added next (`rasterMaskFactor`).
+struct Mask {
+    data: Vec<u8>,
+    width: usize,
+    height: usize,
+    channels: usize,
+    type_max: f64,
+    offset_x: i64,
+    offset_y: i64,
+    invert: bool,
+}
+
+impl Mask {
+    fn factor(&self, x: usize, y: usize) -> f64 {
+        let inside = |canvas: usize, offset: i64, size: usize| {
+            usize::try_from(i64::try_from(canvas).ok()? - offset)
+                .ok()
+                .filter(|at| *at < size)
+        };
+        let (Some(x), Some(y)) = (
+            inside(x, self.offset_x, self.width),
+            inside(y, self.offset_y, self.height),
+        ) else {
+            return f64::from(self.invert);
+        };
+        let value = f64::from(self.data[(y * self.width + x) * self.channels]);
+        let factor = js_clamp_unit(value / self.type_max);
+        if self.invert {
+            1.0 - factor
+        } else {
+            factor
+        }
+    }
+}
+
 /// One RGBA `compositePrepared` call: the canvas accumulates layer by layer.
 #[wasm_bindgen]
 pub struct ExactRgbaComposite {
@@ -424,8 +458,9 @@ pub struct ExactRgbaComposite {
     data: Vec<f32>,
     covered: Vec<f32>,
     covered_count: f64,
-    /// The clipping base's alpha (`clippingBase`), for clipped adjustments.
+    /// The clipping base's alpha (`clippingBase`), for clipped layers.
     clip: Option<Vec<f32>>,
+    mask: Option<Mask>,
     min: f64,
     max: f64,
 }
@@ -451,6 +486,7 @@ impl ExactRgbaComposite {
             covered: vec![0.0; pixels],
             covered_count: 0.0,
             clip: None,
+            mask: None,
             min: 0.0,
             max: 0.0,
         })
@@ -551,6 +587,76 @@ impl ExactRgbaComposite {
         Ok(())
     }
 
+    /// The general loop of `compositePrepared`: any document mode and place,
+    /// with the current mask and clipping base.
+    #[allow(clippy::too_many_arguments)] // Mirrors the TypeScript values.
+    fn blended<T: Sample>(
+        &mut self,
+        source: &[T],
+        width: usize,
+        height: usize,
+        offset_x: i32,
+        offset_y: i32,
+        mode: u32,
+        opacity: f64,
+        value_scale: f64,
+        alpha_divisor: f64,
+        clipped: bool,
+    ) -> Result<(), JsValue> {
+        let place = self.placement(source.len(), width, height, offset_x, offset_y)?;
+        let whole_color = is_whole_color(mode);
+        for y in place.y_start..place.y_end {
+            let layer_y = canvas_to_layer(y, place.offset_y);
+            for x in place.x_start..place.x_end {
+                let pixel = y * self.width + x;
+                let di = pixel * 4;
+                let si = (layer_y * place.width + canvas_to_layer(x, place.offset_x)) * 4;
+                let mask = self.mask.as_ref().map_or(1.0, |mask| mask.factor(x, y));
+                let own = source_alpha(source[si + 3].value(), mask * opacity, alpha_divisor);
+                let clip = match &self.clip {
+                    Some(clip) if clipped => f64::from(clip[pixel]),
+                    _ => 1.0,
+                };
+                if own <= 0.0 || clip <= 0.0 {
+                    continue;
+                }
+                if !own.is_finite() || !clip.is_finite() {
+                    self.cover_invalid(pixel);
+                    continue;
+                }
+                let sa = own * clip;
+                if sa <= 0.0 {
+                    continue;
+                }
+                let da = f64::from(self.covered[pixel]);
+                let oa = sa + da * (1.0 - sa);
+                // `sampleLayer` goes through a `Float32Array`.
+                let color: [f64; 3] = std::array::from_fn(|channel| {
+                    f64::from(store(source[si + channel].value() * value_scale))
+                });
+                let below: [f64; 3] =
+                    std::array::from_fn(|channel| f64::from(self.data[di + channel]));
+                let result = if whole_color && da > 0.0 {
+                    compose_whole_color(below, color, mode, (sa, da, oa), self.type_max)
+                } else {
+                    std::array::from_fn(|channel| {
+                        let (below, color) = (below[channel], color[channel]);
+                        compose_document_channel(below, color, mode, sa, da, oa, self.type_max)
+                    })
+                };
+                for (channel, value) in result.into_iter().enumerate() {
+                    self.data[di + channel] = store(value);
+                }
+                if js_falsy(da) {
+                    self.covered_count += 1.0;
+                }
+                self.covered[pixel] = store(oa);
+                self.data[di + 3] = store(oa);
+            }
+        }
+        Ok(())
+    }
+
     /// `compositeDocumentLayerFast`: a canvas-sized layer at the origin.
     fn document<T: Sample>(
         &mut self,
@@ -632,17 +738,12 @@ impl ExactRgbaComposite {
             let layer_y = canvas_to_layer(y, place.offset_y);
             for x in place.x_start..place.x_end {
                 let base = (layer_y * place.width + canvas_to_layer(x, place.offset_x)) * 4;
-                // `sourceAlphaAt`: coverage is the clamped opacity (no mask here).
-                alpha[y * self.width + x] = store(if coverage <= 0.0 {
-                    0.0
-                } else {
-                    let value = source[base + 3].value() / alpha_divisor;
-                    if value.is_finite() {
-                        js_clamp_unit(value * coverage)
-                    } else {
-                        f64::NAN
-                    }
-                });
+                let mask = self.mask.as_ref().map_or(1.0, |mask| mask.factor(x, y));
+                alpha[y * self.width + x] = store(source_alpha(
+                    source[base + 3].value(),
+                    mask * coverage,
+                    alpha_divisor,
+                ));
             }
         }
         self.clip = Some(alpha);
@@ -741,6 +842,114 @@ impl ExactRgbaComposite {
         self.document(source, mode, opacity, maximum, value_scale)
     }
 
+    /// Blend an 8-bit layer that has a mask, a clipping base or a place of its own.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the layer's length does not match `width` × `height` × 4.
+    #[allow(clippy::too_many_arguments)] // Mirrors the TypeScript parameters.
+    pub fn add_blended_u8(
+        &mut self,
+        source: &[u8],
+        width: usize,
+        height: usize,
+        offset_x: i32,
+        offset_y: i32,
+        mode: u32,
+        opacity: f64,
+        value_scale: f64,
+        alpha_divisor: f64,
+        clipped: bool,
+    ) -> Result<(), JsValue> {
+        self.blended(
+            source,
+            width,
+            height,
+            offset_x,
+            offset_y,
+            mode,
+            opacity,
+            value_scale,
+            alpha_divisor,
+            clipped,
+        )
+    }
+
+    /// `add_blended_u8` for a float layer.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the layer's length does not match `width` × `height` × 4.
+    #[allow(clippy::too_many_arguments)] // Mirrors the TypeScript parameters.
+    pub fn add_blended_f32(
+        &mut self,
+        source: &[f32],
+        width: usize,
+        height: usize,
+        offset_x: i32,
+        offset_y: i32,
+        mode: u32,
+        opacity: f64,
+        value_scale: f64,
+        alpha_divisor: f64,
+        clipped: bool,
+    ) -> Result<(), JsValue> {
+        self.blended(
+            source,
+            width,
+            height,
+            offset_x,
+            offset_y,
+            mode,
+            opacity,
+            value_scale,
+            alpha_divisor,
+            clipped,
+        )
+    }
+
+    /// The mask for the next layer or adjustment, until `clear_mask`. Its first
+    /// channel counts.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the mask is shorter than its size says.
+    #[allow(clippy::too_many_arguments)] // Mirrors the TypeScript fields.
+    pub fn set_mask(
+        &mut self,
+        data: Vec<u8>,
+        width: usize,
+        height: usize,
+        channels: usize,
+        type_max: f64,
+        offset_x: i32,
+        offset_y: i32,
+        invert: bool,
+    ) -> Result<(), JsValue> {
+        let needed = width
+            .checked_mul(height)
+            .and_then(|pixels| pixels.checked_mul(channels));
+        if channels == 0 || needed.is_none_or(|needed| data.len() < needed) {
+            return Err(JsValue::from_str("Mask length does not match its size"));
+        }
+        self.mask = Some(Mask {
+            data,
+            width,
+            height,
+            channels,
+            type_max,
+            offset_x: i64::from(offset_x),
+            offset_y: i64::from(offset_y),
+            invert,
+        });
+        Ok(())
+    }
+
+    /// The next layers have no mask.
+    pub fn clear_mask(&mut self) {
+        self.mask = None;
+    }
+
     /// Make an 8-bit layer's alpha the clipping base.
     ///
     /// # Errors
@@ -821,7 +1030,10 @@ impl ExactRgbaComposite {
             }
             _ => 1.0,
         };
-        let amount = opacity * 1.0 * clip_coverage;
+        let mask = self.mask.as_ref().map_or(1.0, |mask| {
+            mask.factor(pixel % self.width, pixel / self.width)
+        });
+        let amount = opacity * mask * clip_coverage;
         (amount > 0.0).then_some(amount)
     }
 
@@ -928,6 +1140,19 @@ impl ExactRgbaComposite {
     #[must_use]
     pub fn take_data(&mut self) -> Vec<f32> {
         std::mem::take(&mut self.data)
+    }
+}
+
+/// `sourceAlphaAt` within the layer: its alpha times mask and opacity.
+fn source_alpha(alpha: f64, coverage: f64, alpha_divisor: f64) -> f64 {
+    if coverage <= 0.0 {
+        return 0.0;
+    }
+    let alpha = alpha / alpha_divisor;
+    if alpha.is_finite() {
+        js_clamp_unit(alpha * coverage)
+    } else {
+        f64::NAN
     }
 }
 

@@ -1083,6 +1083,10 @@ export interface ExactRgbaComposite {
 	add_document_f32(source: Float32Array, mode: number, opacity: number, maximum: number, valueScale: number): void;
 	clip_to_u8(source: ArrayLike<number>, width: number, height: number, offsetX: number, offsetY: number, coverage: number, alphaDivisor: number): void;
 	clip_to_f32(source: Float32Array, width: number, height: number, offsetX: number, offsetY: number, coverage: number, alphaDivisor: number): void;
+	add_blended_u8(source: ArrayLike<number>, width: number, height: number, offsetX: number, offsetY: number, mode: number, opacity: number, valueScale: number, alphaDivisor: number, clipped: boolean): void;
+	add_blended_f32(source: Float32Array, width: number, height: number, offsetX: number, offsetY: number, mode: number, opacity: number, valueScale: number, alphaDivisor: number, clipped: boolean): void;
+	set_mask(data: ArrayLike<number>, width: number, height: number, channels: number, typeMax: number, offsetX: number, offsetY: number, invert: boolean): void;
+	clear_mask(): void;
 	clear_clip(): void;
 	has_clip(): boolean;
 	apply_lut(tables: Float32Array, opacity: number, clipped: boolean): void;
@@ -1106,19 +1110,24 @@ export function setExactRgbaCompositor(implementation: ExactRgbaCompositeClass |
 	exactRgba = implementation;
 }
 
-/** `blend.rs` mode numbers of the document modes. */
-
 /**
  * `compositePrepared`'s steps for `ExactRgbaComposite`, or null when a layer
- * needs a path it does not have: masks, clipped pixel layers, arithmetic and
- * mask modes, other channel counts or sample types, offset or partial
- * document-mode layers, and the direct adjustments.
+ * needs a path it does not have: arithmetic and mask modes, other channel
+ * counts or sample types, masks that are not bytes, and the direct adjustments.
  */
 function planExactRgba(visibleLayers: Layer[], canvasWidth: number, canvasHeight: number, outputTypeMax: number): ((target: ExactRgbaComposite) => void)[] | null {
 	const steps: ((target: ExactRgbaComposite) => void)[] = [];
 	for (let layerIndex = 0; layerIndex < visibleLayers.length; layerIndex++) {
 		const layer = visibleLayers[layerIndex];
-		if (layer.rasterMask) { return null; }
+		const mask = layer.rasterMask;
+		if (mask) {
+			const { data: maskData, width: maskWidth, height: maskHeight } = mask, channels = Math.max(1, mask.channels ?? 1);
+			if (!(maskData instanceof Uint8Array || maskData instanceof Uint8ClampedArray) || maskData.length < maskWidth * maskHeight * channels) { return null; }
+			const maskX = Math.round(mask.offsetX ?? layer.offsetX ?? 0), maskY = Math.round(mask.offsetY ?? layer.offsetY ?? 0);
+			steps.push(target => target.set_mask(maskData, maskWidth, maskHeight, channels, mask.typeMax || 255, maskX, maskY, !!mask.invert));
+		} else if (visibleLayers[layerIndex - 1]?.rasterMask) {
+			steps.push(target => target.clear_mask());
+		}
 		const offsetX = Math.round(layer.offsetX ?? 0);
 		const offsetY = Math.round(layer.offsetY ?? 0);
 		const opacity = Math.max(0, Math.min(1, layer.opacity ?? 1));
@@ -1141,20 +1150,30 @@ function planExactRgba(visibleLayers: Layer[], canvasWidth: number, canvasHeight
 		}
 		const data = layer.data;
 		const bytes = data instanceof Uint8Array || data instanceof Uint8ClampedArray;
-		if (!(bytes || data instanceof Float32Array) || layer.channels !== 4 || clipped
+		if (!(bytes || data instanceof Float32Array) || layer.channels !== 4
 			|| data.length !== layer.width * layer.height * 4) { return null; }
 		const { width, height } = layer;
-		if (mode === 'normal') {
+		const plain = !mask && !clipped;
+		if (mode === 'normal' && plain) {
 			const valueScale = outputTypeMax / (layer.typeMax || outputTypeMax), alphaDivisor = layer.typeMax || 255;
 			steps.push(bytes
 				? target => target.add_normal_u8(data, width, height, offsetX, offsetY, opacity, valueScale, alphaDivisor)
 				: target => target.add_normal_f32(data as Float32Array, width, height, offsetX, offsetY, opacity, valueScale, alphaDivisor));
-		} else if (DOCUMENT_MODE_NUMBERS.has(mode) && offsetX === 0 && offsetY === 0 && width === canvasWidth && height === canvasHeight) {
+		} else if (plain && DOCUMENT_MODE_NUMBERS.has(mode) && offsetX === 0 && offsetY === 0 && width === canvasWidth && height === canvasHeight) {
 			const maximum = layer.typeMax || outputTypeMax, valueScale = outputTypeMax / maximum, modeId = DOCUMENT_MODE_NUMBERS.get(mode)!;
 			steps.push(bytes
 				? target => target.add_document_u8(data, modeId, opacity, maximum, valueScale)
 				: target => target.add_document_f32(data as Float32Array, modeId, opacity, maximum, valueScale));
+		} else if (DOCUMENT_MODE_NUMBERS.has(mode)) {
+			const valueScale = outputTypeMax / (layer.typeMax || outputTypeMax), alphaDivisor = layer.typeMax || 255, modeId = DOCUMENT_MODE_NUMBERS.get(mode)!;
+			steps.push(target => {
+				if (clipped && !target.has_clip()) { return; }
+				if (bytes) { target.add_blended_u8(data, width, height, offsetX, offsetY, modeId, opacity, valueScale, alphaDivisor, clipped); }
+				else { target.add_blended_f32(data as Float32Array, width, height, offsetX, offsetY, modeId, opacity, valueScale, alphaDivisor, clipped); }
+			});
 		} else { return null; }
+		// Layers clipped to the same base share its surface.
+		if (clipped) { continue; }
 		// `layerAlphaSurface` of this layer when the next one clips to it.
 		if (visibleLayers[layerIndex + 1]?.clipped) {
 			const coverage = 1 * Math.max(0, Math.min(1, layer.opacity ?? 1)), alphaDivisor = layer.typeMax || 255;
