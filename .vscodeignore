@@ -39,6 +39,7 @@ out/collection-test/**
 BACKLOG.md
 benchmark-vscode-result.json
 .nvmrc
+rust-toolchain.toml
 netlify.toml
 
 **/*.map

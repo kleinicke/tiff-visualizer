@@ -3,7 +3,7 @@
   <name>Scientific Image Visualizer</name>
   <vendor url="https://f-kleinicke.de">Florian Kleinicke</vendor>
   <!-- <description> is generated from jetbrains/DESCRIPTION.md by build.gradle.kts. -->
-  <change-notes>0.4.4 — Keep microscopy previews updating during continuous navigation while preserving the latest requested position.</change-notes>
+  <change-notes>0.5.0 — Many more formats and faster opening. Every export asks where to save. Open Zarr folders, NRRD, MATLAB, PyTorch and raw files from the project view. Color EXR, FITS, DICOM, NetCDF and NIfTI open with better defaults. 0.4.4 — Keep microscopy previews updating during continuous navigation while preserving the latest requested position.</change-notes>
   <depends>com.intellij.modules.platform</depends>
   <depends optional="true" config-file="jcef.xml">com.intellij.modules.jcef</depends>
   <extensions defaultExtensionNs="com.intellij">

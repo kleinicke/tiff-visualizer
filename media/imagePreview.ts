@@ -1112,6 +1112,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		getImageElement: () => hasLoadedImage ? imageElement : null,
 		getInsets: hostInsets,
 		onPositionChanged: () => scheduleSaveState(),
+		onRoomChanged: room => zoomController.reserveRight(room),
 	});
 
 	/** Letters for the patient's left, right, front, back, head and feet at the edges of a slice. */
