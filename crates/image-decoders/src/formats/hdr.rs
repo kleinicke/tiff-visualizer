@@ -89,6 +89,14 @@ fn parse_resolution(line: &str) -> Option<(usize, usize, usize, usize, Orientati
 }
 
 fn parse_header(data: &[u8]) -> Result<HdrHeader, DecodeError> {
+    // NIfTI and Analyze volumes in two files use the same extension; their
+    // header starts with its own length.
+    if data.len() >= 348 && (data[..4] == 348i32.to_le_bytes() || data[..4] == 348i32.to_be_bytes())
+    {
+        return Err(DecodeError::new(
+            "This .hdr file is the header of a NIfTI or Analyze volume, not a Radiance image; its voxels are in the .img file beside it. Pairs do not open yet; a single-file .nii copy does",
+        ));
+    }
     let mut offset = 0usize;
     let mut width = 0usize;
     let mut height = 0usize;
@@ -908,5 +916,13 @@ mod tests {
             hdr_scanline_plan(&file).unwrap().offsets[1] as usize,
             file.len()
         );
+    }
+
+    #[test]
+    fn a_volume_header_is_named() {
+        let mut header = vec![0u8; 348];
+        header[..4].copy_from_slice(&348i32.to_be_bytes());
+        let message = parse_header(&header).err().unwrap().to_string();
+        assert!(message.contains("NIfTI or Analyze"), "{message}");
     }
 }

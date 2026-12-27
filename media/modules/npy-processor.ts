@@ -7,7 +7,7 @@ import { resolveNanColor } from './nan-color.js';
 import { DecodeWorkerClient, type DecodeWorkerLike } from './decode-worker-client.js';
 import { RangedFile, RangeUnavailable, readFileRange, readRange } from './ranged-source.js';
 import { selectedFile } from './selected-file.js';
-import { npyScenePlane, type NpyPlane } from './npy-header.js';
+import { ciftiScenePlane, npyScenePlane, type NpyPlane } from './npy-header.js';
 import { npySceneFactors, readNpyRegion, scanNpyPlane, type NpyReader, type NpyRect } from './npy-scene.js';
 import type { TiffPageEntry } from './tiff-pages.js';
 import { PerfTrace } from './perf-trace.js';
@@ -106,7 +106,7 @@ export class NpyProcessor {
     }
 
     /** The overview of `src` when it is a matrix too large to open whole. */
-    private async _openScene(src: string, signal?: AbortSignal) {
+    private async _openScene(src: string, planeOf: typeof npyScenePlane, signal?: AbortSignal) {
         const selected = selectedFile(src);
         const source = selected?.source;
         try {
@@ -114,7 +114,7 @@ export class NpyProcessor {
             const { bytes, total } = selected?.header && selected.header.length >= 10 && source
                 ? { bytes: selected.header, total: source.size }
                 : await readFileRange(src, 0, 4096, signal);
-            const plane = npyScenePlane(bytes, total);
+            const plane = planeOf(bytes, total);
             if (!plane) { return null; }
             const reader: NpyReader = source
                 ? { read: (offset, length, s) => source.read(offset, length, s), readRows: source.readRows?.bind(source) }
@@ -310,6 +310,7 @@ export class NpyProcessor {
 
   get activeImage(): ActiveImage {
       return { stats: this._cachedStats, histogram: this._lastRenderHistogram, typeMin: this._lastRaw?.numericDomain?.typeMin, raster: imageRaster(this._lastRaw && { ...this._lastRaw, data: this._lastRaw.exactData ?? this._lastRaw.data }, this._lastRaw?.numericDomain ? { isFloat: this._lastRaw.numericDomain.sampleFormat === 3, typeMax: this._lastRaw.numericDomain.typeMax, sourceNumericType: this._lastRaw.numericDomain.sourceNumericType as LayerInput['sourceNumericType'] } : npyTypeInfo(this._lastRaw?.dtype)),
+          ...(typeof this.metadata?.unit === 'string' && this.metadata.unit ? { unit: this.metadata.unit } : {}),
           readPixel: (x, y, width, height) => this.getColorAtPixel(x, y, width, height), pixelDisplay: 'float' };
   }
 
@@ -400,7 +401,10 @@ export class NpyProcessor {
         const loadSignal = this.loadSignal;
         this._cachedStats = undefined;
         this._cachedStatsRgb24Mode = false;
-        const scene = decodeOptions.rangedNpy && !decodeOptions.rawNifti ? await this._openScene(src, loadSignal) : null;
+        // Once a volume is open slice by slice it is no single matrix.
+        const planeOf = decodeOptions.rawNifti ? (this._rangedFile?.src === src || this._workerCachedSource === src ? null : ciftiScenePlane)
+            : decodeOptions.rangedNpy ? npyScenePlane : null;
+        const scene = planeOf ? await this._openScene(src, planeOf, loadSignal) : null;
         const parsed = scene ? scene.parsed : await this._decode(src, decodeOptions, loadSignal);
         loadSignal?.throwIfAborted();
         this._clearScene();
