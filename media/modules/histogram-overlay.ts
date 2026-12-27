@@ -291,7 +291,7 @@ export class HistogramOverlay {
 		let label = 'Linear';
 		if (this.scaleMode === 'sqrt') label = 'Sqrt';
 
-		button.textContent = `${label} Mode`;
+		button.textContent = label;
 		this.render();
 		
 		// Notify extension of scale mode change for global persistence
