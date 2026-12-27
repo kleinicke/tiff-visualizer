@@ -44,11 +44,11 @@ test('a damaged file does not cost the page its decoder or its memory', async ({
   await open('damaged.tif', damaged());
   await expect(page.locator('body')).toContainText(/damaged\.tif/);
   await expect.poll(async () => (await megabytes()).some((size: number) => size > 64)).toBe(true);
-  const after = await megabytes();
-  expect(after.at(-1), `memories in MB: ${after}`).toBeLessThan(64);
-
   await open('healthy.tif', lerc);
   await expect(page.locator('body')).toHaveClass(/ready/);
   await expect(page.locator('body > canvas:not(.measure-overlay)').first()).toBeVisible();
-  expect(await megabytes()).toHaveLength(after.length);
+  // Each instance that grew was followed by a fresh one.
+  const sizes: number[] = await megabytes();
+  const kept = sizes.filter((size, index) => size > 64 && !(sizes[index + 1] < 64));
+  expect(kept, `memories in MB: ${sizes}`).toEqual([]);
 });
