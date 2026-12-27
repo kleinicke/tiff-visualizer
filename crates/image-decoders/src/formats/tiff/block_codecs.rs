@@ -356,35 +356,37 @@ fn decode_jpeg_block(block: &[u8], layout: &BlockLayout) -> Result<Vec<u8>, Deco
 #[cfg(feature = "codec-jpegls")]
 fn decode_deep_jpeg(
     jpeg: &[u8],
-    lossless: bool,
+    _lossless: bool,
     layout: &BlockLayout,
 ) -> Result<Vec<u8>, DecodeError> {
-    let (samples, precision, width, rows, channels) = if lossless {
-        let image = crate::formats::ljpeg::decode_lossless(jpeg, false)
-            .map_err(|e| DecodeError::new(format!("{CTX}: {e}")))?;
-        let channels = image.components as usize;
-        let (width, rows) = (image.width, image.height);
-        (image.samples, image.precision, width, rows, channels)
-    } else {
-        let mut image = crate::formats::jpeg_extended::decode(jpeg)?;
-        if layout.photometric == 6 && image.components == 3 {
-            crate::formats::jpeg_extended::ycc_to_rgb(&mut image.samples, image.precision);
-        }
-        let channels = usize::from(image.components);
-        let precision = u32::from(image.precision);
-        let (width, rows) = (image.width, image.height);
-        (image.samples, precision, width, rows, channels)
-    };
-    let (width, rows) = (width as usize, rows as usize);
-    if width != layout.width || rows < layout.rows || channels != layout.channels {
-        return Err(mismatch("JPEG", (width, rows, channels), layout));
+    let image = crate::formats::ljpeg::decode_deep(jpeg, layout.photometric == 6)
+        .map_err(|e| DecodeError::new(format!("{CTX}: {e}")))?;
+    let mut samples = image.samples;
+    let found = (
+        image.width as usize,
+        image.height as usize,
+        image.components as usize,
+    );
+    let (from_row, row) = (found.0 * found.2, layout.width * layout.channels);
+    // DNG codes a mosaic as two or four components of a narrower image: the
+    // samples are in row order already, only the frame is folded differently.
+    let folded = samples.len() == row * layout.rows;
+    let cropped = found.0 >= layout.width && found.1 >= layout.rows && found.2 == layout.channels;
+    if !folded && !cropped {
+        return Err(mismatch("JPEG", found, layout));
     }
-    if precision > layout.bits_per_sample || layout.bits_per_sample > 16 {
+    if image.precision > layout.bits_per_sample || layout.bits_per_sample > 16 {
         return Err(DecodeError::new(format!(
-            "{CTX}: {precision}-bit JPEG data in a page that declares {} bits",
-            layout.bits_per_sample
+            "{CTX}: {}-bit JPEG data in a page that declares {} bits",
+            image.precision, layout.bits_per_sample
         )));
     }
+    if !folded && from_row > row {
+        for at in 1..layout.rows {
+            samples.copy_within(at * from_row..at * from_row + row, at * row);
+        }
+    }
+    samples.truncate(row * layout.rows);
     Ok(if layout.bits_per_sample <= 8 {
         samples.into_iter().map(|value| value as u8).collect()
     } else {

@@ -14,6 +14,7 @@ use std::borrow::Cow;
 
 #[cfg(feature = "codec-jpegls")]
 use super::json_value::JsonValue;
+#[cfg(any(feature = "codec-jpegls", feature = "png"))]
 use crate::{DecodeError, DecodedArray};
 
 /// The marker segments before the first scan, as `(marker, body)` pairs.
@@ -61,6 +62,7 @@ pub(crate) fn is_lossless(data: &[u8]) -> bool {
     frame_marker(data) == Some(0xc3)
 }
 
+#[cfg(any(feature = "codec-jpegls", feature = "png"))]
 fn is_jpegls(data: &[u8]) -> bool {
     frame_marker(data) == Some(0xf7)
 }
@@ -78,6 +80,28 @@ pub(crate) fn sequential_precision(data: &[u8]) -> Option<u8> {
             _ => None,
         })
         .flatten()
+}
+
+/// Decode such a stream. The container says whether the samples are YCbCr.
+#[cfg(feature = "codec-jpegls")]
+pub(crate) fn decode_deep(data: &[u8], ycbcr: bool) -> Result<CodedImage, DecodeError> {
+    use super::jpeg_extended;
+    if is_lossless(data) {
+        return decode_lossless(data, false);
+    }
+    let mut image = jpeg_extended::decode(data)?;
+    if image.components == 3 && ycbcr {
+        jpeg_extended::ycc_to_rgb(&mut image.samples, image.precision);
+    }
+    Ok(CodedImage {
+        width: image.width,
+        height: image.height,
+        components: u32::from(image.components),
+        precision: u32::from(image.precision),
+        samples: image.samples,
+        max_error: 0,
+        missing_rows: 0,
+    })
 }
 
 /// A 12-bit sequential JPEG, which neither browsers nor zune-jpeg decode.

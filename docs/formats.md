@@ -89,20 +89,20 @@ and L\*a\*b\* (CIELab, ICCLab and ITULab) images are shown, and read out, as RGB
 SGI LogL and LogLuv images decode to luminance and linear RGB in floating point.
 
 Compression: none, LZW, Deflate, PackBits, Zstd, LZMA, LERC (including GDAL's
-LERC_DEFLATE and LERC_ZSTD), PNG-in-TIFF, JPEG, JPEG 2000 (including the
-Aperio 33003/33004/33005 codes slide scanners write), JPEG XR (34934, and the
-22610 code Hamamatsu NDPI files use), JPEG XL (50002, and the 52546 that DNG 1.7
-defines), WebP, SGILog, and CCITT Group 3/4 and Modified Huffman fax (stripped
-or tiled). JPEG includes the lossless and 12-bit kinds. Every one of these is
-decoded in pure Rust, so they work the same in VS Code Web as on the desktop. LERC is lossy when it was
+LERC_DEFLATE and LERC_ZSTD), PNG-in-TIFF, JPEG (also lossless and 12-bit), JPEG
+2000 (including the Aperio 33003/33004/33005 codes slide scanners write), JPEG
+XR (34934, and the 22610 code Hamamatsu NDPI files use), JPEG XL (50002, and the
+52546 that DNG 1.7 defines), WebP, SGILog, and CCITT Group 3/4 and Modified
+Huffman fax (stripped or tiled). Every one of these is decoded in pure Rust, so
+they work the same in VS Code Web as on the desktop. LERC is lossy when it was
 written that way; the decoder reproduces the reconstruction its own encoder
 defines. Pixels a LERC blob marks invalid read as NaN in float rasters, as
-libtiff and GDAL do, and as zero in integer ones. JPEG 2000 decodes
-at its native bit depth, so a 16-bit image stays 16-bit.
+libtiff and GDAL do, and as zero in integer ones. JPEG 2000 decodes at its
+native bit depth, so a 16-bit image stays 16-bit.
 
 JPEG 2000, JPEG XR, LERC, LZMA, WebP and lossless or 12-bit JPEG are decoded by
-a second WebAssembly module downloaded only when a file declares one of them — see "How the decoder
-is packaged" below.
+a second WebAssembly module downloaded only when a file declares one of them —
+see "How the decoder is packaged" below.
 
 Not decoded: old-style JPEG (compression 6), and the legacy
 PixarLog, ThunderScan, NeXT and JBIG codecs. Files using any of these
