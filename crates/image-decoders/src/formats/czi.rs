@@ -37,7 +37,7 @@ use super::scientific_common::{
 };
 use super::xml::{parse_xml, Node};
 use crate::DecodeError;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Cursor;
 
 /// Axis order used for the plane selector UI; unknown axes are appended.
@@ -1164,7 +1164,10 @@ struct CziPlane {
     pixel_type_id: i32,
     axis_order: Vec<String>,
     axes: HashMap<String, (i64, i64)>,
+    /// One value per axis; `S` is absent when all scenes show together.
     requested: HashMap<String, i64>,
+    /// The scenes lie beside each other on the slide, so they can.
+    separate_scenes: bool,
     /// Full-resolution subblocks of this plane in drawing order: where
     /// mosaic tiles overlap, the highest M index lies on top.
     /// Empty for a coordinate that was never acquired.
@@ -1184,7 +1187,10 @@ fn entry_matches(
     requested: &HashMap<String, i64>,
 ) -> bool {
     axis_order.iter().all(|name| {
-        let value = requested[name];
+        // All scenes at once.
+        let Some(&value) = requested.get(name) else {
+            return true;
+        };
         match find_dim(&entry.dimensions, name) {
             None => true,
             Some(dim) => {
@@ -1261,6 +1267,46 @@ fn plane_extent(
     ))
 }
 
+/// Whether a file's scenes (sections, wells) have places of their own on the
+/// slide. Some experiments record every position at the same coordinates, and
+/// their scenes would hide each other.
+fn scenes_are_separate(all: &[CziDirectoryEntry], full: &[usize]) -> bool {
+    // Left, top, right and bottom edge per scene.
+    let mut scenes: BTreeMap<i32, [i64; 4]> = BTreeMap::new();
+    for &index in full {
+        let dims = &all[index].dimensions;
+        let (Some(s), Some(x), Some(y)) = (
+            find_dim(dims, "S"),
+            find_dim(dims, "X"),
+            find_dim(dims, "Y"),
+        ) else {
+            continue;
+        };
+        let (left, top) = (i64::from(x.start), i64::from(y.start));
+        let (right, bottom) = (left + i64::from(x.size), top + i64::from(y.size));
+        let scene = scenes.entry(s.start).or_insert([left, top, right, bottom]);
+        scene[0] = scene[0].min(left);
+        scene[1] = scene[1].min(top);
+        scene[2] = scene[2].max(right);
+        scene[3] = scene[3].max(bottom);
+    }
+    let boxes: Vec<[i64; 4]> = scenes.into_values().collect();
+    let area = |b: &[i64; 4]| (b[2] - b[0]).max(0).saturating_mul((b[3] - b[1]).max(0));
+    boxes.len() > 1
+        && boxes.iter().enumerate().all(|(at, a)| {
+            boxes[at + 1..].iter().all(|b| {
+                let shared = [
+                    a[0].max(b[0]),
+                    a[1].max(b[1]),
+                    a[2].min(b[2]),
+                    a[3].min(b[3]),
+                ];
+                // The bounding boxes of neighbouring sections may meet.
+                area(&shared).saturating_mul(2) <= area(a).min(area(b))
+            })
+        })
+}
+
 /// Position of a tile in the stack of overlapping ones, tiles without an M
 /// index at the bottom. Sorting by it is stable, so equal tiles keep the
 /// directory's order.
@@ -1287,6 +1333,8 @@ fn select_plane(
 
     let (axis_order, axes) = plane_axes(all, &full_entries);
 
+    let separate_scenes = scenes_are_separate(all, &full_entries);
+
     let mut requested: HashMap<String, i64> = HashMap::new();
     for name in &axis_order {
         let (min, max) = axes[name];
@@ -1296,6 +1344,10 @@ fn select_plane(
         } else {
             0
         };
+        // -1 asks for all scenes together.
+        if name == "S" && separate_scenes && offset == -1 {
+            continue;
+        }
         requested.insert(name.clone(), min.saturating_add(offset).clamp(min, max));
     }
 
@@ -1396,6 +1448,7 @@ fn select_plane(
         axis_order,
         axes,
         requested,
+        separate_scenes,
         full,
         levels,
         full_entry_count: full_entries.len(),
@@ -1980,7 +2033,11 @@ fn plane_metadata(
             let (min, max) = axes[&name];
             let size = max - min + 1;
             if size > 1 {
-                Some((name.clone(), size, requested[&name] - min))
+                Some((
+                    name.clone(),
+                    size,
+                    requested.get(&name).map_or(-1, |value| value - min),
+                ))
             } else {
                 None
             }
@@ -2135,6 +2192,9 @@ fn plane_metadata(
         ),
     ));
     push_opt(&mut fields, "channelName", channel_name.map(JsonValue::Str));
+    if plane.separate_scenes {
+        fields.push(("scenesTogether".to_string(), JsonValue::Bool(true)));
+    }
     to_json_string(&JsonValue::Obj(fields))
 }
 
@@ -2342,6 +2402,42 @@ pub(crate) fn czi_header_json(head: &[u8]) -> Result<String, DecodeError> {
             num_i64(attachments),
         ),
     ])))
+}
+
+/// The files ZEN keeps beside the picture (slide label, overview, event list,
+/// ...), from the attachment directory's segment: name, type and the position
+/// of the attachment's own segment.
+pub(crate) fn czi_attachments_json(segment: &[u8]) -> Result<String, DecodeError> {
+    const ENTRY: usize = 128;
+    if ascii(segment, 0, 12) != "ZISRAWATTDIR" {
+        return Err(DecodeError::new("CZI: the attachment directory is damaged"));
+    }
+    let text = |entry: &[u8], start: usize, length: usize| {
+        let text = ascii(entry, start, length);
+        text.split('\0')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    };
+    let entries = segment.get(32 + 256..).unwrap_or_default();
+    let count = usize::try_from(i32_le(segment, 32)?).unwrap_or(0);
+    let list = entries
+        .as_chunks::<ENTRY>()
+        .0
+        .iter()
+        .take(count)
+        // Another entry schema would have its fields elsewhere.
+        .filter(|entry| entry.starts_with(b"A1"))
+        .map(|entry| {
+            Ok(JsonValue::Obj(vec![
+                ("name".to_string(), JsonValue::Str(text(entry, 48, 80))),
+                ("type".to_string(), JsonValue::Str(text(entry, 40, 8))),
+                ("position".to_string(), num_i64(i64_le(entry, 12)?)),
+            ]))
+        })
+        .collect::<Result<_, DecodeError>>()?;
+    Ok(to_json_string(&JsonValue::Arr(list)))
 }
 
 /// The plane `options` selects: its full size, the stored pyramid factors,
@@ -2577,6 +2673,7 @@ fn plane_from_json(value: &JsonValue) -> Option<CziPlane> {
             .iter()
             .filter_map(|(name, value)| Some((name.clone(), f64_to_i64(value.as_num()?))))
             .collect(),
+        separate_scenes: false,
         full: Vec::new(),
         levels: Vec::new(),
         full_entry_count: 0,
@@ -3143,6 +3240,7 @@ mod tests {
             axis_order: Vec::new(),
             axes: HashMap::new(),
             requested: HashMap::new(),
+            separate_scenes: false,
             full: Vec::new(),
             levels: Vec::new(),
             full_entry_count: 0,
@@ -3326,6 +3424,66 @@ mod tests {
             dimensions,
             byte_length: 0,
         }
+    }
+
+    #[test]
+    fn attachments_are_listed_with_their_place() {
+        let mut segment = vec![0_u8; 32 + 256];
+        segment[..12].copy_from_slice(b"ZISRAWATTDIR");
+        segment[32] = 2;
+        for (name, kind, position) in [("Label", "CZI", 1_000_i64), ("Thumbnail", "JPG", 5)] {
+            let mut entry = [0_u8; 128];
+            entry[..2].copy_from_slice(b"A1");
+            entry[12..20].copy_from_slice(&position.to_le_bytes());
+            entry[40..40 + kind.len()].copy_from_slice(kind.as_bytes());
+            entry[48..48 + name.len()].copy_from_slice(name.as_bytes());
+            segment.extend(entry);
+        }
+        assert_eq!(
+            super::czi_attachments_json(&segment).unwrap(),
+            r#"[{"name":"Label","type":"CZI","position":1000},{"name":"Thumbnail","type":"JPG","position":5}]"#
+        );
+        // A directory cut short lists what is there.
+        segment.truncate(32 + 256 + 128 + 7);
+        assert!(!super::czi_attachments_json(&segment)
+            .unwrap()
+            .contains("Thumbnail"));
+        assert!(super::czi_attachments_json(&[0; 400]).is_err());
+    }
+
+    #[test]
+    fn scenes_apart_from_each_other_show_together() {
+        let all = [
+            entry(&[("S", 0), ("C", 0)], 0, 100),
+            entry(&[("S", 1), ("C", 0)], 0, 140),
+            entry(&[("S", 1), ("C", 1)], 0, 140),
+        ];
+        let select = |s: f64| {
+            let indices = HashMap::from([("S".to_string(), s)]);
+            super::select_plane(&all, &super::DecodeOptions { indices }).unwrap()
+        };
+        let together = select(-1.0);
+        assert_eq!(
+            (together.full.len(), together.width, together.min_x),
+            (2, 48, 100)
+        );
+        assert!(together.separate_scenes);
+        // Opening the file, or any other index, still shows one scene.
+        let opening = super::select_plane(
+            &all,
+            &super::DecodeOptions {
+                indices: HashMap::new(),
+            },
+        );
+        assert_eq!(opening.unwrap().width, 8);
+        assert_eq!(select(1.0).min_x, 140);
+
+        // Positions recorded without their place on the slide lie on one another.
+        let stacked = [entry(&[("S", 0)], 0, 0), entry(&[("S", 1)], 0, 2)];
+        let indices = HashMap::from([("S".to_string(), -1.0)]);
+        let plane = super::select_plane(&stacked, &super::DecodeOptions { indices }).unwrap();
+        assert!(!plane.separate_scenes);
+        assert_eq!(plane.full.len(), 1);
     }
 
     /// Channel 1 exists in the centre slice only, in another sample type.
