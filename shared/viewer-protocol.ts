@@ -26,6 +26,8 @@ export type HostToViewerMessage = AutomationRequest | MessageMap<{
   zarrDocuments: { resource: string; documents?: Record<string, string>; error?: string };
   /** The server's answer to a `remoteRangeRequest`, or why there is none; consumed by host-range.ts. */
   remoteRangeResult: { id: string; status?: number; statusText?: string; contentRange?: string; retryAfter?: string; bytes?: Uint8Array; error?: string };
+  /** Whether the image's tab is showing; a hidden one gives its GPU memory back. */
+  viewVisibility: { visible: boolean };
   clearImage: Empty; setScale: { scale: number | string };
   addLayerImages: { images: { src: string; resourceUri: string }[] };
   layerUrisResolved: { map: Record<string, string> };

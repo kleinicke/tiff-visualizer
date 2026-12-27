@@ -17,6 +17,7 @@
     "windowCenter": null,
     "windowWidth": null,
     "modality": "XA",
+    "frameRate": 30.303030303030305,
     "frameIndex": 0
   },
   "numericDomain": {

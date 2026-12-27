@@ -12,16 +12,6 @@
     "meshLocation": "nCells",
     "variables": [
       {
-        "name": "areaCell",
-        "label": "areaCell",
-        "dimensions": [
-          {
-            "name": "nCells",
-            "size": 642
-          }
-        ]
-      },
-      {
         "name": "h_s",
         "label": "h_s",
         "dimensions": [
@@ -86,6 +76,16 @@
           {
             "name": "nTracers",
             "size": 1
+          }
+        ]
+      },
+      {
+        "name": "areaCell",
+        "label": "areaCell",
+        "dimensions": [
+          {
+            "name": "nCells",
+            "size": 642
           }
         ]
       }

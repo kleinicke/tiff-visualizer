@@ -45,8 +45,8 @@ See [rendering](./rendering.md).
 
 | Command | ID | Keybinding |
 | --- | --- | --- |
-| Toggle Histogram | `tiffVisualizer.toggleHistogram` | `ctrl` + `h` / `cmd` + `h (macOS)` |
-| Toggle Metadata Panel | `tiffVisualizer.toggleMetadata` | `ctrl` + `m` / `cmd` + `m (macOS)` |
+| Toggle Histogram | `tiffVisualizer.toggleHistogram` | `ctrl` + `h` |
+| Toggle Metadata Panel | `tiffVisualizer.toggleMetadata` | `ctrl` + `m` |
 | Toggle Measure Panel | `tiffVisualizer.toggleMeasure` | `ctrl` + `shift` + `m` / `cmd` + `shift` + `m (macOS)` |
 | Toggle Channels Panel | `tiffVisualizer.toggleChannels` |  |
 | Toggle Cells | `tiffVisualizer.toggleCells` |  |
@@ -112,8 +112,8 @@ they do not shadow your normal editor bindings.
 
 | Keybinding | Command |
 | --- | --- |
-| `ctrl` + `h` / `cmd` + `h (macOS)` | Toggle Histogram |
-| `ctrl` + `m` / `cmd` + `m (macOS)` | Toggle Metadata Panel |
+| `ctrl` + `h` | Toggle Histogram |
+| `ctrl` + `m` | Toggle Metadata Panel |
 | `ctrl` + `shift` + `m` / `cmd` + `shift` + `m (macOS)` | Toggle Measure Panel |
 | `ctrl` + `shift` + `i` / `cmd` + `shift` + `i (macOS)` | Copy Image Information to Clipboard |
 

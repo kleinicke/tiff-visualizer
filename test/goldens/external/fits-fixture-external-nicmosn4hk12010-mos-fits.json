@@ -14,8 +14,7 @@
     ],
     "bscale": 1,
     "bzero": 0,
-    "unit": "COUNTS/S",
-    "firstPlaneOnly": false
+    "unit": "COUNTS/S"
   },
   "numericDomain": {
     "bitsPerSample": 32,

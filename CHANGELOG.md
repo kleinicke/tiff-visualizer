@@ -2,6 +2,8 @@
 
 ## 1.12.0
 
+- Keep more large images open in VS Code before memory runs out. An image tab in the background gives its graphics memory back after 10 seconds, and an open image no longer keeps its whole file, or a second copy of the picture, beside its values.
+- Fix image tabs that stayed blank after many others were opened, or after the graphics driver restarted. They are drawn again when shown.
 - See HDR PNG and 10-bit AVIF pictures (PQ and HLG) by the light they stand for: **Interpret as Light (HDR)** in the right-click menu, off by default. Exposure then works on real light, and the pixel readout adds the brightness in nits beside the stored values.
 - See EXR files in ACES and other color spaces in the colors of the screen: **Convert Colors to sRGB** in the right-click menu, off by default. The values stay as stored. In VS Code, both choices also hold for files opened in new tabs until the window is closed.
 - Keep the colors of HDR and other color-tagged PNG files in VS Code when the gamma or brightness changes. They used to jump to the flat stored values.

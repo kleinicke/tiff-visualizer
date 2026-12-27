@@ -108,6 +108,17 @@ test('a map stored longitude by latitude lies upright with north up, and as stor
   await expect.poll(() => picture(page)).toBe(upright);
 });
 
+test('no readout stays when the picture under the pointer is replaced', async ({ page }) => {
+  await open(page, 'rain-lon-by-lat.nc');
+  const canvas = page.locator('body > canvas:not(.measure-overlay)');
+  await canvas.hover({ position: { x: 40, y: 40 } });
+  await expect(size(page)).toHaveText(/\(lat index \d+\)/);
+  // As a new plane does, in case the pointer leaves before the page hears of the new canvas.
+  await canvas.evaluate(element => element.remove());
+  await page.mouse.move(1, 1);
+  await expect(size(page)).toHaveText('180x90');
+});
+
 test('FITS planes keep the brightness range on request, until it is fitted again', async ({ page }) => {
   await open(page, 'fading-star.fits');
   const first = (await normalization(page).textContent())!;

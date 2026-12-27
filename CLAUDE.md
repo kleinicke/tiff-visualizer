@@ -72,6 +72,12 @@ force whole-panel remounts merely to refresh a value. See `docs/SVELTE.md`.
   VS Code display settings are session-scoped; do not introduce workspace
   persistence implicitly. Preserve webview state through `getState`/`setState`
   so tab reloads restore navigation and document state.
+- All image tabs of VS Code share one renderer process and a limited number of
+  WebGL contexts. `CanvasResidency` releases the context of an image hidden for
+  10 s and redraws one that lost it. A host message that reads the displayed
+  pixels belongs in `READS_CANVAS` (`media/imagePreview.ts`), so that it also
+  works for a hidden image. Do not keep a second copy of the canvas pixels or of
+  the source file while an image is open.
 - Keep CSP-compatible external scripts/styles. The standalone site processes
   files locally; never upload image data to its deployment.
 - Keep the TIFF WASM glue import static. A non-literal runtime import can resolve
@@ -112,7 +118,13 @@ Rust lint/format commands cover the three project-owned crates. The vendored
 upstream implementation and its small local patch; see `crates/jpegxr/VENDORING.md`.
 These commands are explicit checks, separate from the JavaScript lint command.
 
-`npm run compile` also rebuilds all WASM modules. Rebuild them after Rust changes.
+**After a Rust change, or a merge that touches Rust, run `npm run compile` and
+commit `media/wasm` including `build-record.json`.** It rebuilds the WASM modules
+whose Rust sources changed since they were built and leaves the others alone,
+because different computers give slightly different modules for the same sources.
+`test:committed` starts with a check that the modules come from the sources
+(`scripts/wasm-build-record.mjs`). `npm run build:wasm:all` rebuilds all of them;
+`compile:quick` never does.
 Use focused tests during iteration, then the appropriate integration checks.
 Missing required fixtures/build artifacts must fail rather than report success.
 Use F5 or the VS Code integration harness for extension-host behavior; standalone

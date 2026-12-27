@@ -1328,6 +1328,37 @@ function listScientificCases() {
 		});
 	}
 
+	// --- NetCDF: an MPAS mesh, whose grid geometry precedes the model output ------
+	{
+		const dimensions = [
+			{ name: 'Time', size: 1, unlimited: true }, { name: 'nCells', size: 2 },
+			{ name: 'nVertices', size: 4 }, { name: 'maxEdges', size: 3 },
+			{ name: 'nVertLevels', size: 3 }, { name: 'nTracers', size: 2 },
+		];
+		const variables = [
+			{ name: 'latVertex', dimIds: [2], type: 6, data: [[-0.3, 0.4, -0.2, 0.5]] },
+			{ name: 'lonVertex', dimIds: [2], type: 6, data: [[-0.5, -0.4, 0.3, 0.2]] },
+			{ name: 'verticesOnCell', dimIds: [1, 3], type: 4, data: [[1, 2, 3, 2, 3, 4]] },
+			{ name: 'nEdgesOnCell', dimIds: [1], type: 4, data: [[3, 3]] },
+			{ name: 'areaCell', dimIds: [1], type: 6, data: [[10, 20]] },
+			{ name: 'h_s', dimIds: [1], type: 6, data: [[0, 0]] },
+			{ name: 'h', dimIds: [0, 1, 4], type: 6, data: [[1000, 2000, 3000, 1001, 2001, 3001]] },
+			{ name: 'tracers', dimIds: [0, 1, 4, 5], type: 6, data: [Array.from({ length: 12 }, (_, i) => i)] },
+		];
+		cases.push({
+			id: 'netcdf-mpas-mesh',
+			format: 'netcdf',
+			bytes: buildNetCdf({ version: 2, numRecords: 1, dimensions, variables }),
+			options: {},
+			external: false,
+			expectError: false,
+			label: 'NetCDF MPAS mesh',
+			// Opens on a field that varies over time, whose few levels are no cell
+			// corners; the list offers the data first and the grid geometry after it.
+			expectedMeta: { dataLength: 720 * 360, variable: 'h', variables: ['h_s', 'h', 'tracers', 'areaCell'] },
+		});
+	}
+
 	// --- NetCDF negative cases -----------------------------------------------------
 	cases.push({
 		id: 'netcdf-bad-magic',
@@ -1448,6 +1479,24 @@ function listScientificCases() {
 			});
 		}
 	}
+
+	// --- DICOM: frames shown 33 ms each (Frame Time) ----------------------------
+	cases.push({
+		id: 'dicom-frame-time',
+		format: 'dicom',
+		bytes: buildDicom({
+			explicit: true, little: true, rows: 2, columns: 2, frames: 2,
+			bitsAllocated: 8, bitsStored: 8, photometric: 'MONOCHROME2',
+			extraElements: [[0x0018, 0x1063, 'DS', dcmText('33')]],
+			pixelDataVR: 'OB', pixelBytes: dcmPixelSamples([1, 2, 3, 4, 5, 6, 7, 8], 8, true),
+		}),
+		options: { frameIndex: 1 },
+		external: false,
+		expectError: false,
+		label: 'DICOM Frame Time',
+		expectedData: [5, 6, 7, 8],
+		expectedMeta: { frameRate: 1000 / 33 },
+	});
 
 	// --- DICOM: Rescale Slope/Intercept + ABSOLUTE hand-computed values ---------
 	{
