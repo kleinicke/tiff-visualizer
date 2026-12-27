@@ -301,6 +301,15 @@ pub(crate) fn inflate_zlib(
 ) -> Result<Vec<u8>, DecodeError> {
     use std::io::Read;
 
+    // Some writers wrap the blocks as gzip files.
+    if block.starts_with(&[0x1f, 0x8b, 8]) {
+        let mut out = Vec::with_capacity(expected_len);
+        flate2::read::GzDecoder::new(block)
+            .take(expected_len as u64)
+            .read_to_end(&mut out)
+            .map_err(|e| DecodeError::new(format!("{context}: gzip decode failed: {e}")))?;
+        return Ok(out);
+    }
     let options = zune_inflate::DeflateOptions::default()
         .set_size_hint(expected_len)
         .set_limit(expected_len.saturating_mul(2).saturating_add(65_536));
