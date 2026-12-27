@@ -3,7 +3,8 @@ import { imageRaster, retainedBytes, type ActiveImage, type DecodedSnapshot } fr
 
 import { PfmProcessor } from './pfm-processor.js';
 import { DecodeWorkerClient } from './decode-worker-client.js';
-import { RangedFile } from './ranged-source.js';
+import { DecoderVerdict, RangedFile } from './ranged-source.js';
+import { isSourceOffered } from './pushed-source.js';
 import { PerfTrace } from './perf-trace.js';
 import type { SettingsManager } from './settings-manager.js';
 import type { DeferredRenderOptions } from './types.js';
@@ -25,7 +26,7 @@ export interface ScientificArrayProcessorConfig {
 	 * `<ranged>-ranged` format: only the parts of the file a plane needs are
 	 * read. Falls back to reading the file whole when ranges are unavailable.
 	 */
-	ranged?: 'nd2' | 'lif';
+	ranged?: 'nd2' | 'lif' | 'fits';
 	formatLabel: string;
 	formatType: 'sgi' | 'fits' | 'dicom' | 'netcdf' | 'czi' | 'nd2' | 'lif' | 'sdt' | 'jxr' | 'jp2' | 'jxl';
 	/**
@@ -186,7 +187,9 @@ export class ScientificArrayProcessor extends PfmProcessor {
 		if (!worker.canDecode(`${this.config.ranged}-ranged`)) { return null; }
 		if (this._rangedTried !== src) {
 			this._rangedTried = src;
-			this._rangedFile = await RangedFile.open(src, signal);
+			// A file the host already sends whole needs no reads of its own.
+			this._rangedFile = this.config.ranged !== 'fits' ? await RangedFile.open(src, signal)
+				: isSourceOffered(src) ? null : await RangedFile.openDataset(src, signal);
 		}
 		const file = this._rangedFile;
 		if (!file) { return null; }
@@ -200,6 +203,8 @@ export class ScientificArrayProcessor extends PfmProcessor {
 			return decoded;
 		} catch (error) {
 			if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) { throw error; }
+			// The same decoder gives the same answer for the whole file.
+			if (error instanceof DecoderVerdict) { throw error; }
 			console.warn(`[${this.config.formatLabel}] ranged read failed, reading the file whole:`, error);
 			this._rangedFile = null;
 			return null;

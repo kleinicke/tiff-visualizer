@@ -116,9 +116,10 @@ pub(crate) const NEED_RANGE_MARKER: &str = "[need-range:";
 /// fails with a [`NEED_RANGE_MARKER`] error naming the range to fetch.
 #[allow(dead_code)] // absent from builds without a ranged decoder
 pub(crate) struct SparseFile<'a> {
-    size: usize,
+    // 64-bit, so that WebAssembly reaches parts of files above 4 GB.
+    size: u64,
     /// `(file offset, bytes)`, sorted by offset.
-    pieces: Vec<(usize, &'a [u8])>,
+    pieces: Vec<(u64, &'a [u8])>,
 }
 
 #[allow(dead_code)] // absent from builds without a ranged decoder
@@ -126,20 +127,38 @@ impl<'a> SparseFile<'a> {
     /// A whole file in memory.
     pub(crate) fn whole(data: &'a [u8]) -> Self {
         Self {
-            size: data.len(),
+            size: data.len() as u64,
             pieces: vec![(0, data)],
         }
     }
 
     /// `size` bytes of which `pieces` (file offset, bytes) are present.
-    pub(crate) fn new(size: usize, mut pieces: Vec<(usize, &'a [u8])>) -> Self {
+    pub(crate) fn new(size: usize, pieces: Vec<(usize, &'a [u8])>) -> Self {
+        let pieces = pieces.into_iter().map(|(at, b)| (at as u64, b)).collect();
+        Self::new_wide(size as u64, pieces)
+    }
+
+    /// [`SparseFile::new`] for a file of any size, read with
+    /// [`SparseFile::slice_at`].
+    pub(crate) fn new_wide(size: u64, mut pieces: Vec<(u64, &'a [u8])>) -> Self {
         pieces.sort_by_key(|(offset, _)| *offset);
         Self { size, pieces }
     }
 
-    /// The file's size (not the bytes present).
+    /// The file's size (not the bytes present). Decoders that use it read
+    /// files whose size fits `usize`; the others use [`SparseFile::size`].
     pub(crate) fn len(&self) -> usize {
+        usize::try_from(self.size).unwrap_or(usize::MAX)
+    }
+
+    /// The file's size (not the bytes present).
+    pub(crate) fn size(&self) -> u64 {
         self.size
+    }
+
+    /// How many separately read pieces are present.
+    pub(crate) fn piece_count(&self) -> usize {
+        self.pieces.len()
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -156,8 +175,19 @@ impl<'a> SparseFile<'a> {
         want: usize,
         context: &str,
     ) -> Result<&'a [u8], DecodeError> {
+        self.slice_at(offset as u64, len, want, context)
+    }
+
+    /// [`SparseFile::slice_want`] at a 64-bit offset.
+    pub(crate) fn slice_at(
+        &self,
+        offset: u64,
+        len: usize,
+        want: usize,
+        context: &str,
+    ) -> Result<&'a [u8], DecodeError> {
         let end = offset
-            .checked_add(len)
+            .checked_add(len as u64)
             .ok_or_else(|| oob_generic(context))?;
         if end > self.size {
             return Err(oob_generic(context));
@@ -166,11 +196,13 @@ impl<'a> SparseFile<'a> {
         // besides earlier, longer pieces; check from there backwards.
         let after = self.pieces.partition_point(|(start, _)| *start <= offset);
         for &(start, bytes) in self.pieces[..after].iter().rev() {
-            if start + bytes.len() >= end {
-                return Ok(&bytes[offset - start..end - start]);
+            if start + bytes.len() as u64 >= end {
+                // Both ends lie within the piece, which is in memory.
+                #[allow(clippy::cast_possible_truncation)]
+                return Ok(&bytes[(offset - start) as usize..(end - start) as usize]);
             }
         }
-        let wanted = len.max(want).min(self.size - offset);
+        let wanted = (len.max(want) as u64).min(self.size - offset);
         Err(DecodeError::new(format!(
             "{NEED_RANGE_MARKER}{offset}:{wanted}] {context}: bytes not read yet"
         )))
@@ -198,4 +230,59 @@ pub(crate) fn is_need_range(error: &DecodeError) -> bool {
 #[allow(dead_code)] // absent from narrow TIFF+DICOM+JXL builds
 pub(crate) fn ceil4(n: usize) -> usize {
     n.checked_add(3).map(|v| v / 4 * 4).unwrap_or(usize::MAX)
+}
+
+/// Replace the predefined entities and numeric character references. Anything
+/// else after an `&` is kept as it is.
+pub(crate) fn unescape_xml(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let entity = rest.find(';').map(|end| &rest[1..end]);
+        let decoded = entity.and_then(|entity| match entity {
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            "amp" => Some('&'),
+            _ => {
+                let number = entity.strip_prefix('#')?;
+                let code = match number.strip_prefix(['x', 'X']) {
+                    Some(hex) => u32::from_str_radix(hex, 16),
+                    None => number.parse(),
+                };
+                char::from_u32(code.ok()?)
+            }
+        });
+        match (decoded, entity) {
+            (Some(character), Some(entity)) => {
+                out.push(character);
+                rest = &rest[entity.len() + 2..];
+            }
+            _ => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The `>` that ends the tag starting at `open`; one inside a quoted
+/// attribute value does not.
+pub(crate) fn tag_end(bytes: &[u8], open: usize) -> Option<usize> {
+    let mut quote = None;
+    for (at, &byte) in bytes.iter().enumerate().skip(open) {
+        match quote {
+            Some(open_quote) if byte == open_quote => quote = None,
+            Some(_) => {}
+            None if byte == b'>' => return Some(at),
+            None if byte == b'"' || byte == b'\'' => quote = Some(byte),
+            None => {}
+        }
+    }
+    None
 }

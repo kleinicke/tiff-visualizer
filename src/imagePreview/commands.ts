@@ -2,7 +2,7 @@ import { expandGlobPatternAsync as expandFilePattern, hasGlob, pathModuleFor, pa
 import { openSelectedDepth } from './pointCloud';
 import type { AutomationArguments, AutomationOperation } from '../../shared/viewer-protocol';
 import { COLORMAPS } from '../../media/modules/colormap-choices';
-import { allExtensions, isImageFileName } from '../../media/modules/format-registry';
+import { allExtensions, COMPOUND_EXTENSIONS, isImageFileName } from '../../media/modules/format-registry';
 import * as vscode from 'vscode';
 import * as path from 'path';
 import { Utils } from 'vscode-uri';
@@ -13,6 +13,7 @@ import { SizeStatusBarEntry } from './sizeStatusBarEntry';
 import { ImagePreviewManager } from './imagePreviewManager';
 import { getOutputChannel } from '../extension';
 import { scanDicomFolder } from './dicomDataset';
+import { skippedFilesNote } from '../util/dicomManifest';
 import type { DatasetManifest } from '../../shared/dataset';
 import { normalizeRemoteImageUrl } from '../util/remoteImageUrl';
 import { parseUserNumber, userNumberError } from './userNumber';
@@ -834,7 +835,7 @@ export function registerImagePreviewCommands(
 				canSelectFolders: false,
 				canSelectMany: true,
 				openLabel: 'Add as layer(s)',
-				filters: { 'Images': [...allExtensions(), 'nii.gz'] },
+				filters: { 'Images': [...allExtensions(), ...COMPOUND_EXTENSIONS] },
 			});
 			if (!picked || picked.length === 0) {
 				logCommand('addLayer', 'error', 'User cancelled');
@@ -1224,6 +1225,8 @@ export function registerImagePreviewCommands(
 				throw new Error('Failed to initialize the dataset viewer.');
 			}
 			(preview as any).setDatasetManifest(manifest);
+			const skipped = skippedFilesNote(manifest);
+			if (skipped) { vscode.window.showWarningMessage(`Opened the DICOM dataset.${skipped}`); }
 			logCommand('openDicomFolder', 'success', `${manifest.series.length} series`);
 		} catch (error) {
 			if (String(error).includes('cancelled')) { return; }

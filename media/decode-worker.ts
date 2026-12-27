@@ -22,7 +22,7 @@ import { takeTiffExactSamples, tiffFormatTypeFor } from './modules/tiff-format-u
 import { isPackedTiffRgb, nativeTiffRaster } from './modules/native-tiff.js';
 import { tiffMetadataBytes } from './modules/tiff-stream-prefix.js';
 import { planHdr } from './modules/hdr-plan.js';
-import initTiffWasm, { decode_tga_rgba, decode_sgi_fast, decode_czi_fast, decode_nd2_ranged, decode_npy_ranged, decode_nifti_ranged, decode_lif_ranged, czi_layout, czi_region_plan, decode_czi_region, decode_lif_fast, decode_nd2_fast, decode_sdt_fast, decode_dicom_fast, decode_exr_channels, exr_zip_f32_plan, exr_zip_f32_plan_channels, decode_fits_plane, decode_hdr_fast, hdr_scanline_plan, decode_netcdf_fast, decode_npy_display_fast, decode_pfm_display_fast, decode_png16_fast, decode_ppm_display_fast, decode_tiff, decode_tiff_fast, decode_tiff_page, decode_tiff_page_fast, decode_tiff_region, decode_tiff_preview, tiff_preview_reduction, TiffRegionDecoder, NumpyDataset, NiftiDataset, tiff_float_strip_plan, tiff_strip_metadata, swap_sample_bytes, tiff_page_count, tiff_page_directory } from './wasm/tiff-wasm.js';
+import initTiffWasm, { decode_tga_rgba, decode_bmp_rgba, decode_sgi_fast, decode_czi_fast, decode_nd2_ranged, decode_fits_ranged, decode_npy_ranged, decode_nifti_ranged, decode_lif_ranged, czi_layout, czi_region_plan, decode_czi_region, decode_lif_fast, decode_nd2_fast, decode_sdt_fast, decode_dicom_fast, decode_exr_channels, exr_zip_f32_plan, exr_zip_f32_plan_channels, decode_fits_plane, decode_hdr_fast, hdr_scanline_plan, decode_netcdf_fast, decode_npy_display_fast, decode_pfm_display_fast, decode_png16_fast, decode_ppm_display_fast, decode_tiff, decode_tiff_fast, decode_tiff_page, decode_tiff_page_fast, decode_tiff_region, decode_tiff_preview, tiff_preview_reduction, TiffRegionDecoder, NumpyDataset, NiftiDataset, tiff_float_strip_plan, tiff_strip_metadata, swap_sample_bytes, tiff_page_count, tiff_page_directory } from './wasm/tiff-wasm.js';
 // The JPEG XL decoder is its own wasm-pack module. Importing the glue costs a
 // few KB of bundle; the ~2.2 MB payload is fetched by `initJxlWasm` below only
 // for standalone JXL worker jobs. Embedded JXL takes the main-thread module
@@ -36,7 +36,7 @@ import initCodecWasm, {
 	decode_tiff_page as codec_decode_tiff_page, decode_tiff_preview as codec_decode_tiff_preview,
 	tiff_page_count as codec_tiff_page_count, tiff_preview_reduction as codec_tiff_preview_reduction,
 } from './wasm/codec-wasm.js';
-import { takeTiffRegion, decodeHdrWithWasm, decodeTgaWithWasm, decodeSgiWithWasm, decodeCziWithWasm, decodeCziRegionWithWasm, decodeRangedWithWasm, decodeLifWithWasm, decodeNd2WithWasm, decodeSdtWithWasm, decodeDicomWithWasm, decodeExrWithWasm, exrChannelGroup, exrChannelLabel, parseExrChannelMetadata, decodeFitsWithWasm, decodeJpeg2000WithWasm, decodeJpegxrWithWasm, decodeJxlWithWasm, decodeNetcdfWithWasm, decodeNpyWithWasm, decodeNumpySelectedWithWasm, decodePfmWithWasm, decodePpmWithWasm } from './modules/wasm-decoders.js';
+import { takeTiffRegion, decodeHdrWithWasm, decodeRgbaRasterWithWasm, decodeSgiWithWasm, decodeCziWithWasm, decodeCziRegionWithWasm, decodeRangedWithWasm, decodeLifWithWasm, decodeNd2WithWasm, decodeSdtWithWasm, decodeDicomWithWasm, decodeExrWithWasm, exrChannelGroup, exrChannelLabel, parseExrChannelMetadata, decodeFitsWithWasm, decodeJpeg2000WithWasm, decodeJpegxrWithWasm, decodeJxlWithWasm, decodeNetcdfWithWasm, decodeNpyWithWasm, decodeNumpySelectedWithWasm, decodePfmWithWasm, decodePpmWithWasm } from './modules/wasm-decoders.js';
 import { MIN_PARALLEL_TIFF_PIXELS, MIN_PARALLEL_TIFF_STRIPS, shouldUseParallelTiffPlan } from './modules/tiff-parallel-policy.js';
 import { chooseOpenLevel, parsePageDirectory } from './modules/tiff-pages.js';
 import { linkSubIfdOverviews } from './modules/scene/tiff-subifd.js';
@@ -645,9 +645,41 @@ async function decodeJp2(_buffer: ArrayBuffer): Promise<never> {
 		'[external-codec:JPEG 2000] a .jp2 file needs the JPEG 2000 decoder, which is not in this build');
 }
 
+/** Largest file `gunzipSource` keeps uncompressed; the decoders apply the same limit. */
+const GUNZIP_MAX_BYTES = 1024 * 1024 * 1024;
+
+/**
+ * A gzip-compressed source without its compression. Null when it is not
+ * gzip, or when the decoder has to deal with it: several members in one
+ * file, damaged data, or more than the limit.
+ */
+async function gunzipSource(buffer: ArrayBuffer): Promise<ArrayBuffer | null> {
+	const head = new Uint8Array(buffer, 0, Math.min(2, buffer.byteLength));
+	if (head[0] !== 0x1f || head[1] !== 0x8b || typeof DecompressionStream === 'undefined') { return null; }
+	const reader = new Blob([buffer]).stream().pipeThrough(new DecompressionStream('gzip')).getReader();
+	const chunks: Uint8Array[] = [];
+	let length = 0;
+	try {
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (done) { break; }
+			length += value.length;
+			if (length > GUNZIP_MAX_BYTES) { void reader.cancel(); return null; }
+			chunks.push(value);
+		}
+	} catch { return null; }
+	const plain = new Uint8Array(length);
+	let at = 0;
+	for (const chunk of chunks) { plain.set(chunk, at); at += chunk.length; }
+	return plain.buffer;
+}
+
 async function decodeFits(buffer: ArrayBuffer, options: Record<string, any>) {
 	await requireWasm('FITS');
-	return decodeFitsWithWasm(decode_fits_plane, buffer, options, 'worker');
+	const plain = await gunzipSource(buffer);
+	// Every further plane then starts from the uncompressed file.
+	if (plain && sourceCache?.buffer === buffer) { sourceCache.buffer = plain; }
+	return decodeFitsWithWasm(decode_fits_plane, plain || buffer, options, 'worker');
 }
 
 async function decodeNetcdf(buffer: ArrayBuffer, options: Record<string, any>) {
@@ -896,6 +928,9 @@ async function decodeFormat(format: string, buffer: ArrayBuffer, options: Record
 		case 'nd2-ranged':
 			await requireWasm('ND2');
 			return decodeRangedWithWasm(decode_nd2_ranged, 'nd2', buffer, options, 'worker');
+		case 'fits-ranged':
+			await requireWasm('FITS');
+			return decodeRangedWithWasm(decode_fits_ranged, 'fits', buffer, options, 'worker');
 		case 'lif-ranged':
 			await requireWasm('LIF');
 			return decodeRangedWithWasm(decode_lif_ranged, 'lif', buffer, options, 'worker');
@@ -905,7 +940,10 @@ async function decodeFormat(format: string, buffer: ArrayBuffer, options: Record
 			return decodeLif(buffer, options);
 		case 'tga':
 			await requireWasm('TGA');
-			return decodeTgaWithWasm(decode_tga_rgba, buffer, 'worker');
+			return decodeRgbaRasterWithWasm(decode_tga_rgba, 'tga', buffer, 'worker');
+		case 'bmp':
+			await requireWasm('BMP');
+			return decodeRgbaRasterWithWasm(decode_bmp_rgba, 'bmp', buffer, 'worker');
 		case 'sgi':
 			await requireWasm('SGI RGB');
 			return decodeSgiWithWasm(decode_sgi_fast, buffer, 'worker');

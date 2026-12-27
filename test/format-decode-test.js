@@ -21,7 +21,7 @@ const fs = require('fs');
 const path = require('path');
 
 const samplesDir = path.join(__dirname, '..', 'test-samples');
-const UPNG = require('../media/upng.min.js');
+const UPNG = require('upng-js');
 
 function ab(file) {
 	const b = fs.readFileSync(path.join(samplesDir, file));

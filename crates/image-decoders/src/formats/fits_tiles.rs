@@ -14,6 +14,7 @@
 
 use std::io::Read;
 
+use super::scientific_common::{is_need_range, SparseFile};
 use crate::DecodeError;
 
 /// A binary-table column, as `TTYPEn` / `TFORMn` describe it.
@@ -24,8 +25,10 @@ pub(crate) struct ColumnSpec {
 
 /// Everything the tile decoder needs from the table's header.
 pub(crate) struct TiledImage<'a> {
-    /// The table's data: its rows followed by its heap.
-    pub table: &'a [u8],
+    /// The file and where the table's data (its rows, then its heap) lies.
+    pub file: &'a SparseFile<'a>,
+    pub table_start: u64,
+    pub table_len: usize,
     /// `NAXIS1`, `NAXIS2`, `THEAP` of the table.
     pub row_bytes: usize,
     pub rows: usize,
@@ -40,6 +43,8 @@ pub(crate) struct TiledImage<'a> {
     pub blocksize: Option<usize>,
     pub bytepix: Option<usize>,
     pub smooth: bool,
+    /// The image is stored as uint16 (`BZERO` 32768 on 16-bit integers).
+    pub offset_u16: bool,
     /// `ZQUANTIZ`, `ZDITHER0`, and the `ZSCALE` / `ZZERO` / `ZBLANK`
     /// keywords that stand in for columns of the same names.
     pub quantize: Option<String>,
@@ -164,17 +169,74 @@ impl TiledImage<'_> {
         Ok(out)
     }
 
+    /// `length` bytes of the table's data at `start`, if it holds them.
+    fn bytes(&self, start: usize, length: usize, what: &str) -> Result<&[u8], DecodeError> {
+        let truncated = || DecodeError::new(format!("Truncated FITS tile {what}"));
+        let end = start.checked_add(length).ok_or_else(truncated)?;
+        if end > self.table_len {
+            return Err(truncated());
+        }
+        self.file
+            .slice_at(self.table_start + start as u64, length, length, "FITS")
+            .map_err(|e| if is_need_range(&e) { e } else { truncated() })
+    }
+
     fn row(&self, row: usize) -> Result<&[u8], DecodeError> {
         let start = row
             .checked_mul(self.row_bytes)
             .ok_or_else(|| DecodeError::new("FITS: table offset overflow"))?;
-        self.table
-            .get(start..start + self.row_bytes)
-            .ok_or_else(|| DecodeError::new("Truncated FITS tile table"))
+        self.bytes(start, self.row_bytes, "table")
+    }
+
+    /// Ask for everything the tiles `rows` need in two reads: their table
+    /// rows, then the span of the heap their descriptors point into. Only a
+    /// partially read file asks; a damaged one fails later, at its tile.
+    fn prefetch(
+        &self,
+        rows: std::ops::Range<usize>,
+        columns: &[&Column],
+    ) -> Result<(), DecodeError> {
+        let request = |result: Result<&[u8], DecodeError>| match result {
+            Err(error) if is_need_range(&error) => Err(error),
+            _ => Ok(()),
+        };
+        if let (Some(start), Some(length)) = (
+            rows.start.checked_mul(self.row_bytes),
+            rows.len().checked_mul(self.row_bytes),
+        ) {
+            request(self.bytes(start, length, "table"))?;
+        }
+        let mut span: Option<(usize, usize)> = None;
+        for row in rows {
+            let Ok(row) = self.row(row) else {
+                return Ok(());
+            };
+            for column in columns {
+                if let Ok(Some((start, length))) = self.heap_span(row, column) {
+                    let end = start.saturating_add(length);
+                    span = Some(span.map_or((start, end), |(a, b)| (a.min(start), b.max(end))));
+                }
+            }
+        }
+        match span {
+            Some((start, end)) => request(self.bytes(start, end - start, "heap")),
+            None => Ok(()),
+        }
     }
 
     /// The bytes a heap descriptor in `row` points to.
     fn heap_bytes(&self, row: &[u8], column: &Column) -> Result<Option<&[u8]>, DecodeError> {
+        self.heap_span(row, column)?
+            .map(|(start, length)| self.bytes(start, length, "heap"))
+            .transpose()
+    }
+
+    /// Where in the table's data those bytes are: start and length.
+    fn heap_span(
+        &self,
+        row: &[u8],
+        column: &Column,
+    ) -> Result<Option<(usize, usize)>, DecodeError> {
         let Field::Array { wide, element } = column.field else {
             return Ok(None);
         };
@@ -195,11 +257,7 @@ impl TiledImage<'_> {
         let length = count
             .checked_mul(element)
             .ok_or_else(|| DecodeError::new("FITS: heap length overflow"))?;
-        start
-            .checked_add(length)
-            .and_then(|end| self.table.get(start..end))
-            .map(Some)
-            .ok_or_else(|| DecodeError::new("Truncated FITS tile heap"))
+        Ok(Some((start, length)))
     }
 }
 
@@ -341,18 +399,24 @@ pub(crate) fn rice_decode(
     Ok(out)
 }
 
-fn gunzip(input: &[u8], expected: usize) -> Result<Vec<u8>, DecodeError> {
-    let mut out = Vec::with_capacity(expected);
+/// Inflate a tile of `pixels` values. Returns its bytes and the width of one
+/// value, which CFITSIO takes from the length: old writers stored the tiles
+/// of a 16-bit image as 32-bit integers, for example.
+fn gunzip(input: &[u8], pixels: usize, expected: usize) -> Result<(Vec<u8>, usize), DecodeError> {
+    let mut out = Vec::with_capacity(pixels * expected);
     // `take` bounds what a corrupt stream can claim.
     flate2::read::GzDecoder::new(input)
-        .take(expected as u64 + 1)
+        .take(pixels as u64 * 8 + 1)
         .read_to_end(&mut out)
         .map_err(|e| DecodeError::new(format!("FITS: GZIP tile: {e}")))?;
-    if out.len() < expected {
-        return Err(DecodeError::new("FITS: GZIP tile is shorter than the tile"));
+    let width = out.len() / pixels.max(1);
+    if ![1, 2, 4, 8].contains(&width) || width * pixels != out.len() {
+        return Err(DecodeError::new(format!(
+            "FITS: GZIP tile holds {} bytes for {pixels} values",
+            out.len()
+        )));
     }
-    out.truncate(expected);
-    Ok(out)
+    Ok((out, width))
 }
 
 /// `GZIP_2` stores the most significant byte of every value first, then the
@@ -397,21 +461,25 @@ enum Dither {
     Subtractive2,
 }
 
-/// Decompress the first image plane.
-#[allow(clippy::too_many_lines)]
+/// Whether tiles compressed with `name` (`ZCMPTYPE`) can be decoded.
+pub(crate) fn is_known_compression(name: &str) -> bool {
+    matches!(
+        name.trim().to_ascii_uppercase().as_str(),
+        "RICE_1" | "RICE_ONE" | "GZIP_1" | "GZIP_2" | "NOCOMPRESS" | "HCOMPRESS_1" | "PLIO_1"
+    )
+}
+
 /// One 2D plane of a tile-compressed image. `plane` holds an index for each
 /// axis beyond the second (missing ones are 0, larger ones are clamped); a
 /// tile spans its ZTILE extent along those axes too, so the plane is a slice
 /// of the tiles at that position.
+#[allow(clippy::too_many_lines)]
 pub(crate) fn decode_plane(image: &TiledImage<'_>, plane: &[usize]) -> Result<Plane, DecodeError> {
     let compression = image.compression.trim().to_ascii_uppercase();
-    match compression.as_str() {
-        "RICE_1" | "RICE_ONE" | "GZIP_1" | "GZIP_2" | "NOCOMPRESS" | "HCOMPRESS_1" | "PLIO_1" => {}
-        other => {
-            return Err(DecodeError::new(format!(
-                "FITS: unknown tile compression {other:?}"
-            )))
-        }
+    if !is_known_compression(&compression) {
+        return Err(DecodeError::new(format!(
+            "FITS: unknown tile compression {compression:?}"
+        )));
     }
     let (&width, &height) = match (image.axes.first(), image.axes.get(1)) {
         (Some(w), Some(h)) if *w > 0 && *h > 0 => (w, h),
@@ -456,19 +524,27 @@ pub(crate) fn decode_plane(image: &TiledImage<'_>, plane: &[usize]) -> Result<Pl
         slice_stride = slice_stride.checked_mul(here).ok_or_else(too_many)?;
         depth = slice_stride;
     }
+    let zbitpix = image.zbitpix;
+    if ![8, 16, 32, 64, -32, -64].contains(&zbitpix) {
+        return Err(DecodeError::new(format!(
+            "FITS: unsupported ZBITPIX {zbitpix}"
+        )));
+    }
+    let value_bytes = zbitpix.unsigned_abs() as usize / 8;
     // WebAssembly memory never shrinks, so a header cannot claim more than
-    // this however little the (constant, say) tiles compress to.
+    // this however little the (constant, say) tiles compress to. The pixel
+    // limit is the largest image the viewer can draw.
     const MAX_PLANE_BYTES: usize = 1 << 30;
+    const MAX_PLANE_PIXELS: usize = 1 << 28;
     let too_large = || DecodeError::new("FITS: compressed image is too large to decode");
-    let plane_bytes = width
+    let plane_pixels = width
         .checked_mul(height)
-        .and_then(|n| n.checked_mul(8))
-        .filter(|&n| n <= MAX_PLANE_BYTES)
+        .filter(|&n| n <= MAX_PLANE_PIXELS && n * value_bytes <= MAX_PLANE_BYTES)
         .ok_or_else(too_large)?;
     if tile_w
         .checked_mul(tile_h)
         .and_then(|n| n.checked_mul(depth))
-        .is_none_or(|n| n.saturating_mul(8) > MAX_PLANE_BYTES.max(plane_bytes))
+        .is_none_or(|n| n.saturating_mul(8) > MAX_PLANE_BYTES.max(plane_pixels * value_bytes))
     {
         return Err(too_large());
     }
@@ -478,14 +554,7 @@ pub(crate) fn decode_plane(image: &TiledImage<'_>, plane: &[usize]) -> Result<Pl
     if layer_start.saturating_add(tiles_x * tiles_y) > image.rows {
         return Err(DecodeError::new("Truncated FITS tile table"));
     }
-    let zbitpix = image.zbitpix;
-    if ![8, 16, 32, 64, -32, -64].contains(&zbitpix) {
-        return Err(DecodeError::new(format!(
-            "FITS: unsupported ZBITPIX {zbitpix}"
-        )));
-    }
     let float = zbitpix < 0;
-    let value_bytes = zbitpix.unsigned_abs() as usize / 8;
 
     let layout = image.layout()?;
     let column = |name: &str| layout.iter().find(|(n, _)| n == name).map(|(_, c)| c);
@@ -517,6 +586,11 @@ pub(crate) fn decode_plane(image: &TiledImage<'_>, plane: &[usize]) -> Result<Pl
         zbitpix
     };
 
+    let mut sources = vec![compressed];
+    sources.extend(gzip_column);
+    sources.extend(raw_column);
+    image.prefetch(layer_start..layer_start + tiles_x * tiles_y, &sources)?;
+
     let mut bytes = vec![0u8; width * height * out_bytes];
     for ty in 0..tiles_y {
         for tx in 0..tiles_x {
@@ -537,8 +611,14 @@ pub(crate) fn decode_plane(image: &TiledImage<'_>, plane: &[usize]) -> Result<Pl
                 let int_bytes = if quantized { 4 } else { value_bytes };
                 match compression.as_str() {
                     "RICE_1" | "RICE_ONE" => {
-                        let bytepix = image.bytepix.unwrap_or(4.min(int_bytes));
-                        let blocksize = image.blocksize.unwrap_or(32);
+                        // BYTEPIX is 4 unless the header says otherwise,
+                        // whatever ZBITPIX is; the two are swapped in some
+                        // files, which CFITSIO corrects the same way.
+                        let mut bytepix = image.bytepix.unwrap_or(4);
+                        let mut blocksize = image.blocksize.unwrap_or(32);
+                        if blocksize < 16 && bytepix > 8 {
+                            std::mem::swap(&mut bytepix, &mut blocksize);
+                        }
                         ints = Some(rice_decode(data, pixels, blocksize, bytepix)?);
                     }
                     "HCOMPRESS_1" => {
@@ -556,24 +636,39 @@ pub(crate) fn decode_plane(image: &TiledImage<'_>, plane: &[usize]) -> Result<Pl
                             .iter()
                             .map(|w| i16::from_be_bytes(*w))
                             .collect();
-                        ints = Some(super::fits_hcompress::plio_decode(&words, pixels)?);
+                        let mut values = super::fits_hcompress::plio_decode(&words, pixels)?;
+                        if image.offset_u16 {
+                            // PLIO holds no negative numbers, so CFITSIO
+                            // stores the physical value of a uint16 image
+                            // here, not the value less BZERO.
+                            values.iter_mut().for_each(|v| *v -= 32_768);
+                        }
+                        ints = Some(values);
                     }
                     "GZIP_1" | "GZIP_2" | "NOCOMPRESS" => {
                         let size = pixels * int_bytes;
-                        let mut raw = if compression == "NOCOMPRESS" {
-                            data.get(..size)
-                                .ok_or_else(|| DecodeError::new("Truncated FITS tile"))?
-                                .to_vec()
+                        let (mut raw, width) = if compression == "NOCOMPRESS" {
+                            let raw = data
+                                .get(..size)
+                                .ok_or_else(|| DecodeError::new("Truncated FITS tile"))?;
+                            (raw.to_vec(), int_bytes)
                         } else {
-                            gunzip(data, size)?
+                            gunzip(data, pixels, int_bytes)?
                         };
                         if compression == "GZIP_2" {
-                            raw = unshuffle(&raw, int_bytes);
+                            raw = unshuffle(&raw, width);
                         }
                         if float && !quantized {
+                            if width != value_bytes {
+                                return Err(DecodeError::new(
+                                    "FITS: GZIP tile does not hold the image's sample type",
+                                ));
+                            }
                             stored = Some(raw);
+                        } else if width == 1 {
+                            ints = Some(raw.iter().map(|&b| i64::from(b)).collect());
                         } else {
-                            ints = Some(raw.chunks_exact(int_bytes).map(be_i64).collect());
+                            ints = Some(raw.chunks_exact(width).map(be_i64).collect());
                         }
                     }
                     _ => unreachable!("checked above"),
@@ -584,7 +679,13 @@ pub(crate) fn decode_plane(image: &TiledImage<'_>, plane: &[usize]) -> Result<Pl
                 .flatten()
             {
                 // A tile the writer could not quantize, kept losslessly.
-                stored = Some(gunzip(data, pixels * value_bytes)?);
+                let (raw, width) = gunzip(data, pixels, value_bytes)?;
+                if width != value_bytes {
+                    return Err(DecodeError::new(
+                        "FITS: GZIP tile does not hold the image's sample type",
+                    ));
+                }
+                stored = Some(raw);
             } else if let Some(data) = raw_column
                 .map(|c| image.heap_bytes(row, c))
                 .transpose()?

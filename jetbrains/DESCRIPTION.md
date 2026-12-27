@@ -34,7 +34,7 @@ Supports TIFF/OME-TIFF (including multi-file OME filesets), OpenEXR, NumPy NPY/N
 | EXR | No | No | Yes | Yes | HDR floating point |
 | NPY / NPZ | Yes | Yes | Yes | Yes | Also float64 and signed/unsigned integers up to 64 bit |
 | NIfTI-1/2 | Yes | Yes | No | Yes | Scalar and RGB(A) volumes in `.nii` and `.nii.gz` files |
-| FITS / DICOM / NetCDF / CZI / ND2 / LIF / SDT | Yes | Yes | No | Yes | Numeric HDUs, DICOM frames, NetCDF variables, microscopy stacks, FLIM/TCSPC histograms |
+| FITS / DICOM / NetCDF / CZI / ND2 / LIF / SDT | Yes | Yes | No | Yes | Numeric HDUs (also `.fits.gz`), DICOM frames, NetCDF variables, microscopy stacks, FLIM/TCSPC histograms |
 | HDR | No | No | No | Yes | Radiance RGBE, decoded to float32 |
 | PFM | No | No | No | Yes | Portable Float Map |
 | PPM / PGM / PBM / PAM | Yes | Yes | No | No | PBM is 1-bit, shown as 8-bit; PAM greyscale or RGB, with or without alpha |
@@ -74,7 +74,7 @@ Supports TIFF/OME-TIFF (including multi-file OME filesets), OpenEXR, NumPy NPY/N
 - IDE build 2024.3 or later with JCEF (the default JetBrains Runtime). Tested in PyCharm.
 - PNG, JPEG, BMP, ICO, WebP and AVIF keep the IDE's own image editor by default; switch to this viewer's editor tab to use it.
 - Viewer settings and each file's view are kept for the IDE session, as in VS Code; they are not saved across IDE restarts.
-- Not yet supported: multi-file CZI, compressed and pre-2012 ND2, and DICOM JPEG XR and video transfer syntaxes.
+- Not yet supported: multi-file CZI, lossy-compressed and pre-2012 ND2, and DICOM JPEG XR and video transfer syntaxes.
 - Large supported TIFFs use an overview and load original detail when you zoom. Other large images can exceed the browser’s canvas or memory limits.
 - DICOM folder import, image collections and side-by-side comparison are currently only in the VS Code extension.
 

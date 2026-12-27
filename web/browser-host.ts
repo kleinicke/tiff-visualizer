@@ -28,7 +28,7 @@ import {
   type BrowserDatasetManifest,
 } from './browser-dataset.js';
 import { describeRemoteImageUrlProblem, normalizeRemoteImageUrl } from '../src/util/remoteImageUrl.js';
-import { buildDicomManifest, parseDicomImageHeader, type DicomFolderImage } from '../src/util/dicomManifest.js';
+import { buildDicomManifest, readDicomImageHeader, skippedFilesNote, type DicomFolderImage } from '../src/util/dicomManifest.js';
 import { normalizeUrlHistory, rememberUrl, UrlHistoryCursor } from '../src/util/urlHistory.js';
 import {
   IMAGE_HEADER_PROBE_BYTES,
@@ -816,7 +816,8 @@ async function openDicomFolder(selected: File[], quietWhenEmpty = false): Promis
     while (next < candidates.length) {
       const file = candidates[next++];
       try {
-        const header = parseDicomImageHeader(new Uint8Array(await file.arrayBuffer()));
+        const header = await readDicomImageHeader(file.size, async length =>
+          new Uint8Array(await file.slice(0, length).arrayBuffer()));
         const relativePath = folderPath(file);
         if (header?.hasPixelData) images.push({ resourceUri: relativePath, path: relativePath, header, file });
       } catch {
@@ -850,7 +851,7 @@ async function openDicomFolder(selected: File[], quietWhenEmpty = false): Promis
   currentFormatInfo = null;
   switchTo(files.length - 1, false, true);
   const planeCount = dataset.series.reduce((total, series) => total + series.planes.length, 0);
-  showToast(`Opened ${dataset.series.length} series (${planeCount} planes) from ${folderName}.`);
+  showToast(`Opened ${dataset.series.length} series (${planeCount} planes) from ${folderName}.${skippedFilesNote(manifest)}`);
   return true;
 }
 

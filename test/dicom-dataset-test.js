@@ -2,6 +2,7 @@
 
 const assert = require('assert');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const Module = require('module');
 const ts = require('typescript');
@@ -36,6 +37,7 @@ function loadDicomDatasetModule() {
 					return (await fs.promises.readdir(uri.fsPath, { withFileTypes: true }))
 						.map(entry => [entry.name, entry.isDirectory() ? 2 : 1]);
 				},
+				async stat(uri) { return { size: (await fs.promises.stat(uri.fsPath)).size }; },
 				async readFile(uri) { return fs.promises.readFile(uri.fsPath); },
 			},
 		},
@@ -44,6 +46,7 @@ function loadDicomDatasetModule() {
 	Module._load = function (request, parent, isMain) {
 		if (request === 'vscode') { return vscodeStub; }
 		if (request === '../util/dicomManifest') { return manifestModule; }
+		if (request === './source-push') { return { readLocalPrefix: async (uri, length) => fs.readFileSync(uri.fsPath).subarray(0, length) }; }
 		return originalLoad.call(this, request, parent, isMain);
 	};
 	try {
@@ -57,8 +60,164 @@ function loadDicomDatasetModule() {
 	}
 }
 
+const SAMPLES = path.join(__dirname, '..', 'test-samples', 'scientific');
+
+/** The distinct positions a series offers must be as many as its images. */
+function assertAllReachable(series) {
+	const positions = new Set(series.planes.map(plane => series.axes.map(axis => plane.coordinates[axis.key]).join(',')));
+	assert.strictEqual(positions.size, series.planes.length, `${series.label}: every image needs its own position`);
+}
+
+async function testNestedCompressedFolder(scanDicomFolder) {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dicom-folder-'));
+	try {
+		// The layout of a hospital disc: patient, study and series folders.
+		const compressed = fs.readdirSync(SAMPLES).filter(name => /^synthetic-ct-.*\.dcm$/.test(name));
+		assert.ok(compressed.length >= 9, 'the compressed DICOM fixtures are part of the repository');
+		compressed.forEach((name, index) => {
+			const folder = path.join(root, 'DICOM', 'PA000001', 'ST000001', `SE00000${index % 3}`);
+			fs.mkdirSync(folder, { recursive: true });
+			fs.copyFileSync(path.join(SAMPLES, name), path.join(folder, `IM${index}`));
+		});
+		fs.writeFileSync(path.join(root, 'README.TXT'), 'not an image '.repeat(100));
+		fs.mkdirSync(path.join(root, '.hidden'));
+		fs.copyFileSync(path.join(SAMPLES, 'synthetic-ct.dcm'), path.join(root, '.hidden', 'IM0'));
+		const manifest = await scanDicomFolder(URI.file(root));
+		const files = new Set(manifest.series.flatMap(series => series.planes.map(plane => plane.resourceUri)));
+		assert.strictEqual(files.size, compressed.length, 'every compressed file in every subfolder is found');
+		assert.strictEqual(manifest.skippedFiles, undefined);
+		console.log(`✅ Nested folder with ${compressed.length} compressed DICOM files`);
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true });
+	}
+}
+
+/** Reading a prefix must give what reading the whole file gives. */
+async function testHeaderPrefix({ parseDicomImageHeader, readDicomImageHeader }) {
+	const element = (group, tag, vr, value, long = false) => {
+		const head = Buffer.alloc(long ? 12 : 8);
+		head.writeUInt16LE(group, 0); head.writeUInt16LE(tag, 2); head.write(vr, 4, 'latin1');
+		if (long) { head.writeUInt32LE(value.length, 8); } else { head.writeUInt16LE(value.length, 6); }
+		return Buffer.concat([head, value]);
+	};
+	const undefinedLength = (group, tag, vr, content) => {
+		const out = element(group, tag, vr, Buffer.alloc(0), true);
+		out.writeUInt32LE(0xffffffff, 8);
+		return Buffer.concat([out, content, Buffer.from([0xfe, 0xff, 0xdd, 0xe0, 0, 0, 0, 0])]);
+	};
+	const text = value => Buffer.from(value.length % 2 ? `${value} ` : value, 'utf8');
+	const bValue = Buffer.alloc(8); bValue.writeDoubleLE(1000);
+	// An undefined-length UN sequence holds implicit VR elements.
+	const implicitItem = Buffer.concat([
+		Buffer.from([0xfe, 0xff, 0x00, 0xe0, 0xff, 0xff, 0xff, 0xff]),
+		Buffer.from([0x08, 0x00, 0x60, 0x00, 0x04, 0x00, 0x00, 0x00]), Buffer.from('CTXX'),
+		Buffer.from([0xfe, 0xff, 0x0d, 0xe0, 0, 0, 0, 0]),
+	]);
+	const file = Buffer.concat([
+		Buffer.alloc(128), Buffer.from('DICM'),
+		element(0x0002, 0x0010, 'UI', text('1.2.840.10008.1.2.1')),
+		element(0x0008, 0x0005, 'CS', text('ISO_IR 192')),
+		element(0x0008, 0x0060, 'CS', text('MR')),
+		element(0x0008, 0x103e, 'LO', text('Schädel t2')),
+		element(0x0009, 0x0010, 'UV', Buffer.alloc(8), true),
+		undefinedLength(0x0009, 0x0011, 'UN', implicitItem),
+		element(0x0009, 0x0012, 'OB', Buffer.alloc(100_000), true), // a long private header
+		element(0x0018, 0x9087, 'FD', bValue),
+		element(0x0020, 0x000e, 'UI', text('1.2.3')),
+		element(0x0028, 0x0010, 'US', Buffer.from([4, 0])),
+		element(0x0028, 0x0011, 'US', Buffer.from([5, 0])),
+		element(0x7fe0, 0x0010, 'OW', Buffer.alloc(3_000_000), true),
+	]);
+	const whole = parseDicomImageHeader(file);
+	assert.ok(whole.hasPixelData);
+	assert.deepStrictEqual([whole.rows, whole.columns, whole.modality, whole.seriesDescription, whole.bValue],
+		[4, 5, 'MR', 'Schädel t2', 1000]);
+	const lengths = [];
+	const read = async length => { lengths.push(length); return file.subarray(0, length); };
+	assert.deepStrictEqual(await readDicomImageHeader(file.length, read), whole);
+	assert.ok(Math.max(...lengths) < file.length, 'the pixel data is not read');
+
+	lengths.length = 0;
+	const other = Buffer.alloc(5_000_000, 0x41);
+	assert.strictEqual(await readDicomImageHeader(other.length, async length => { lengths.push(length); return other.subarray(0, length); }), null);
+	assert.strictEqual(lengths.length, 1, 'other files are recognized by their first bytes');
+
+	const deflated = fs.readFileSync(path.join(SAMPLES, 'synthetic-ct-deflated.dcm'));
+	const reference = parseDicomImageHeader(fs.readFileSync(path.join(SAMPLES, 'synthetic-ct-codec-ref.dcm')));
+	const inflated = await readDicomImageHeader(deflated.length, async length => deflated.subarray(0, length));
+	assert.ok(inflated.hasPixelData);
+	assert.deepStrictEqual([inflated.rows, inflated.columns], [reference.rows, reference.columns]);
+	console.log('✅ DICOM headers read from a prefix, deflated ones included');
+}
+
+function testTransferSyntaxParity({ DECODABLE_TRANSFER_SYNTAXES }) {
+	const rust = fs.readFileSync(path.join(__dirname, '..', 'crates', 'image-decoders', 'src', 'formats', 'dicom.rs'), 'utf8');
+	const encoding = rust.slice(rust.indexOf('fn parse_dicom_context'), rust.indexOf('Compressed or unsupported DICOM Transfer Syntax'));
+	const known = new Set(encoding.match(/1\.2\.840\.10008\.1\.2[.\d]*/g));
+	assert.deepStrictEqual([...DECODABLE_TRANSFER_SYNTAXES].sort(), [...known].sort(),
+		'the folder scan and the decoder must know the same transfer syntaxes');
+}
+
+function testRepeatedPositions(buildDicomManifest, findDatasetPlane) {
+	const image = (index, z, extra = {}) => ({
+		resourceUri: `f${index}`, path: `f${index}`,
+		header: { studyUid: 's', seriesUid: 'a', sopUid: `i${index}`, seriesNumber: 1, rows: 4, columns: 4, frames: 1, hasPixelData: true,
+			instanceNumber: index + 1, position: [0, 0, z], orientation: [1, 0, 0, 0, 1, 0], transferSyntax: '1.2.840.10008.1.2.1', ...extra },
+	});
+	const series = images => {
+		const manifest = buildDicomManifest(images, 'x', 'x');
+		assert.strictEqual(manifest.series.length, 1);
+		assertAllReachable(manifest.series[0]);
+		return manifest;
+	};
+	const range = count => Array.from({ length: count }, (_, i) => i);
+
+	const fmri = series(range(200).map(i => image(i, 0, { acquisitionNumber: i + 1 }))).series[0];
+	assert.deepStrictEqual(fmri.axes.map(axis => [axis.label, axis.size]), [['Slice', 1], ['Volume', 200]]);
+	assert.strictEqual(fmri.planes.find(plane => plane.coordinates.repeat === 7).resourceUri, 'f7');
+
+	const diffusion = series(range(90).map(i => image(i, (i % 30) * 3, { bValue: [1000, 0, 500][Math.floor(i / 30)] }))).series[0];
+	assert.deepStrictEqual(diffusion.axes[1], { key: 'repeat', label: 'b-value', size: 3, valueLabels: ['0', '500', '1000'] });
+	assert.strictEqual(diffusion.planes.find(plane => plane.coordinates.z === 2 && plane.coordinates.repeat === 0).resourceUri, 'f32');
+
+	// Trigger times drift between slices, so the axis has no value labels.
+	const cine = series(range(250).map(i => image(i, Math.floor(i / 25) * 8, { triggerTime: (i % 25) * 40 + Math.floor(i / 25) }))).series[0];
+	assert.deepStrictEqual(cine.axes[1], { key: 'repeat', label: 'Trigger time (ms)', size: 25 });
+
+	series(range(12).map(i => image(i, i % 4, { instanceNumber: undefined })));
+	series(range(12).map(i => image(i, i % 4, { temporalPosition: i < 8 ? Math.floor(i / 4) + 1 : undefined })));
+
+	// One slice scanned twice: the other slices stay reachable on the second step.
+	const uneven = series([image(0, 0), image(1, 1), image(2, 2), image(3, 1)]);
+	const found = findDatasetPlane(uneven, 0, { z: 2, repeat: 1 });
+	assert.deepStrictEqual([found.plane.resourceUri, found.coordinates], ['f2', { z: 2, repeat: 0 }]);
+	assert.strictEqual(findDatasetPlane(uneven, 0, { z: 1, repeat: 1 }).plane.resourceUri, 'f3');
+
+	assert.strictEqual(series(range(4).map(i => image(i, i, { sopUid: '1.2.3' }))).series[0].planes.length, 4, 'a constant UID is no duplicate');
+	assert.strictEqual(series(range(4).map(i => image(i, i, { orientation: [1, i % 2 ? 1e-6 : -1e-6, 0, 0, 1, 0] }))).series[0].planes.length, 4);
+	const planes = buildDicomManifest([image(0, 0), image(1, 0, { orientation: [1, 0, 0, 0, 0, -1] })], 'x', 'x');
+	assert.strictEqual(planes.series.length, 2, 'axial and coronal images stay apart');
+
+	const studies = buildDicomManifest([
+		image(0, 0, { studyUid: 'new', studyDate: '20240102', seriesDescription: 't2_tse_sag', modality: 'MR' }),
+		image(1, 0, { studyUid: 'old', studyDate: '20230102', studyDescription: 'Knee', seriesUid: 'b', seriesNumber: 4 }),
+	], 'x', 'x');
+	assert.deepStrictEqual(studies.series.map(entry => entry.label), ['Knee 2023-01-02 · Series 4', '2024-01-02 · Series 1 · MR · t2_tse_sag']);
+
+	const video = image(9, 9, { transferSyntax: '1.2.840.10008.1.2.4.102' });
+	assert.strictEqual(buildDicomManifest([image(0, 0), video], 'x', 'x').skippedFiles, 1);
+	assert.throws(() => buildDicomManifest([video], 'x', 'x'), /cannot open, such as video/);
+	console.log('✅ Repeated slice positions, tolerant grouping, series labels and skipped files');
+}
+
 async function main() {
 	const { parseDicomImageHeader, scanDicomFolder, buildDicomManifest } = loadDicomDatasetModule();
+	const manifestModule = compileTs(path.join(__dirname, '..', 'src', 'util', 'dicomManifest.ts'));
+	const { findDatasetPlane } = compileTs(path.join(__dirname, '..', 'shared', 'dataset.ts'));
+	await testNestedCompressedFolder(scanDicomFolder);
+	await testHeaderPrefix(manifestModule);
+	testTransferSyntaxParity(manifestModule);
+	testRepeatedPositions(buildDicomManifest, findDatasetPlane);
 	const synthetic = fs.readFileSync(path.join(__dirname, '..', 'test-samples', 'scientific', 'synthetic-ct.dcm'));
 	const header = parseDicomImageHeader(synthetic);
 	assert.ok(header?.hasPixelData);
@@ -81,6 +240,8 @@ async function main() {
 		assert.ok(manifest.series.every(series => series.planes.every((plane, z) => plane.coordinates.z === z && plane.format === 'dicom')));
 		assert.ok(manifest.series.flatMap(series => series.planes).every(plane => !Utils.basename(URI.parse(plane.resourceUri)).includes('.')));
 		console.log('✅ Real DICOM folder: four spatially ordered MR series (44, 26, 26, 36 slices)');
+	} else {
+		console.log('⏭️  Skipped: the private MR study is not on this computer');
 	}
 
 	const jpegFolder = '/Users/florian/Projects/cursor/test_data/testfiles/scientific';
@@ -98,6 +259,8 @@ async function main() {
 		assert.strictEqual(frameSeries.planes.length, 96);
 		assert.deepStrictEqual(frameSeries.planes.map(plane => plane.frameIndex), Array.from({ length: 96 }, (_, i) => i));
 		console.log('✅ Real JPEG Baseline DICOM: 96-frame dataset axis');
+	} else {
+		console.log('⏭️  Skipped: the private JPEG Baseline file is not on this computer');
 	}
 
 	// Host-independent grouping, as the website's folder picker uses it.
@@ -105,7 +268,7 @@ async function main() {
 	const slice = (name, z, extra = {}) => ({
 		resourceUri: `scan/${name}`, path: `scan/${name}`,
 		header: { studyUid: 's', seriesUid: 'ct', sopUid: name, seriesNumber: 2, rows: 4, columns: 4, frames: 1,
-			hasPixelData: true, position: [0, 0, z], orientation: axial, modality: 'CT', ...extra },
+			transferSyntax: '1.2.840.10008.1.2.1', hasPixelData: true, position: [0, 0, z], orientation: axial, modality: 'CT', ...extra },
 	});
 	const built = buildDicomManifest([
 		slice('b.dcm', 5), slice('a.dcm', 10), slice('c.dcm', 0),

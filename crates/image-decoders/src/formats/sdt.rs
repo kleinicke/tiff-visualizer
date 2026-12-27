@@ -3,11 +3,15 @@
 //! An SDT image is not one conventional raster: every spatial pixel owns a
 //! histogram over photon-arrival bins. The decoder exposes three useful views
 //! through selectors: integrated intensity, mean arrival time, and one raw
-//! time bin. Multiple data blocks are selectable as `B`.
+//! time bin. Multiple data blocks are selectable as `B`, the detector channels
+//! routed into one block as `C`. A block of curves without image geometry (a
+//! cuvette measurement, an instrument response) is drawn as curves by bins.
 
+use super::compression::decode_lz4_frame;
 use super::json_value::{to_json_string, JsonValue};
 use super::scientific_common::ScientificParsed;
 use crate::DecodeError;
+use std::borrow::Cow;
 use std::io::Read;
 
 #[derive(Clone, Copy)]
@@ -16,7 +20,29 @@ struct Block {
     next_offset: usize,
     block_type: u16,
     measure_index: usize,
+    /// Module (bits 24-25) and channel (bits 0-7) that recorded the block.
+    number: u32,
     byte_length: usize,
+}
+
+impl Block {
+    fn module(&self) -> u32 {
+        (self.number >> 24) & 3
+    }
+
+    fn channel(&self) -> u32 {
+        self.number & 0xff
+    }
+
+    /// "Image, module 1, channel 3", counted from 1 as in the vendor software.
+    fn label(&self) -> String {
+        format!(
+            "{}, module {}, channel {}",
+            content_name(self.block_type),
+            self.module() + 1,
+            self.channel() + 1
+        )
+    }
 }
 
 fn slice<'a>(
@@ -54,72 +80,60 @@ fn f32_at(data: &[u8], offset: usize, what: &str) -> Result<f32, DecodeError> {
     Ok(f32::from_bits(u32_at(data, offset, what)?))
 }
 
-fn option_index(options: &str, name: &str, size: usize) -> usize {
-    let value = super::json_value::parse(options)
-        .ok()
-        .and_then(|root| {
-            root.get("indices")
-                .and_then(JsonValue::as_obj)
-                .map(|v| v.to_vec())
-        })
-        .and_then(|indices| {
-            indices
-                .into_iter()
-                .find(|(key, _)| key == name)
-                .and_then(|(_, value)| value.as_num())
-        })
-        .unwrap_or(0.0);
-    if !value.is_finite() || size == 0 {
-        0
-    } else {
-        ((value + 0.5).floor().max(0.0) as usize).min(size - 1)
-    }
+/// The position requested for the selector `name`, or `None` when the caller
+/// leaves the choice to the decoder.
+fn option_index(options: &str, name: &str, size: usize) -> Option<usize> {
+    let root = super::json_value::parse(options).ok()?;
+    let value = root
+        .get("indices")
+        .and_then(|indices| indices.get(name))
+        .and_then(JsonValue::as_num)
+        .filter(|value| value.is_finite())?;
+    let index = (value + 0.5).floor().max(0.0) as usize;
+    Some(index.min(size.saturating_sub(1)))
 }
 
+/// Bytes deflate can produce from `compressed` ones; a larger claim is damage.
+fn inflated_bound(compressed: usize) -> usize {
+    compressed.saturating_mul(1032)
+}
+
+/// The block inside a ZIP container: up to `expected` bytes. Fewer come back
+/// when the stream is cut short; bytes beyond the block's size are ignored.
 fn zip_entry(payload: &[u8], expected: usize) -> Result<Vec<u8>, DecodeError> {
     if payload.get(0..4) != Some(&[0x50, 0x4b, 0x03, 0x04]) {
         return Err(DecodeError::new(
             "SDT: ZIP-compressed block has no local header",
         ));
     }
-    let flags = u16_at(payload, 6, "ZIP flags")?;
     let method = u16_at(payload, 8, "ZIP method")?;
-    let compressed = u32_at(payload, 18, "ZIP compressed size")? as usize;
     let name_len = u16_at(payload, 26, "ZIP name length")? as usize;
     let extra_len = u16_at(payload, 28, "ZIP extra length")? as usize;
-    if flags & 0x08 != 0 {
-        return Err(DecodeError::new(
-            "SDT: ZIP data-descriptor blocks are not supported",
-        ));
-    }
-    let start = 30usize
-        .checked_add(name_len)
-        .and_then(|value| value.checked_add(extra_len))
-        .ok_or_else(|| DecodeError::new("SDT: ZIP header overflow"))?;
-    let encoded = slice(payload, start, compressed, "ZIP data")?;
-    let mut out = Vec::with_capacity(expected);
+    // The header's compressed size is not needed: deflate marks its own end,
+    // and a streaming writer leaves the size empty.
+    let encoded = payload
+        .get(30 + name_len + extra_len..)
+        .ok_or_else(|| DecodeError::new("SDT: ZIP data is truncated"))?;
     match method {
-        0 => out.extend_from_slice(encoded),
+        0 => Ok(encoded[..expected.min(encoded.len())].to_vec()),
         8 => {
-            flate2::read::DeflateDecoder::new(encoded)
-                .read_to_end(&mut out)
-                .map_err(|error| DecodeError::new(format!("SDT: ZIP decode failed: {}", error)))?;
+            let mut out = Vec::new();
+            out.try_reserve_exact(expected.min(inflated_bound(encoded.len())))
+                .map_err(|_| DecodeError::new("SDT: data block does not fit in memory"))?;
+            let result = flate2::read::DeflateDecoder::new(encoded)
+                .take(expected as u64)
+                .read_to_end(&mut out);
+            match result {
+                Err(error) if out.is_empty() => {
+                    Err(DecodeError::new(format!("SDT: ZIP decode failed: {error}")))
+                }
+                _ => Ok(out),
+            }
         }
-        _ => {
-            return Err(DecodeError::new(format!(
-                "SDT: ZIP method {} is not supported",
-                method
-            )))
-        }
-    };
-    if out.len() != expected {
-        return Err(DecodeError::new(format!(
-            "SDT: compressed block produced {} bytes, expected {}",
-            out.len(),
-            expected
-        )));
+        _ => Err(DecodeError::new(format!(
+            "SDT: ZIP method {method} is not supported"
+        ))),
     }
-    Ok(out)
 }
 
 fn content_name(block_type: u16) -> &'static str {
@@ -136,13 +150,156 @@ fn content_name(block_type: u16) -> &'static str {
     }
 }
 
+/// `block_type` flags of a compressed block.
+const BLOCK_ZIP: u16 = 0x1000;
+const BLOCK_LZ4: u16 = 0x4000;
+
+/// Largest picture shown although some of it is missing. A bigger one is more
+/// likely a damaged size than an image.
+const MAX_INCOMPLETE_PIXELS: usize = 1 << 26;
+
+/// How the samples of a block are arranged.
+struct BlockShape {
+    /// Rows and columns are pixels; otherwise one row per curve, one column
+    /// per time bin.
+    is_image: bool,
+    width: usize,
+    height: usize,
+    /// Pixels per stored row and rows per stored image, which can be padded.
+    stored_width: usize,
+    stored_height: usize,
+    /// Images in the block, one per detector channel of the router.
+    channels: usize,
+    bins: usize,
+    item_size: usize,
+    tac_range: f64,
+    bin_width_ns: f64,
+}
+
+impl BlockShape {
+    fn new(block: &Block, measure: &[u8]) -> Result<Self, DecodeError> {
+        let bins = match i16_at(measure, 82, "ADC resolution")? {
+            0 => 65536,
+            bins => usize::try_from(bins)
+                .map_err(|_| DecodeError::new("SDT: invalid histogram bin count"))?,
+        };
+        let item_size = match block.block_type & 0x0f00 {
+            0x000 => 2usize,
+            0x100 => 4,
+            0x200 => 8,
+            other => {
+                return Err(DecodeError::new(format!(
+                    "SDT: sample type 0x{other:03x} is not supported"
+                )))
+            }
+        };
+        if block.byte_length == 0 || !block.byte_length.is_multiple_of(item_size) {
+            return Err(DecodeError::new(
+                "SDT: data byte length is not aligned to its sample type",
+            ));
+        }
+        let samples = block.byte_length / item_size;
+        let tac_range = f64::from(f32_at(measure, 64, "TAC range")?);
+        let tac_gain = f64::from(i16_at(measure, 68, "TAC gain")?.max(1));
+        let mut shape = Self {
+            is_image: true,
+            width: 0,
+            height: 0,
+            stored_width: 0,
+            stored_height: 0,
+            channels: 1,
+            bins,
+            item_size,
+            tac_range,
+            bin_width_ns: tac_range / (tac_gain * bins as f64) * 1.0e9,
+        };
+
+        // Shorter descriptions of old files end before some of these fields.
+        let field = |offset: usize| {
+            i32_at(measure, offset, "image size")
+                .ok()
+                .and_then(|value| usize::try_from(value).ok())
+                .unwrap_or(0)
+        };
+        // In FIFO image mode the scan size is unused and may hold anything, so
+        // the size that matches the number of curves is taken: `(width,
+        // height, routing columns, routing rows)`.
+        let sizes = [
+            [field(173), field(177), field(181), field(185)],
+            [field(309), field(313), field(317), field(321)],
+        ];
+        // An intensity or lifetime image holds one value per pixel.
+        let per_pixel = matches!(block.block_type & 0x00f0, 0xa0 | 0xc0);
+        let curves = if per_pixel {
+            samples
+        } else if samples.is_multiple_of(bins) {
+            samples / bins
+        } else {
+            0
+        };
+        let product = |values: &[usize]| {
+            values
+                .iter()
+                .try_fold(1usize, |total, value| total.checked_mul(*value))
+        };
+        let plain = sizes
+            .iter()
+            .map(|&[w, h, ..]| (w, h, w, h, 1usize))
+            .collect::<Vec<_>>();
+        let padded = sizes.iter().flat_map(|&[w, h, ..]| {
+            let pad = |size: usize| size.checked_next_power_of_two().unwrap_or(0);
+            [
+                (w, h, pad(w), pad(h), 1),
+                (w, h, pad(w), h, 1),
+                (w, h, w, pad(h), 1),
+            ]
+        });
+        let routed = sizes
+            .iter()
+            .map(|&[w, h, rx, ry]| (w, h, w, h, rx.saturating_mul(ry)));
+        let found = plain.into_iter().chain(padded).chain(routed).find(
+            |&(width, height, stored_width, stored_height, channels)| {
+                // One pixel is a point measurement: its curve is the result.
+                product(&[width, height]).is_some_and(|pixels| pixels > 1)
+                    && product(&[stored_width, stored_height, channels]) == Some(curves)
+            },
+        );
+        if let Some((width, height, stored_width, stored_height, channels)) = found {
+            if per_pixel {
+                shape.bins = 1;
+            }
+            return Ok(Self {
+                width,
+                height,
+                stored_width,
+                stored_height,
+                channels,
+                ..shape
+            });
+        }
+        // Curves without image geometry; a block of odd length is one curve.
+        let columns = if samples.is_multiple_of(bins) {
+            bins
+        } else {
+            samples
+        };
+        Ok(Self {
+            is_image: false,
+            width: columns,
+            height: samples / columns,
+            ..shape
+        })
+    }
+}
+
 /// Largest integer every f64 holds exactly (2^53); sums of integer samples
 /// below it do not depend on the order they are added in.
 const EXACT_F64_INTEGERS: u64 = 1 << 53;
 
 /// One pixel's value from its histogram `curve` (`bins` little-endian samples
 /// of `item_size` bytes): the sum of the bins (mode 0), their mean arrival
-/// time in nanoseconds (mode 1) or a single bin.
+/// time in nanoseconds (mode 1) or a single bin. A pixel without photons has
+/// no arrival time: NaN, which ranges and statistics leave out, not 0 ns.
 ///
 /// The reference adds f64 values one bin at a time. Integer samples whose
 /// sums stay within 2^53 are added exactly whatever the order, so they are
@@ -175,7 +332,7 @@ fn histogram_value(
                 return sum as f64;
             }
             if sum == 0 {
-                return 0.0;
+                return f64::NAN;
             }
             let weighted: u64 = words
                 .iter()
@@ -200,7 +357,7 @@ fn histogram_value(
                     .is_some_and(|w| w < EXACT_F64_INTEGERS)
             {
                 if sum == 0 {
-                    return 0.0;
+                    return f64::NAN;
                 }
                 let weighted: u64 = words
                     .iter()
@@ -239,7 +396,7 @@ fn serial_value(curve: &[u8], item_size: usize, mode: usize, bin_width_ns: f64) 
         return sum;
     }
     if sum == 0.0 {
-        return 0.0;
+        return f64::NAN;
     }
     (0..bins)
         .map(|bin| sample_at(curve, item_size, bin) * bin as f64)
@@ -327,150 +484,124 @@ pub(crate) fn decode_sdt_impl(
             next_offset,
             block_type,
             measure_index: measure_index as usize,
+            number: u32::from_le_bytes([header[14], header[15], header[16], header[17]]),
             byte_length: byte_length as usize,
         });
         offset = next_offset;
     }
 
-    let block_index = option_index(options_json, "B", blocks.len());
+    let mut shapes = Vec::with_capacity(blocks.len());
+    for block in &blocks {
+        let at = block
+            .measure_index
+            .checked_mul(measure_length as usize)
+            .and_then(|delta| delta.checked_add(measure_offset as usize))
+            .ok_or_else(|| DecodeError::new("SDT: measurement offset overflow"))?;
+        shapes.push(
+            slice(data, at, measure_length as usize, "measurement description")
+                .and_then(|measure| BlockShape::new(block, measure)),
+        );
+    }
+    // A file opens on its first image; curves in front of it (a decay, an
+    // instrument response) stay selectable.
+    let opening = shapes
+        .iter()
+        .position(|shape| shape.as_ref().is_ok_and(|shape| shape.is_image))
+        .or_else(|| shapes.iter().position(Result::is_ok))
+        .unwrap_or(0);
+    let block_index = option_index(options_json, "B", blocks.len()).unwrap_or(opening);
     let block = blocks[block_index];
-    let measure_delta = block
-        .measure_index
-        .checked_mul(measure_length as usize)
-        .ok_or_else(|| DecodeError::new("SDT: measurement offset overflow"))?;
-    let measure_at = (measure_offset as usize)
-        .checked_add(measure_delta)
-        .ok_or_else(|| DecodeError::new("SDT: measurement offset overflow"))?;
-    let measure = slice(
-        data,
-        measure_at,
-        measure_length as usize,
-        "measurement description",
-    )?;
-    if measure.len() < 185 {
-        return Err(DecodeError::new(
-            "SDT: measurement description is too short",
-        ));
-    }
-    let mut bins = i16_at(measure, 82, "ADC resolution")? as i32;
-    if bins == 0 {
-        bins = 65536;
-    }
-    if bins <= 0 {
-        return Err(DecodeError::new("SDT: invalid histogram bin count"));
-    }
-    let bins = bins as usize;
-    let scan_x = i32_at(measure, 173, "scan width")?.max(0) as usize;
-    let scan_y = i32_at(measure, 177, "scan height")?.max(0) as usize;
-    let image_x = if measure.len() >= 317 {
-        i32_at(measure, 309, "image width")?.max(0) as usize
-    } else {
-        0
-    };
-    let image_y = if measure.len() >= 317 {
-        i32_at(measure, 313, "image height")?.max(0) as usize
-    } else {
-        0
-    };
-    let (width, height) = if scan_x > 0 && scan_y > 0 {
-        (scan_x, scan_y)
-    } else if image_x > 0 && image_y > 0 {
-        (image_x, image_y)
-    } else {
-        return Err(DecodeError::new("SDT: measurement has no image dimensions"));
-    };
+    let shape = shapes.swap_remove(block_index)?;
+    let BlockShape {
+        width,
+        height,
+        stored_width,
+        stored_height,
+        channels,
+        bins,
+        item_size,
+        is_image,
+        ..
+    } = shape;
 
-    let item_size = match block.block_type & 0x0f00 {
-        0x000 => 2usize,
-        0x100 => 4usize,
-        0x200 => 8usize,
-        other => {
-            return Err(DecodeError::new(format!(
-                "SDT: sample type 0x{:03x} is not supported",
-                other
-            )))
-        }
-    };
-    if block.byte_length % item_size != 0 {
-        return Err(DecodeError::new(
-            "SDT: data byte length is not aligned to its sample type",
-        ));
-    }
-    let sample_count = block
-        .byte_length
-        .checked_div(item_size)
-        .ok_or_else(|| DecodeError::new("SDT: invalid sample width"))?;
-    if sample_count % bins != 0 {
-        return Err(DecodeError::new(
-            "SDT: data length is not a whole number of histograms",
-        ));
-    }
-    let curve_count = sample_count / bins;
-    let image_curves = width
-        .checked_mul(height)
-        .ok_or_else(|| DecodeError::new("SDT: image dimensions overflow"))?;
-    let padded_width_candidate = width
-        .checked_next_power_of_two()
-        .ok_or_else(|| DecodeError::new("SDT: padded width overflows"))?;
-    let padded_height = height
-        .checked_next_power_of_two()
-        .ok_or_else(|| DecodeError::new("SDT: padded height overflows"))?;
-    let fully_padded_curves = padded_width_candidate.checked_mul(padded_height);
-    let width_padded_curves = padded_width_candidate.checked_mul(height);
-    let height_padded_curves = width.checked_mul(padded_height);
-    let padded_width = if curve_count == image_curves {
-        width
-    } else if Some(curve_count) == fully_padded_curves || Some(curve_count) == width_padded_curves {
-        padded_width_candidate
-    } else if Some(curve_count) == height_padded_curves {
-        width
-    } else {
-        return Err(DecodeError::new(format!(
-            "SDT: {} histograms do not match image dimensions {}x{}",
-            curve_count, width, height
-        )));
-    };
-
-    let payload_end = if block.block_type & 0x5000 != 0 {
-        block.next_offset
+    let compressed = block.block_type & (BLOCK_ZIP | BLOCK_LZ4) != 0;
+    // The last block has no successor to end at, and some writers leave 0.
+    let payload_end = if compressed {
+        Some(block.next_offset)
+            .filter(|&next| next > block.data_offset && next <= data.len())
+            .unwrap_or(data.len())
     } else {
         block
             .data_offset
-            .checked_add(block.byte_length)
-            .ok_or_else(|| DecodeError::new("SDT: data range overflow"))?
+            .saturating_add(block.byte_length)
+            .min(data.len())
     };
     let payload = data
         .get(block.data_offset..payload_end)
+        .filter(|payload| !payload.is_empty())
         .ok_or_else(|| DecodeError::new("SDT: data block is truncated"))?;
-    let owned;
-    let raw = if block.block_type & 0x4000 != 0 {
-        return Err(DecodeError::new(
-            "SDT: LZ4-frame-compressed data blocks are not yet supported",
-        ));
-    } else if block.block_type & 0x1000 != 0 {
-        owned = zip_entry(payload, block.byte_length)?;
-        owned.as_slice()
+    let raw = if block.block_type & BLOCK_LZ4 != 0 {
+        Cow::Owned(decode_lz4_frame(payload, block.byte_length, "SDT")?)
+    } else if block.block_type & BLOCK_ZIP != 0 {
+        Cow::Owned(zip_entry(payload, block.byte_length)?)
     } else {
-        payload
+        Cow::Borrowed(payload)
     };
 
-    let mode = option_index(options_json, "Mode", 3);
-    let time_bin = option_index(options_json, "T", bins);
-    let tac_range = f32_at(measure, 64, "TAC range")? as f64;
-    let tac_gain = i16_at(measure, 68, "TAC gain")?.max(1) as f64;
-    let bin_width_ns = tac_range / (tac_gain * bins as f64) * 1.0e9;
+    // A block with one value per pixel has nothing to integrate.
+    let has_histograms = is_image && bins > 1;
+    let mode = if has_histograms {
+        option_index(options_json, "Mode", 3).unwrap_or(0)
+    } else {
+        0
+    };
+    let channel = option_index(options_json, "C", channels).unwrap_or(0);
+    let time_bin = option_index(options_json, "T", bins).unwrap_or(0);
+    let pixels = width
+        .checked_mul(height)
+        .ok_or_else(|| DecodeError::new("SDT: image dimensions overflow"))?;
+    let incomplete = raw.len() < block.byte_length;
+    if incomplete && pixels > MAX_INCOMPLETE_PIXELS {
+        return Err(DecodeError::new("SDT: data block is truncated"));
+    }
     let mut out = Vec::new();
-    out.try_reserve_exact(image_curves)
+    out.try_reserve_exact(pixels)
         .map_err(|_| DecodeError::new("SDT: image is too large to allocate"))?;
-    for y in 0..height {
-        for x in 0..width {
-            let start = (y * padded_width + x) * bins * item_size;
-            let curve = &raw[start..start + bins * item_size];
-            out.push(histogram_value(curve, item_size, mode, time_bin, bin_width_ns) as f32);
+    let mut missing_pixels = 0usize;
+    if is_image {
+        let first_curve = channel * stored_width * stored_height;
+        let curve_bytes = bins * item_size;
+        for y in 0..height {
+            for x in 0..width {
+                let start = (first_curve + y * stored_width + x) * curve_bytes;
+                let value = match raw.get(start..start + curve_bytes) {
+                    Some(curve) => {
+                        histogram_value(curve, item_size, mode, time_bin, shape.bin_width_ns)
+                    }
+                    None => {
+                        missing_pixels += 1;
+                        f64::NAN
+                    }
+                };
+                out.push(value as f32);
+            }
+        }
+    } else {
+        for index in 0..pixels {
+            let stored = raw.len() / item_size > index;
+            missing_pixels += usize::from(!stored);
+            out.push(if stored {
+                sample_at(&raw, item_size, index) as f32
+            } else {
+                f32::NAN
+            });
         }
     }
+    if missing_pixels == pixels {
+        return Err(DecodeError::new("SDT: data block is truncated"));
+    }
 
-    let selector = |name: &str, size: usize, value: usize, labels: Option<Vec<&str>>| {
+    let selector = |name: &str, size: usize, value: usize, labels: Option<Vec<String>>| {
         let mut fields = vec![
             ("name".to_string(), JsonValue::Str(name.to_string())),
             ("size".to_string(), JsonValue::Num(size as f64)),
@@ -479,32 +610,44 @@ pub(crate) fn decode_sdt_impl(
         if let Some(labels) = labels {
             fields.push((
                 "labels".to_string(),
-                JsonValue::Arr(
-                    labels
-                        .into_iter()
-                        .map(|v| JsonValue::Str(v.to_string()))
-                        .collect(),
-                ),
+                JsonValue::Arr(labels.into_iter().map(JsonValue::Str).collect()),
             ));
         }
         JsonValue::Obj(fields)
     };
     let mut selectors = Vec::new();
     if blocks.len() > 1 {
-        selectors.push(selector("B", blocks.len(), block_index, None));
+        selectors.push(selector(
+            "B",
+            blocks.len(),
+            block_index,
+            Some(blocks.iter().map(Block::label).collect()),
+        ));
     }
-    selectors.push(selector(
-        "Mode",
-        3,
-        mode,
-        Some(vec![
-            "Intensity (sum)",
-            "Mean arrival time (ns)",
-            "Single time bin",
-        ]),
-    ));
-    selectors.push(selector("T", bins, time_bin, None));
-    let metadata = JsonValue::Obj(vec![
+    if channels > 1 {
+        selectors.push(selector("C", channels, channel, None));
+    }
+    if has_histograms {
+        selectors.push(selector(
+            "Mode",
+            3,
+            mode,
+            Some(
+                [
+                    "Intensity (sum)",
+                    "Mean arrival time (ns)",
+                    "Single time bin",
+                ]
+                .map(String::from)
+                .to_vec(),
+            ),
+        ));
+        // The other two views use all bins.
+        if mode == 2 {
+            selectors.push(selector("T", bins, time_bin, None));
+        }
+    }
+    let mut metadata = vec![
         ("format".to_string(), JsonValue::Str("SDT".to_string())),
         (
             "blockCount".to_string(),
@@ -515,16 +658,29 @@ pub(crate) fn decode_sdt_impl(
             "blockType".to_string(),
             JsonValue::Str(content_name(block.block_type).to_string()),
         ),
+        (
+            "module".to_string(),
+            JsonValue::Num(f64::from(block.module())),
+        ),
+        (
+            "detectorChannel".to_string(),
+            JsonValue::Num(f64::from(block.channel())),
+        ),
         ("histogramBins".to_string(), JsonValue::Num(bins as f64)),
-        ("tacRangeSeconds".to_string(), JsonValue::Num(tac_range)),
+        (
+            "tacRangeSeconds".to_string(),
+            JsonValue::Num(shape.tac_range),
+        ),
         (
             "binWidthNanoseconds".to_string(),
-            JsonValue::Num(bin_width_ns),
+            JsonValue::Num(shape.bin_width_ns),
         ),
         (
             "view".to_string(),
             JsonValue::Str(
                 match mode {
+                    _ if !is_image => "Curves (rows) over time bins (columns)",
+                    _ if !has_histograms => "Stored values",
                     0 => "Integrated intensity",
                     1 => "Mean arrival time",
                     _ => "Single time bin",
@@ -532,16 +688,31 @@ pub(crate) fn decode_sdt_impl(
                 .to_string(),
             ),
         ),
-        ("selectors".to_string(), JsonValue::Arr(selectors)),
-        (
-            "selectedIndices".to_string(),
-            JsonValue::Obj(vec![
-                ("B".to_string(), JsonValue::Num(block_index as f64)),
-                ("Mode".to_string(), JsonValue::Num(mode as f64)),
-                ("T".to_string(), JsonValue::Num(time_bin as f64)),
-            ]),
+    ];
+    if missing_pixels > 0 {
+        metadata.push((
+            "notice".to_string(),
+            JsonValue::Str(format!(
+                "The file is cut short: {missing_pixels} of {pixels} pixels are missing"
+            )),
+        ));
+    }
+    metadata.push(("selectors".to_string(), JsonValue::Arr(selectors)));
+    metadata.push((
+        "selectedIndices".to_string(),
+        JsonValue::Obj(
+            [
+                ("B", block_index),
+                ("C", channel),
+                ("Mode", mode),
+                ("T", time_bin),
+            ]
+            .into_iter()
+            .map(|(name, value)| (name.to_string(), JsonValue::Num(value as f64)))
+            .collect(),
         ),
-    ]);
+    ));
+    let metadata = JsonValue::Obj(metadata);
 
     Ok(ScientificParsed {
         width: width as u32,
@@ -596,7 +767,7 @@ mod tests {
             1 => {
                 let sum: f64 = (0..bins).map(read_value).sum();
                 if sum == 0.0 {
-                    0.0
+                    f64::NAN
                 } else {
                     (0..bins)
                         .map(|bin| read_value(bin) * bin as f64)
