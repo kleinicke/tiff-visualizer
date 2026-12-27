@@ -701,7 +701,7 @@
     "test:scientific-deferred-render": "node test/scientific-deferred-render-test.js",
     "test:microscopy-matrix": "node test/microscopy-matrix-test.js",
     "test:czi-ranged": "node test/czi-ranged-test.js",
-    "test:ranged-microscopy": "node test/ranged-microscopy-test.js",
+    "test:ranged-microscopy": "node test/ranged-source-test.js && node test/ranged-microscopy-test.js",
     "test:ranged-datasets": "node test/ranged-datasets-test.js",
     "test:dicom-dataset": "node test/dicom-dataset-test.js",
     "test:visualization": "node test/visualization-test.js",
