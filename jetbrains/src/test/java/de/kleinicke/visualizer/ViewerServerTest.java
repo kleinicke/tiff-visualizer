@@ -188,6 +188,31 @@ public class ViewerServerTest {
         }
     }
 
+    @Test public void handsExportsOfItsOwnPageToTheIde() throws Exception {
+        Path source = Files.createTempFile("viewer-export-source-", ".tif");
+        var received = new java.util.concurrent.LinkedBlockingQueue<java.util.Map.Entry<String, Path>>();
+        try (ViewerServer server = new ViewerServer(source, "image", (name, content) -> received.add(java.util.Map.entry(name, content)));
+                ViewerServer without = new ViewerServer(source, "image")) {
+            HttpClient client = HttpClient.newHttpClient();
+            byte[] body = new byte[3_000_000];
+            new java.util.Random(1).nextBytes(body);
+            java.util.function.Function<ViewerServer, HttpRequest.Builder> put = target ->
+                HttpRequest.newBuilder(URI.create(target.url()).resolve("../export?name=..%2Fa%20b%2B%C3%A9..x-export.png"))
+                    .PUT(HttpRequest.BodyPublishers.ofByteArray(body));
+            var discard = HttpResponse.BodyHandlers.discarding();
+            assertEquals(403, client.send(put.apply(server).build(), discard).statusCode());
+            assertEquals(403, client.send(put.apply(without).header("Sec-Fetch-Site", "same-origin").build(), discard).statusCode());
+            assertTrue(received.isEmpty());
+            assertEquals(204, client.send(put.apply(server).header("Sec-Fetch-Site", "same-origin").build(), discard).statusCode());
+            var export = received.poll(10, java.util.concurrent.TimeUnit.SECONDS);
+            assertNotNull(export);
+            try {
+                assertEquals(".._a b+\u00e9..x-export.png", export.getKey());
+                assertArrayEquals(body, Files.readAllBytes(export.getValue()));
+            } finally { Files.deleteIfExists(export.getValue()); }
+        } finally { Files.deleteIfExists(source); }
+    }
+
     @Test public void keepsSessionStateForSameOriginWritesOnly() throws Exception {
         ViewerSessionState.clear();
         Path source = Files.createTempFile("viewer-state-", ".tif");

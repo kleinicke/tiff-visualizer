@@ -11,7 +11,7 @@
 
 import { chromium } from '@playwright/test';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -38,12 +38,15 @@ const sources = ['ViewerServer', 'ViewerFormats', 'ViewerSessionState']
 run(bin('javac'), ['-encoding', 'UTF-8', '--release', '21', '-d', classes, ...sources]);
 const classpath = [classes, path.join(root, 'build/viewer-resources'), path.join(root, 'src/main/resources')].join(path.delimiter);
 
+const exports = mkdtempSync(path.join(os.tmpdir(), 'jetbrains-exports-'));
+
+const EXPORTED = { file: 'test-samples/house.tif', name: 'house-export.png', width: 512, height: 512 };
 const goldens = JSON.parse(readFileSync(GOLDEN_PATH, 'utf8'));
 const filter = process.env.FORMAT_FILTER;
 const files = Object.keys(goldens).filter(file => !filter || file.includes(filter));
 
 async function startHost(file) {
-	const host = spawn(bin('java'), ['-cp', classpath, path.join(root, 'scripts/smoke-server.java'), path.join(repo, file), 'image'],
+	const host = spawn(bin('java'), ['-cp', classpath, path.join(root, 'scripts/smoke-server.java'), path.join(repo, file), 'image', exports],
 		{ stdio: ['pipe', 'pipe', 'ignore'] });
 	const url = await new Promise((resolve, reject) => {
 		const timeout = setTimeout(() => reject(new Error('Java host startup timed out')), 30000);
@@ -159,10 +162,35 @@ try {
 		if (problems.length) failures.push(file);
 		console.log(problems.length ? `FAIL ${file}: ${problems.join('; ')}` : `PASS ${file}`);
 	}
+	// An export goes through the host, which asks where to save it, and not through a browser download.
+	if (!filter || EXPORTED.file.includes(filter)) {
+		const { file, name, width, height } = EXPORTED;
+		const target = path.join(exports, name);
+		const host = await startHost(file);
+		const page = await browser.newPage({ viewport: { width: 856, height: 900 } });
+		const problems = [];
+		page.on('download', () => problems.push('used a browser download'));
+		try {
+			await page.goto(host.url);
+			await page.waitForFunction(() => document.body.classList.contains('ready'), null, { timeout: 60000 });
+			await page.evaluate(() => window.scientificImageHost.command('exportLayers'));
+			for (let wait = 0; wait < 150 && !existsSync(target); wait++) await page.waitForTimeout(100);
+			const png = readFileSync(target);
+			if (png.toString('latin1', 1, 4) !== 'PNG' || png.readUInt32BE(16) !== width || png.readUInt32BE(20) !== height) problems.push('not the expected PNG');
+		} catch (error) {
+			problems.push(error instanceof Error ? error.message.split('\n')[0] : String(error));
+		} finally {
+			await page.close();
+			host.stop();
+		}
+		if (problems.length) failures.push(`export of ${file}`);
+		console.log(problems.length ? `FAIL export of ${file}: ${problems.join('; ')}` : `PASS export of ${file}`);
+	}
 } finally {
 	await browser.close();
+	rmSync(exports, { recursive: true, force: true });
 	rmSync(classes, { recursive: true, force: true });
 }
-const total = files.length + REQUESTED.length;
-console.log(`${total - failures.length}/${total} formats passed in the JetBrains host`);
+const total = files.length + REQUESTED.length + (!filter || EXPORTED.file.includes(filter) ? 1 : 0);
+console.log(`${total - failures.length}/${total} checks passed in the JetBrains host`);
 if (failures.length) process.exitCode = 1;
