@@ -2021,7 +2021,7 @@ export class ImagePreview extends MediaPreview {
 
 	/** Whether the page reads this file in ranges, one plane at a time, so the host must not push it whole. */
 	private async opensInRanges(resource: vscode.Uri, size: number): Promise<boolean> {
-		if (size >= DATASET_RANGE_MIN_BYTES && /\.(?:fits|fit|fts|fz)$/i.test(resource.path)) {
+		if (size >= DATASET_RANGE_MIN_BYTES && /\.(?:fits|fit|fts|fz|nc|nc4|cdf)$/i.test(resource.path)) {
 			return readsInRanges(await readLocalPrefix(resource, DATASET_PROBE_BYTES), size);
 		}
 		if (size < NPY_RANGE_MIN_BYTES || !/\.npy$/i.test(resource.path)) { return false; }

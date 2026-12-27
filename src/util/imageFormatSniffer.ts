@@ -103,6 +103,10 @@ export function sniffImageFormat(bytes: Uint8Array): DetectedImageFormat | null 
 	if (ascii(bytes, 0, 3) === 'CDF' && [1, 2, 5].includes(bytes[3])) {
 		return detected('netcdf', 'nc', 'NetCDF');
 	}
+	// HDF5, which NetCDF-4 is; a user block (MATLAB 7.3) moves the signature.
+	if ([0, 512, 1024, 2048].some(at => has(bytes, at, [0x89, 0x48, 0x44, 0x46, 0x0d, 0x0a, 0x1a, 0x0a]))) {
+		return detected('netcdf', 'nc', 'NetCDF-4/HDF5');
+	}
 	if (ascii(bytes, 0, 10) === 'ZISRAWFILE') { return detected('czi', 'czi', 'Zeiss CZI'); }
 	if (has(bytes, 0, [0xda, 0xce, 0xbe, 0x0a])) { return detected('nd2', 'nd2', 'Nikon ND2'); }
 	// Bytes 4-7 hold the length of the XML header block, which begins with 0x2a.

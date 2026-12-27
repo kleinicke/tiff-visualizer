@@ -14,7 +14,41 @@
     ],
     "bscale": 2.5,
     "bzero": 100,
-    "firstPlaneOnly": false
+    "attributes": [
+      {
+        "group": "FITS header",
+        "entries": [
+          [
+            "SIMPLE",
+            "T"
+          ],
+          [
+            "BITPIX",
+            "16"
+          ],
+          [
+            "NAXIS",
+            "2"
+          ],
+          [
+            "NAXIS1",
+            "2"
+          ],
+          [
+            "NAXIS2",
+            "2"
+          ],
+          [
+            "BSCALE",
+            "2.5"
+          ],
+          [
+            "BZERO",
+            "100"
+          ]
+        ]
+      }
+    ]
   },
   "numericDomain": {
     "bitsPerSample": 16,

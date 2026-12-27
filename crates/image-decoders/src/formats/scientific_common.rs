@@ -156,6 +156,16 @@ impl<'a> SparseFile<'a> {
         self.size
     }
 
+    /// The bytes present from the start of the file on.
+    pub(crate) fn head(&self) -> &'a [u8] {
+        self.pieces
+            .iter()
+            .take_while(|(offset, _)| *offset == 0)
+            .map(|(_, bytes)| *bytes)
+            .max_by_key(|bytes| bytes.len())
+            .unwrap_or(&[])
+    }
+
     /// How many separately read pieces are present.
     pub(crate) fn piece_count(&self) -> usize {
         self.pieces.len()

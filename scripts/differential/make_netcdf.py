@@ -4,6 +4,8 @@ The files have no latitude or longitude, so the viewer keeps their row order.
 """
 import itertools
 
+import h5py
+import hdf5plugin as plugin
 import netCDF4
 import numpy as np
 
@@ -50,3 +52,24 @@ def make(c):
         write(f'missing-{tag}.nc', data, dt, fmt, dict(missing_value=np.array(-99, dt)))
         write(f'scale-{tag}.nc', data, dt, fmt, dict(scale_factor=0.01, add_offset=273.15), fill=-99)
         write(f'valid-{tag}.nc', data, dt, fmt, dict(valid_range=np.array([-500, 500], dt)))
+    for fmt in ['NETCDF3_CLASSIC', 'NETCDF4']:
+        data = samples('i1', 2, H, W, special=False)
+        data[0, 2, :2] = [-127, -1]
+        write(f'unsigned-{fmt.lower()}.nc', data, 'i1', fmt, dict(_Unsigned='true', scale_factor=0.5))
+        write(f'bytes-{fmt.lower()}.nc', data, 'i1', fmt)
+
+    # Filters HDF5 has only as plugins, read back by h5py.
+    filters = {
+        'szip': dict(compression='szip'), 'lz4': plugin.LZ4(), 'zstd': plugin.Zstd(),
+        'bitshuffle': plugin.Bitshuffle(cname='none'), 'bitshuffle-lz4': plugin.Bitshuffle(cname='lz4'),
+        'bitshuffle-zstd': plugin.Bitshuffle(cname='zstd'),
+        **{f'blosc-{codec}-{shuffle}': plugin.Blosc(cname=codec, shuffle=shuffle)
+           for codec in ('blosclz', 'lz4', 'zlib', 'zstd') for shuffle in range(3)},
+    }
+    for (name, options), dt in itertools.product(filters.items(), ['u1', 'i2', 'f2', 'f4', 'f8']):
+        path = f'h5-{name}-{dt}.h5'
+        with c.variant(path):
+            with h5py.File(c.path(path), 'w') as f:
+                f.create_dataset('v', data=samples(dt, 1, H, W, special=False)[0], chunks=(H - 3, W - 2), **options)
+            with h5py.File(c.path(path)) as f:
+                c.add(path, f['v'][:], label=path, options={'variable': 'v'})
