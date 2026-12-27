@@ -4,13 +4,13 @@
 //! navigating planes does not inflate a compressed volume or copy its samples
 //! again.
 use std::borrow::Cow;
-use std::io::Read;
+use std::io::{BufRead, Cursor, Read};
 
 use super::gzip::{self, gunzip_single, is_gzip, read_members};
 use super::json_value::{self, JsonValue as J};
 use super::npy::{numeric_info_from_dtype, read_npy_exact, read_npy_samples};
 use super::numpy_dataset::{complex_part_bytes, complex_view, COMPLEX_COMPONENTS};
-use super::scientific_common::{scaled_domain, SparseFile};
+use super::scientific_common::{needed_range, scaled_domain, SparseFile};
 use super::{metaimage, mrc, nifti, nrrd};
 use crate::{DecodeError, DecodedArray};
 
@@ -70,6 +70,43 @@ pub(super) enum Packing {
 pub struct VolumeDataset {
     pub(super) source: Vec<u8>,
     pub(super) volume: RawVolume,
+    /// Set while only the start of a compressed volume is in `source`.
+    unpacking: Option<Unpacking>,
+}
+
+/// A gzip volume at least this large shows its first planes before all of it
+/// is unpacked.
+const UNPACK_IN_PARTS: usize = 16 << 20;
+
+/// The rest of a gzip volume.
+struct Unpacking {
+    stream: flate2::bufread::GzDecoder<Cursor<Vec<u8>>>,
+    /// Where the gzip data starts in the file.
+    start: usize,
+    /// Its unpacked length.
+    total: usize,
+}
+
+/// The unpacked length `packed` ends with, when it is worth unpacking in
+/// parts. A file cut short, or of several members, almost never ends in the
+/// length its header asks for.
+fn length_in_parts(packed: &[u8]) -> Option<usize> {
+    let total = u32::from_le_bytes(*packed.last_chunk::<4>()?) as usize;
+    // Deflate shrinks at most 1032 times.
+    let possible = total / 1032 <= packed.len();
+    (possible && (UNPACK_IN_PARTS..=gzip::LIMIT).contains(&total)).then_some(total)
+}
+
+/// The volume in the gzip file `source` and its unpacked length, if it can be
+/// unpacked in parts.
+fn volume_in_gzip(source: &[u8]) -> Option<(RawVolume, usize)> {
+    let total = length_in_parts(source)?;
+    let mut start = Vec::with_capacity(4096);
+    read_members(source, 4096, &mut start).ok()?;
+    let (volume, packing) = read_header(&SparseFile::new(total, vec![(0, &start)])).ok()?;
+    // Some writers leave a little behind the voxels.
+    let fits = volume.end <= total as u64 && total as u64 <= volume.end + 4096;
+    (packing == Packing::Raw && fits).then_some((volume, total))
 }
 
 impl VolumeDataset {
@@ -79,21 +116,62 @@ impl VolumeDataset {
     /// or whose header is damaged or describes more samples than it holds.
     pub fn new(mut source: Vec<u8>) -> Result<Self, DecodeError> {
         if is_gzip(&source) {
+            if let Some((volume, total)) = volume_in_gzip(&source) {
+                return Self::in_parts(source, 0, volume, total);
+            }
             source = nifti::gunzip(&source)?;
         }
         let size = source.len() as u64;
         let (volume, packing) = read_header(&SparseFile::whole(&source))?;
         if packing == Packing::Raw {
-            return Ok(Self { source, volume });
+            return Ok(Self {
+                source,
+                volume,
+                unpacking: None,
+            });
         }
         let mut volume = volume;
         let start = usize::try_from(volume.offset).unwrap_or(usize::MAX);
         let packed = source.get(start..).unwrap_or(&[]);
         debug_assert!(volume.offset <= size);
+        let needed = volume.end - volume.offset;
+        if packing == Packing::Gzip && length_in_parts(packed).map(|n| n as u64) == Some(needed) {
+            volume.end = needed;
+            volume.offset = 0;
+            return Self::in_parts(source, start, volume, needed as usize);
+        }
         let source = volume.unpack(packed, packing)?;
-        volume.end -= volume.offset;
+        volume.end = needed;
         volume.offset = 0;
-        Ok(Self { source, volume })
+        Ok(Self {
+            source,
+            volume,
+            unpacking: None,
+        })
+    }
+
+    /// A volume whose `total` bytes are unpacked as far as planes need them.
+    fn in_parts(
+        packed: Vec<u8>,
+        start: usize,
+        volume: RawVolume,
+        total: usize,
+    ) -> Result<Self, DecodeError> {
+        let mut source = Vec::new();
+        source
+            .try_reserve_exact(total)
+            .map_err(|_| volume.error("volume is too large to allocate"))?;
+        let mut packed = Cursor::new(packed);
+        packed.consume(start);
+        Ok(Self {
+            source,
+            volume,
+            unpacking: Some(Unpacking {
+                stream: flate2::bufread::GzDecoder::new(packed),
+                start,
+                total,
+            }),
+        })
     }
 
     pub(crate) fn decode_ranged(
@@ -113,10 +191,88 @@ impl VolumeDataset {
     ///
     /// # Errors
     ///
-    /// Returns [`DecodeError`] for unparseable options.
+    /// Returns [`DecodeError`] for unparseable options, or when a compressed
+    /// volume turns out damaged on the way to the plane.
     pub fn decode(&mut self, options_json: &str) -> Result<DecodedArray, DecodeError> {
-        self.volume
-            .decode_plane(&SparseFile::whole(&self.source), options_json)
+        let Some(unpacking) = &self.unpacking else {
+            return self
+                .volume
+                .decode_plane(&SparseFile::whole(&self.source), options_json);
+        };
+        let total = unpacking.total;
+        let start = SparseFile::new(total, vec![(0, &self.source)]);
+        let missing = match self.volume.decode_plane(&start, options_json) {
+            Err(reason) => match needed_range(&reason) {
+                Some(range) => range,
+                None => return Err(reason),
+            },
+            plane => return plane,
+        };
+        // A little more is unpacked for the asking. When much is missing, the
+        // faster decoder is done with the whole volume about as soon.
+        let end = usize::try_from(missing.end).unwrap_or(total);
+        let more = end.saturating_sub(self.source.len());
+        if more <= total / 4 {
+            self.unpack_more(more)?;
+        } else {
+            self.unpack_rest()?;
+        }
+        self.volume.decode_plane(
+            &SparseFile::new(total, vec![(0, &self.source)]),
+            options_json,
+        )
+    }
+
+    /// Unpack up to `length` further bytes of a compressed volume. False once
+    /// there are none left, when the checksum has been compared as well.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DecodeError`] when the compressed data is damaged.
+    pub fn unpack_more(&mut self, length: usize) -> Result<bool, DecodeError> {
+        let Some(unpacking) = &mut self.unpacking else {
+            return Ok(false);
+        };
+        let volume = &self.volume;
+        let damaged = |why: &str| volume.error(&format!("voxel data is damaged: {why}"));
+        let length = length.min(unpacking.total - self.source.len());
+        let read = (&mut unpacking.stream)
+            .take(length as u64)
+            .read_to_end(&mut self.source)
+            .map_err(|error| damaged(&error.to_string()))?;
+        if read < length {
+            return Err(damaged("the gzip data ends early"));
+        }
+        if self.source.len() < unpacking.total {
+            return Ok(true);
+        }
+        // Reading past the last byte compares the checksum.
+        match unpacking.stream.read(&mut [0]) {
+            Ok(0) => {
+                self.unpacking = None;
+                Ok(false)
+            }
+            Ok(_) => Err(damaged("the gzip data does not end")),
+            Err(error) => Err(damaged(&error.to_string())),
+        }
+    }
+
+    /// Unpack all of a compressed volume.
+    fn unpack_rest(&mut self) -> Result<(), DecodeError> {
+        let Some(unpacking) = &self.unpacking else {
+            return Ok(());
+        };
+        let packed = &unpacking.stream.get_ref().get_ref()[unpacking.start..];
+        // Never two copies of the unpacked volume.
+        self.source = Vec::new();
+        match gunzip_single(packed, unpacking.total, gzip::LIMIT) {
+            Some(source) => {
+                self.source = source;
+                self.unpacking = None;
+                Ok(())
+            }
+            None => Err(self.volume.error("voxel data is damaged")),
+        }
     }
 }
 
@@ -614,6 +770,67 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_large_gzip_volume_is_unpacked_as_far_as_needed() {
+        const SIDE: usize = 256;
+        let raw: Vec<u8> = (0..160u16)
+            .flat_map(|z| (0..SIDE * SIDE).flat_map(move |i| (i as u16 % 251 + z).to_le_bytes()))
+            .collect();
+        let gz = |data: &[u8]| {
+            let mut out = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            out.write_all(data).unwrap();
+            out.finish().unwrap()
+        };
+        let sizes = format!("{SIDE} {SIDE} 160");
+        let header = format!("{NRRD}\n").replace("3 2 2", &sizes);
+        let mut mrc = mrc(1, 160);
+        for (at, n) in [(0, 256i32), (4, 256), (8, 160)] {
+            mrc[at..at + 4].copy_from_slice(&n.to_le_bytes());
+        }
+        mrc.truncate(1024);
+        let mrc = [mrc, raw.clone()].concat();
+        let nrrd = file(&header, &raw);
+        let files = [
+            (file(&header.replace("raw", "gzip"), &gz(&raw)), nrrd),
+            (gz(&mrc), mrc),
+        ];
+        let plane = |z: usize| format!(r#"{{"indices":{{"Z":{z}}}}}"#);
+        for (packed, unpacked) in files {
+            let mut whole = VolumeDataset::new(unpacked).unwrap();
+            // Near planes, a far one that unpacks everything, and one behind it.
+            let mut parts = VolumeDataset::new(packed.clone()).unwrap();
+            for (z, all) in [(0, false), (3, false), (1, false), (90, true), (159, true)] {
+                let shown = parts.decode(&plane(z)).unwrap();
+                let expected = whole.decode(&plane(z)).unwrap();
+                assert_eq!(shown.data_f32, expected.data_f32, "plane {z}");
+                assert_eq!(shown.metadata_json, expected.metadata_json);
+                assert_eq!(parts.unpacking.is_none(), all, "plane {z}");
+            }
+            // Between requests, in steps.
+            let mut steps = VolumeDataset::new(packed.clone()).unwrap();
+            let mut count = 1;
+            while steps.unpack_more(1 << 20).unwrap() {
+                count += 1;
+            }
+            assert_eq!(count, parts.source.len().div_ceil(1 << 20));
+            assert!(steps.source == parts.source);
+            assert!(!steps.unpack_more(1).unwrap());
+            // A wrong checksum is found at the end, whichever way leads there.
+            let mut wrong = packed.clone();
+            let at = wrong.len() - 6;
+            wrong[at] ^= 1;
+            let mut steps = VolumeDataset::new(wrong.clone()).unwrap();
+            assert!(steps.decode(&plane(0)).is_ok());
+            assert!(steps.unpack_more(usize::MAX).is_err());
+            assert!(VolumeDataset::new(wrong)
+                .unwrap()
+                .decode(&plane(159))
+                .is_err());
+            // A file cut short is refused at once.
+            assert!(VolumeDataset::new(packed[..packed.len() / 2].to_vec()).is_err());
         }
     }
 

@@ -178,6 +178,16 @@ pub(crate) fn get_slice<'a>(
 #[allow(dead_code)] // absent from builds without a ranged decoder
 pub(crate) const NEED_RANGE_MARKER: &str = "[need-range:";
 
+/// The bytes the error `reason` of a [`SparseFile`] read asks for.
+#[allow(dead_code)] // absent from builds without a ranged decoder
+pub(crate) fn needed_range(reason: &DecodeError) -> Option<std::ops::Range<u64>> {
+    let text = reason.to_string();
+    let (range, _) = text.strip_prefix(NEED_RANGE_MARKER)?.split_once(']')?;
+    let (offset, length) = range.split_once(':')?;
+    let offset: u64 = offset.parse().ok()?;
+    Some(offset..offset.checked_add(length.parse().ok()?)?)
+}
+
 /// The bytes of a file of known size of which only some ranges are present,
 /// addressed by absolute file offset. A decoder written against it reads a
 /// whole file (one piece) and a ranged one alike: a read outside the file

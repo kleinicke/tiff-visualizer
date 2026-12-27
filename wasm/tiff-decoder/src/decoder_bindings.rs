@@ -2815,6 +2815,11 @@ impl VolumeDataset {
             inner: core::VolumeDataset::new(data).map_err(js_error)?,
         })
     }
+    /// Unpack up to `length` further bytes of a large compressed volume, of
+    /// which `decode` unpacks only what it needs. False once all are.
+    pub fn unpack_more(&mut self, length: usize) -> Result<bool, JsValue> {
+        self.inner.unpack_more(length).map_err(js_error)
+    }
     pub fn decode(&mut self, options_json: &str) -> Result<DecodedArray, JsValue> {
         self.inner
             .decode(options_json)
