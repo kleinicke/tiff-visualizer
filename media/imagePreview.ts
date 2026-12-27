@@ -35,6 +35,7 @@ import { TgaProcessor } from './modules/tga-processor.js';
 import { WebImageProcessor } from './modules/web-image-processor.js';
 import { HeicProcessor } from './modules/heic-processor.js';
 import { setSystemDecodeChannel } from './modules/system-decode.js';
+import { setHostRangeChannel } from './modules/host-range.js';
 import { ZoomController } from './modules/zoom-controller.js';
 import { MouseHandler } from './modules/mouse-handler.js';
 import { HistogramOverlay } from './modules/histogram-overlay.js';
@@ -92,6 +93,7 @@ import { importedBlendMode } from './modules/document-blend-modes.js';
 import type { LayerInput } from './modules/layer-manager.js';
 import { LayersPanel } from './modules/layers-panel.js';
 import { PROJECTION_METHODS, PROJECTION_NAMES, readProjection, type PlaneProjection } from './modules/plane-projection.js';
+import { SeriesOverviewPanel } from './modules/series-overview.js';
 import { SlidePhotosPanel } from './modules/slide-photos.js';
 import type { SlidePhoto } from './modules/czi-photos.js';
 import { DecayPanel, type DecaySource } from './modules/decay-panel.js';
@@ -264,6 +266,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	const webImageProcessor = new WebImageProcessor(settingsManager, vscode);
 	const heicProcessor = new HeicProcessor(settingsManager, vscode);
 	setSystemDecodeChannel(settingsManager.settings.systemImageDecoder ? originalVscode : null);
+	setHostRangeChannel(settingsManager.settings.remoteRangeHost ? originalVscode : null);
 	let fitsProcessor: any = dormantProcessor();
 	let jxlProcessor: any = dormantProcessor();
 	let jxrProcessor: any = dormantProcessor();
@@ -1023,6 +1026,27 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	const decayPanel = new DecayPanel({ source: decaySource, selectedRois: () => roiManager.selectedRois() });
 	roiManager.onChange(event => { if (!event.interactive) { decayPanel.selectionChanged(); } });
 	mouseHandler.onPixel = (x, y) => decayPanel.pointAt(x, y);
+
+	/** Series of a LIF or stage positions of an ND2, which hold one picture each. */
+	const seriesOverview = new SeriesOverviewPanel({
+		source: () => {
+			const processor = planeNavProcessor;
+			if (!processor || (processor !== lifProcessor && processor !== nd2Processor)) { return null; }
+			const axis = processor === lifProcessor ? 'S' : 'P';
+			const selector = readSelectors(processor.metadata || {}).find(entry => entry.name === axis);
+			if (!selector || selector.size < 2) { return null; }
+			const src = imageSource();
+			return {
+				resource: `${currentResource()}|${src}`,
+				title: axis === 'S' ? 'Series' : 'Positions',
+				axis,
+				names: Array.from({ length: selector.size }, (_, index) => selector.labels?.[index] ?? `Position ${index + 1}`),
+				current: selector.value,
+				decode: indices => processor._decodePlane(src, { indices }),
+			};
+		},
+		show: (axis, index) => selectPlane(axis, index),
+	});
 
 	const slidePhotosPanel = new SlidePhotosPanel();
 	/** Photos of the slide itself in the open CZI, once its attachment list was read. */
@@ -3069,6 +3093,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				// dedicated layer controls do not affect the committed base frame.
 				updateHistogramData();
 				syncSlidePhotos();
+				seriesOverview.sync();
 				if (settingsManager.settings.surfaceMode === 'layers' && !_layerSurfaceShown &&
 					!layeredPreviewProcessor.hasDeferredLayersPending()) {
 					_layerSurfaceShown = true;
@@ -5686,6 +5711,15 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			const photos = slidePhotos?.resource === currentResource() ? slidePhotos.photos : [];
 			if (photos.length) {
 				inspectItems.push(createMenuItem('Slide Label and Overview…', () => slidePhotosPanel.open(photos)));
+			}
+
+			if (seriesOverview.isVisible()) {
+				displayItems.push(createMenuItem('Close Overview', () => seriesOverview.close()));
+			} else if (planeNavProcessor === lifProcessor || planeNavProcessor === nd2Processor) {
+				const axis = planeNavProcessor === lifProcessor ? 'S' : 'P';
+				if (readSelectors(planeNavProcessor.metadata || {}).some(selector => selector.name === axis && selector.size > 1)) {
+					displayItems.push(createMenuItem(axis === 'S' ? 'Overview of All Series…' : 'Overview of All Positions…', () => seriesOverview.open()));
+				}
 			}
 
 			if (decaySource()) {

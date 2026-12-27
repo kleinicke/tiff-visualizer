@@ -14,6 +14,15 @@ pub use compositor::{ExactRgbaComposite, RgbaLayerCompositor};
 use std::mem;
 use wasm_bindgen::prelude::*;
 
+/// Replace the instance by a fresh one: a crash can leave it in a bad state, and
+/// memory it once grew to is never given back. Objects that are still alive are
+/// lost. This makes wasm-bindgen emit what that takes; the build then has the
+/// bindings do it at once (`finishBindings` in `scripts/strip-wasm-names.mjs`).
+#[wasm_bindgen]
+pub fn reset_instance() {
+    wasm_bindgen::handler::schedule_reinit();
+}
+
 /// Result of `compute_image_stats_f32/u8/u16`, ported from
 /// `ImageStatsCalculator` in `media/modules/normalization-helper.ts`. Unlike
 /// `DecodedArray`, this is small (7 numbers) so it uses plain getters —

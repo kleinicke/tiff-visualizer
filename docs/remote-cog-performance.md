@@ -66,7 +66,9 @@ reports tile completion, so setup alone must not be presented as image load time
 - An opt-in browser test exercises the actual large remote file:
   set `TIFF_REMOTE_SAMPLE` and run the remote TIFF web spec.
 
-Servers must support HTTP byte ranges and browser CORS access. This change
+Servers must support HTTP byte ranges. The website also needs CORS access; in
+VS Code desktop the extension reads the ranges itself when a server refuses the
+viewer. This change
 cannot make a TIFF with no useful overviews cheap to decode at a distant zoom;
 the compressed source blocks still determine how much data must be fetched.
 

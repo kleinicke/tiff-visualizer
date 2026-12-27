@@ -10,9 +10,11 @@
 // until standalone or embedded JPEG XL is encountered, which is the whole
 // reason JPEG XL is built separately rather than linked into `tiff-wasm.wasm`.
 import initJxlWasm, {
+    initSync, reset_instance,
     decode_dicom_fast, decode_jxl_plane, decode_tiff, decode_tiff_fast,
     decode_tiff_page, decode_tiff_page_fast, tiff_page_count,
 } from '../wasm/jxl-wasm.js';
+import { recoverAfterFailure } from './wasm-recovery.js';
 
 export interface JxlModule {
     decode_jxl_plane: any;
@@ -53,10 +55,10 @@ export async function initJxlDecoder(): Promise<JxlModule> {
                 const response = await fetch(url);
                 if (!response.ok) { throw new Error(`HTTP ${response.status}`); }
                 await initJxlWasm({ module_or_path: await response.arrayBuffer() });
-                wasmModule = {
+                wasmModule = recoverAfterFailure({
                     decode_jxl_plane, decode_dicom_fast, decode_tiff, decode_tiff_fast,
                     decode_tiff_page, decode_tiff_page_fast, tiff_page_count,
-                };
+                }, () => initSync().memory.buffer.byteLength, reset_instance);
                 return wasmModule;
             } catch (error) {
                 lastError = error;

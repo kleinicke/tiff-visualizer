@@ -764,6 +764,7 @@
     "test:cell-files": "node test/cell-files-test.js",
     "test:cell-files:vscode": "node test/cell-files-vscode-test.cjs",
     "test:wasm-glue": "node test/wasm-glue-match-test.js",
+    "test:wasm-recovery": "node test/wasm-recovery-test.mjs",
     "test:jetbrains:formats": "node jetbrains/scripts/format-matrix.mjs",
     "test:jetbrains:truncated": "node jetbrains/scripts/truncated-files.mjs",
     "test:vscode-web:formats": "node test/vscode-web-format-matrix.cjs",

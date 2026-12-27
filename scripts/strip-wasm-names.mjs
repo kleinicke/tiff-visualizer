@@ -17,6 +17,8 @@
  * those are strings in the data section. Set TIFF_WASM_KEEP_NAMES=1 to keep
  * the section while debugging one.
  *
+ * The bindings beside a module are finished here too, see `finishBindings`.
+ *
  * Usage: node scripts/strip-wasm-names.mjs FILE...
  */
 
@@ -64,11 +66,46 @@ export function stripNameSection(bytes) {
 	return Buffer.concat(keep);
 }
 
+/**
+ * wasm-bindgen can replace a module's instance (`schedule_reinit`), and objects
+ * of the old one then throw instead of reading the new one's memory. Two gaps
+ * are closed here: `free()` does not check, and would free whatever is at the
+ * old address in the new memory; and the replacement waits for the next call,
+ * whose arguments are by then already copied into the old memory, so
+ * `reset_instance` does it at once. That also leaves a crashed instance alone.
+ */
+export function finishBindings(source) {
+	if (!source.includes('export function reset_instance()')) { return source; }
+	const classes = source.match(/^    free\(\) \{$/gm)?.length ?? 0;
+	let frees = 0;
+	let resets = 0;
+	const finished = source
+		.replace(/^( +)(__wbg_call_guard\(\);\n +)(wasm\.__wbg_\w+_free\(ptr, 0\);)$/gm, (_, indent, guard, free) => {
+			frees += 1;
+			return `${indent}${guard}if (this.__wbg_inst === __wbg_instance_id) ${free}`;
+		})
+		.replace(/^(export function reset_instance\(\) \{\n)[^}]*\}/m, (_, head) => {
+			resets += 1;
+			return `${head}    __wbg_reset_state();\n}`;
+		});
+	const done = frees === 0 && resets === 1 && source.includes('if (this.__wbg_inst === __wbg_instance_id) wasm.');
+	if (!done && (frees !== classes || resets !== 1)) {
+		throw new Error(`the bindings changed shape: ${frees} of ${classes} free() and ${resets} of 1 reset_instance() found`);
+	}
+	return finished;
+}
+
 function main() {
 	const files = process.argv.slice(2);
 	if (files.length === 0) {
 		console.error('usage: strip-wasm-names.mjs FILE...');
 		process.exit(2);
+	}
+	for (const file of files) {
+		const bindings = file.replace(/\.wasm$/, '.js');
+		if (fs.existsSync(bindings)) {
+			fs.writeFileSync(bindings, finishBindings(fs.readFileSync(bindings, 'utf8')));
+		}
 	}
 	if (process.env.TIFF_WASM_KEEP_NAMES === '1') {
 		console.log('TIFF_WASM_KEEP_NAMES=1, keeping wasm symbol names');
