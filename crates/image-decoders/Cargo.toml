@@ -94,7 +94,7 @@ sgi = []
 bmp = []
 tga = []
 # The merged image of 8-bit RGB Photoshop documents, in parallel row ranges.
-psd = []
+psd = ["dep:flate2", "dep:zune-inflate"]
 pfm = []
 netpbm = []
 npy = ["dep:flate2", "dep:miniz_oxide", "dep:zune-inflate"]
