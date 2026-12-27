@@ -33,7 +33,7 @@ interface PendingRenderData {
 /**
  * PPM/PGM Processor for TIFF Visualizer
  * Supports PGM (grayscale) and PPM (RGB) portable pixmap files
- * Both ASCII (P2/P3) and binary (P5/P6) formats
+ * Both ASCII (P2/P3) and binary (P5/P6) formats, and PAM (P7)
  */
 export class PpmProcessor {
   captureDecoded(): DecodedSnapshot | null {
@@ -209,6 +209,8 @@ export class PpmProcessor {
 				min: (stats && Number.isFinite(stats.min)) ? stats.min : 0,
 				max: (stats && Number.isFinite(stats.max)) ? stats.max : typeMax,
 				typeMax,
+                // PAM RGB_ALPHA: the fourth sample is coverage.
+                alphaMax: channels === 4 ? maxval : undefined,
                 settings,
                 nanColor: { r: 0, g: 0, b: 0 }
             });
@@ -269,14 +271,24 @@ export class PpmProcessor {
                 const scaledValue = (combined24bit / scaleFactor).toFixed(3);
                 return scaledValue;
             }
-        } else if (channels === 3) {
-            // RGB data (normal mode) - return space-separated values
-            const baseIdx = idx * 3;
-            if (baseIdx >= 0 && baseIdx + 2 < data.length) {
+        } else if (channels >= 3) {
+            // RGB, or PAM RGB_ALPHA - return space-separated values
+            const baseIdx = idx * channels;
+            if (baseIdx >= 0 && baseIdx + channels - 1 < data.length) {
                 const r = data[baseIdx];
                 const g = data[baseIdx + 1];
                 const b = data[baseIdx + 2];
-                return `${r} ${g} ${b}`;
+                return channels === 4
+                    ? `${r} ${g} ${b} α:${(data[baseIdx + 3] / maxval).toFixed(2)}`
+                    : `${r} ${g} ${b}`;
+            }
+        } else if (channels === 2) {
+            // PAM GRAYSCALE_ALPHA
+            const baseIdx = idx * 2;
+            if (baseIdx >= 0 && baseIdx + 1 < data.length) {
+                const value = data[baseIdx];
+                const shown = normalizedFloatMode ? (value / maxval).toPrecision(4) : value.toString();
+                return `${shown} α:${(data[baseIdx + 1] / maxval).toFixed(2)}`;
             }
         } else {
             // Grayscale data
@@ -325,7 +337,7 @@ export class PpmProcessor {
                 height,
                 compression: 'None',
                 predictor: 1,
-                photometricInterpretation: channels === 3 ? 2 : 1,
+                photometricInterpretation: channels >= 3 ? 2 : 1,
                 planarConfig: 1,
                 samplesPerPixel: channels,
                 bitsPerSample: maxval > 255 ? 16 : 8,

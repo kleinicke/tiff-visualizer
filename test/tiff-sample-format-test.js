@@ -658,6 +658,30 @@ async function main() {
 		assert.strictEqual(await p.readFullResolutionPixel(1, 1), null);
 		assert.strictEqual(p.readCachedFullResolutionPixel(1, 1), null);
 	}
+	// A file that holds one image, decoded at full resolution, lets go of its
+	// bytes; pages, reduced levels and generated previews still need them.
+	{
+		const p = makeProcessor(TiffProcessor, gammaIdentitySettings);
+		const base = { index: 0, width: 4, height: 4, reduction: 1, subIfdCount: 0 };
+		const cases = [
+			['single image', 1, [base], false],
+			['no directory', 1, [], false],
+			['several pages', 3, [base], true],
+			['reduced level', 1, [base, { index: 1, parent: 0, width: 2, height: 2, reduction: 2, subIfdCount: 0 }], true],
+			['SubIFD pyramid', 1, [{ ...base, subIfdCount: 2 }], true],
+			['generated preview', 1, [{ ...base, generated: true }], true],
+		];
+		for (const [name, pageCount, directory, kept] of cases) {
+			p.pageCount = pageCount;
+			p.pageDirectory = directory;
+			p._sourceBuffer = new ArrayBuffer(8);
+			p._sourceBufferSrc = 'open.tif';
+			p._releaseSourceOfSingleImage();
+			assert.strictEqual(!!p._sourceBuffer, kept, `${name}: source ${kept ? 'released' : 'kept'}`);
+			assert.strictEqual(p._sourceBufferSrc, 'open.tif', `${name}: the file no longer counts as open`);
+		}
+		console.log('✅ A single full-resolution image releases its file bytes; pages and levels keep them');
+	}
 	console.log('\n🎉 All TIFF sample-format tests passed.\n');
 }
 

@@ -16,3 +16,11 @@
     Referrer-Policy = "strict-origin-when-cross-origin"
     Permissions-Policy = "camera=(), microphone=(), geolocation=()"
     Content-Security-Policy = "default-src 'self'; base-uri 'self'; connect-src 'self' https: blob: data:; font-src 'self' data:; frame-ancestors 'none'; img-src 'self' blob: data:; object-src 'none'; script-src 'self' https://analytics.re4vive.com 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:"
+
+# Lazy webview chunks carry a content hash (chunkNames in
+# scripts/build-web.mjs), so returning visitors reuse them without
+# revalidating. Other files keep fixed names and stay revalidated.
+[[headers]]
+  for = "/media/chunks/*"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"

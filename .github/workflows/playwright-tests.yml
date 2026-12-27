@@ -2,9 +2,9 @@ name: Playwright Tests
 
 on:
   push:
-    branches: [ main, develop ]
+    branches: [ main, develop, 'dev-*' ]
   pull_request:
-    branches: [ main ]
+    branches: [ main, 'dev-*' ]
 
 jobs:
   test:
@@ -34,6 +34,15 @@ jobs:
     - name: Build extension
       run: npm run compile:quick
 
+    # Everything in `npm run test` that needs only committed fixtures; the
+    # Xenium dataset is downloaded separately (see TESTING.md).
+    - name: Numerical, format and behavior suite
+      run: npm run test:committed
+
+    # The website format matrix again, inside a real VS Code custom editor.
+    - name: Format matrix in VS Code
+      run: xvfb-run -a npm run test:vscode:formats
+
     - name: Check format registration parity (VS Code and JetBrains)
       run: |
         npm run test:format-registry
@@ -57,6 +66,10 @@ jobs:
     - name: Test standalone website
       run: npm run test:web
 
+    # Separate step on one worker: timings need an otherwise idle browser.
+    - name: Load-time regression check
+      run: npm run test:web:load-time
+
     - name: Run Playwright tests
       run: npm run test:playwright
     
@@ -68,4 +81,5 @@ jobs:
         path: |
           playwright-report/
           test-results/
+          !test-results/load-time-fixtures/
         retention-days: 30

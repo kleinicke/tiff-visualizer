@@ -119,6 +119,7 @@ const xeniumCellsWorkerBuildOptions = {
   sourcemap: true,
   format: 'esm',
   plugins: [patchHyparquetEncoding()],
+  minify: !isWatch,
 };
 
 const xeniumTileWorkerBuildOptions = {
@@ -129,6 +130,7 @@ const xeniumTileWorkerBuildOptions = {
   target: 'es2020',
   sourcemap: true,
   format: 'esm',
+  minify: !isWatch,
 };
 
 // Barcode scanner worker, fetched only once scanning is switched on.
@@ -153,6 +155,7 @@ const decodeWorkerBuildOptions = {
   target: 'es2020',
   sourcemap: true,
   format: 'esm',
+  minify: !isWatch,
 };
 
 const pngDecodeWorkerBuildOptions = {
@@ -163,6 +166,7 @@ const pngDecodeWorkerBuildOptions = {
   target: 'es2020',
   sourcemap: true,
   format: 'esm',
+  minify: !isWatch,
 };
 
 const layeredDecodeWorkerBuildOptions = {
@@ -173,6 +177,7 @@ const layeredDecodeWorkerBuildOptions = {
   target: 'es2020',
   sourcemap: true,
   format: 'esm',
+  minify: !isWatch,
 };
 
 const layeredPreviewFallbackBuildOptions = {
@@ -183,6 +188,7 @@ const layeredPreviewFallbackBuildOptions = {
   target: 'es2020',
   sourcemap: true,
   format: 'esm',
+  minify: !isWatch,
 };
 
 const layerDocumentWriterBuildOptions = {
@@ -193,6 +199,7 @@ const layerDocumentWriterBuildOptions = {
   target: 'es2020',
   sourcemap: true,
   format: 'esm',
+  minify: !isWatch,
 };
 
 const imagejRoiBuildOptions = {
@@ -203,6 +210,7 @@ const imagejRoiBuildOptions = {
   target: 'es2020',
   sourcemap: true,
   format: 'esm',
+  minify: !isWatch,
 };
 
 // Pool member for parallel TIFF strip decoding. Bundled separately (rather than
@@ -216,6 +224,7 @@ const stripDecodeWorkerBuildOptions = {
   target: 'es2020',
   sourcemap: true,
   format: 'esm',
+  minify: !isWatch,
 };
 
 const fastRawWorkerBuildOptions = {
@@ -228,6 +237,7 @@ const fastRawWorkerBuildOptions = {
   target: 'es2020',
   sourcemap: true,
   format: 'iife',
+  minify: !isWatch,
 };
 
 // Dedicated editable-layer compositor worker. Keeping this separate from the
@@ -246,6 +256,7 @@ const layerCompositorWorkerBuildOptions = {
   format: 'iife',
   supported: { 'import-meta': false },
   logOverride: { 'empty-import-meta': 'silent' },
+  minify: !isWatch,
 };
 
 // Build the comparison panel webview script (classic script, no imports/exports).
@@ -259,6 +270,7 @@ const comparisonPanelBuildOptions = {
   target: 'es2020',
   sourcemap: true,
   format: 'iife',
+  minify: !isWatch,
 };
 
 // Compile each media module individually (no bundling) to out/media/ so

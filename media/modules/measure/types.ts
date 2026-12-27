@@ -173,6 +173,8 @@ export interface MeasurementSource {
 	data?: ArrayLike<number>;
 	planar?: ArrayLike<number>[];
 	isFloat: boolean;
+	/** The source sample type; `isFloat` can describe a Float32Array carrier. */
+	sourceNumericType?: string;
 	/** Nominal maximum of the sample type (255, 65535, 1.0, …). */
 	typeMax: number;
 	typeMin?: number;

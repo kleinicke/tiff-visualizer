@@ -1,0 +1,32 @@
+{
+ "small 8-bit TIFF": {
+  "baselineMs": 75
+ },
+ "2048x2048 uint16 TIFF": {
+  "baselineMs": 495
+ },
+ "2048x2048 float32 TIFF": {
+  "baselineMs": 516
+ },
+ "Radiance HDR 1600x1280": {
+  "baselineMs": 429
+ },
+ "OpenEXR ZIP float32": {
+  "baselineMs": 433
+ },
+ "PNG 8-bit": {
+  "baselineMs": 32
+ },
+ "JPEG XL (separate module)": {
+  "baselineMs": 359
+ },
+ "JPEG 2000 (codec module)": {
+  "baselineMs": 340
+ },
+ "DICOM": {
+  "baselineMs": 384
+ },
+ "NumPy float32": {
+  "baselineMs": 330
+ }
+}

@@ -3,7 +3,7 @@ import { imageRaster, type ActiveImage, type DecodedSnapshot } from './active-im
 import { NormalizationHelper, ImageRenderer, ImageStatsCalculator } from './normalization-helper.js';
 import type { HdrPlan } from './hdr-plan.js';
 import { resolveNanColor } from './nan-color.js';
-import { DecodeWorkerClient } from './decode-worker-client.js';
+import { DecodeWorkerClient, type DecodeWorkerLike } from './decode-worker-client.js';
 import { WebGL2FloatRenderer } from './webgl2-float-renderer.js';
 import { decodeHdrParallel, prewarmStripPool, type HdrSamples } from './strip-parallel-decode.js';
 import { getWasmModule, getWasmModuleSync } from './tiff-wasm-wrapper.js';
@@ -20,6 +20,15 @@ type VsCodeApi = { postMessage: (msg: any) => any };
 
 /** Avoid loading page WASM for small standalone files. Highly compressed images can still be large. */
 const PARALLEL_HDR_MIN_BYTES = 1024 * 1024;
+
+/**
+ * The scanline walk copied the whole file into the worker's WebAssembly heap,
+ * which never shrinks. Past the decode worker's own retirement size, replace
+ * the worker rather than keep that heap for the session.
+ */
+function retireAfterLargePlan(worker: DecodeWorkerLike | null | undefined, source: ArrayBuffer): void {
+    if (source.byteLength >= 64 * 1024 * 1024) { worker?.retireAfterDecode?.(); }
+}
 
 /**
  * HDR (Radiance RGBE) Processor for TIFF Visualizer.
@@ -113,6 +122,7 @@ export class HdrProcessor {
                 PerfTrace.detail(timing.name, timing.durationMs);
             }
             prewarmStripPool();
+            retireAfterLargePlan(this.decodeWorker, speculative.sourceBuffer);
             parsed = await this._decodeParallelOrWhole(speculative.sourceBuffer, src, loadSignal, speculative.result.hdrPlan);
         } else if (speculative?.ok) {
             parsed = speculative.result;
@@ -124,7 +134,7 @@ export class HdrProcessor {
             // Without a bootstrap decode (the standalone viewer, or no speculation),
             // large files still go to the scanline pool; the pool applies its own size gates.
             parsed = buffer.byteLength >= PARALLEL_HDR_MIN_BYTES
-                ? await this._decodeParallelOrWhole(buffer, src, loadSignal)
+                ? await this._planInWorkerThenDecode(buffer, src, loadSignal)
                 : await DecodeWorkerClient.decodeWithFallback(
                     this.decodeWorker, 'hdr', buffer, src, loadSignal, (b: ArrayBuffer) => parseHdr(b));
         }
@@ -161,6 +171,35 @@ export class HdrProcessor {
             this.vscode.postMessage({ type: 'refresh-status' });
         }
         return { canvas, imageData };
+    }
+
+    /**
+     * Walk the scanlines in the decode worker, as the bootstrap decode does.
+     * The walk copies the whole file into a WebAssembly heap, and the page's
+     * own heap never shrinks: planning here would keep a file-sized block of
+     * memory for the rest of the session. A worker that planned a large file
+     * is retired afterwards for the same reason. A worker that judges the image too small for the pool
+     * decodes it whole; without a worker the page plans it as before.
+     */
+    async _planInWorkerThenDecode(buffer: ArrayBuffer, src: string, loadSignal: AbortSignal | undefined): Promise<any> {
+        const worker = this.decodeWorker;
+        if (worker && !worker.canDecode('hdr')) { await worker.whenBooting?.(); }
+        const pending = worker?.decode('hdr', buffer, { preferParallelHdr: true, returnSource: true });
+        if (!pending) { return this._decodeParallelOrWhole(buffer, src, loadSignal); }
+        const response = await pending;
+        if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
+        if (response?.ok && !response.result?.deferToParallelHdr) { return response.result; }
+        const source = response?.sourceBuffer instanceof ArrayBuffer && response.sourceBuffer.byteLength ? response.sourceBuffer
+            : response?.buffer instanceof ArrayBuffer && response.buffer.byteLength ? response.buffer
+                : await DecodeWorkerClient.fetchArrayBuffer(src, loadSignal, 'hdr');
+        const plan: HdrPlan | undefined = response?.ok ? response.result.hdrPlan ?? undefined : undefined;
+        if (!plan) {
+            return DecodeWorkerClient.decodeWithFallback(worker, 'hdr', source, src, loadSignal, (b: ArrayBuffer) => parseHdr(b));
+        }
+        for (const timing of response.result.decodeTimings ?? []) { PerfTrace.detail(timing.name, timing.durationMs); }
+        retireAfterLargePlan(worker, source);
+        prewarmStripPool();
+        return this._decodeParallelOrWhole(source, src, loadSignal, plan);
     }
 
     /**

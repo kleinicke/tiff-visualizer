@@ -20,6 +20,18 @@ async function main() {
   nav.openFile(cache('b'));
   assert.equal(nav.restore('a').cacheKey, 'a');
   assert.deepEqual(restored, ['a']);
+  {
+    // A miss releases the candidate rather than holding a second decoded
+    // image until the next switch; the outgoing file stays cached.
+    const misses = new ImageNavigation({ cancelWorkers() {}, resetFile() {}, setSignal() {} });
+    misses.openFile(cache('x'));
+    misses.openFile(cache('y'));
+    assert.equal(misses.restore('z'), null);
+    assert.equal(misses.candidate, null, 'a missed candidate is released');
+    assert.equal(misses.previous.cacheKey, 'y', 'the file just left stays cached');
+    misses.openFile(cache('z'));
+    assert.equal(misses.restore('y').cacheKey, 'y', 'switching back still restores the previous file');
+  }
   const cancelledBeforePlane = cancellations;
   const resetBeforePlane = resets;
   nav.changePlane();

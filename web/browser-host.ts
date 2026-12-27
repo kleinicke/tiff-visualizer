@@ -3,10 +3,10 @@ import { extensionOf, resolveFormat } from '../media/modules/format-registry.js'
 import { sourceNameFromPath } from '../shared/cell-paths';
 import { parseAutomationRequest, type HostToViewerMessage, type ViewerToHostMessage } from '../shared/viewer-protocol';
 import { defaultDisplaySettings, numpyRangeModes, setDisplayMode, type DisplaySettings } from '../shared/display-settings';
-import { startSelectedTiff, STREAMED_TIFF_MIN_BYTES } from '../media/modules/selected-file.js';
+import { startSelectedSource, startSelectedTiff, STREAMED_TIFF_MIN_BYTES } from '../media/modules/selected-file.js';
 import { sharedTiffModule } from '../media/modules/shared-tiff-module.js';
 import { installPythonHost } from './python-host';
-import { flushSync, mount } from 'svelte';
+import { flushSync, hydrate, mount } from 'svelte';
 import App from './App.svelte';
 import JetBrainsApp from './JetBrainsApp.svelte';
 import DisplayForm from './DisplayForm.svelte';
@@ -71,7 +71,14 @@ if (embeddedIde) document.documentElement.classList.add('jetbrains-host');
 const comparePane = !embeddedIde && window.parent !== window
   && new URLSearchParams(location.search).get('pane') === 'compare';
 if (comparePane) document.documentElement.classList.add('web-compare-pane');
-flushSync(() => mount(embeddedIde ? JetBrainsApp : App, { target: document.body }));
+// The website build ships App's markup prerendered (scripts/build-web.mjs) so
+// it paints before this script runs; hydrate that markup instead of replacing it.
+if (embeddedIde || document.body.dataset.prerendered !== 'app') {
+  document.body.querySelectorAll(':scope > :not(script)').forEach(node => node.remove());
+  flushSync(() => mount(embeddedIde ? JetBrainsApp : App, { target: document.body }));
+} else {
+  flushSync(() => hydrate(App, { target: document.body }));
+}
 const toolbar = document.querySelector<HTMLElement>('.web-toolbar')!;
 const toolbarObserver = new ResizeObserver(() => {
   document.documentElement.style.setProperty('--web-toolbar-bottom', `${Math.max(0, toolbar.getBoundingClientRect().bottom) + 12}px`);
@@ -748,6 +755,8 @@ async function openSelectedFile(): Promise<void> {
   if (formatHint === 'tiff') {
     void sharedTiffModule();
     startSelectedTiff(url, size, sourceETag);
+  } else {
+    startSelectedSource(url, size, formatHint, sourceETag);
   }
   await ready;
   openEntries([{ name, size, url, resourceUri: name, ownsObjectUrl: false,
@@ -901,7 +910,7 @@ async function answerCellBrowse(requestId: number): Promise<void> {
   const file = await new Promise<File | null>(resolve => {
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = '.parquet,.tif,.tiff,.csv,.tsv';
+    input.accept = '.parquet,.tif,.tiff,.geotiff,.csv,.tsv';
     input.addEventListener('change', () => resolve(input.files?.[0] ?? null), { once: true });
     input.addEventListener('cancel', () => resolve(null), { once: true });
     input.click();
@@ -1067,7 +1076,7 @@ async function openUrl(rawUrl: string): Promise<void> {
     window.clearTimeout(probeTimeout);
   }
 
-  const suffixSaysTiff = /\.(?:tif|tiff|tf2|tf8|btf)$/i.test(parsed.pathname);
+  const suffixSaysTiff = /\.(?:tif|tiff|tf2|tf8|btf|geotiff)$/i.test(parsed.pathname);
   if (supportsRanges !== false && (detected?.hint === 'tiff' || (!detected && suffixSaysTiff))) {
     showToast(`Opening ${name}…`);
     openEntries([{
@@ -1817,3 +1826,13 @@ if (!embeddedIde) document.addEventListener('DOMContentLoaded', () => installPyt
     return {...result, file:files[fileIndex]?.name, index:fileIndex, count:files.length, format:currentFormatInfo, stats:currentStats};
   },
 }));
+
+// The website: compile the shared image decoder while the visitor chooses a
+// file, so the first open does not wait for its 2 MB download. Every format
+// that decodes in a worker uses it (`sharedTiffModule`), not only TIFF.
+// Embedded IDEs start it as soon as the selected file's header is known.
+if (!embeddedIde) {
+  const warmDecoder = () => void sharedTiffModule();
+  if (typeof requestIdleCallback === 'function') requestIdleCallback(warmDecoder, { timeout: 3000 });
+  else setTimeout(warmDecoder, 1000);
+}

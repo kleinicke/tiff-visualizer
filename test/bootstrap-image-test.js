@@ -47,7 +47,13 @@ async function main() {
 		removeAttribute(name) { delete this[name]; }
 	};
 	document.createElement = () => ({ classList: { add() {} }, getContext: () => ({}) });
+	// A JPEG's frame header is read first; a baseline header keeps the native path.
+	const nativeFetch = globalThis.fetch;
+	globalThis.fetch = async () => new Response(new Uint8Array([0xff, 0xd8, 0xff, 0xd9]));
 	const jpeg = processor.load('https://webview.invalid/sample.jpg');
+	for (let turn = 0; turn < 100 && !loading; turn++) { await new Promise(resolve => setTimeout(resolve, 0)); }
+	globalThis.fetch = nativeFetch;
+	assert.ok(loading, 'the native image load started');
 	next.abort();
 	loading.dispatchEvent(new Event('load'));
 	await assert.rejects(jpeg, { name: 'AbortError' });

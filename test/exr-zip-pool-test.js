@@ -32,6 +32,13 @@ class BrowserWorker {
  removeEventListener(_type, callback) { this.listeners.delete(callback); }
  terminate() { this.worker.terminate(); }
 }
+/** The blocks at `offsets`, joined as a plan without offsets carries them. */
+function joinBlocks(file, offsets, counts) {
+ assert.equal(offsets.length, counts.length, 'every block has an offset in the file');
+ const joined = new Uint8Array(counts.reduce((sum, count) => sum + count, 0));
+ for (let i = 0, at = 0; i < counts.length; at += counts[i], i++) joined.set(file.subarray(offsets[i], offsets[i] + counts[i]), at);
+ return joined;
+}
 async function main() {
  global.Worker = BrowserWorker;
  global.fetch = async url => String(url).endsWith('stripDecodeWorker.bundle.js')
@@ -46,16 +53,28 @@ async function main() {
  const bytes = new Uint8Array(fs.readFileSync(file));
  const plan = wasm.exr_zip_f32_plan(bytes);
  assert.ok(plan, `${file}: not eligible for the EXR ZIP pool`);
- const decoded = await decodeExrZipBlocks({
+ // The planner locates the blocks in the file instead of copying them.
+ const fileOffsets = plan.offsets;
+ assert.equal(fileOffsets.length, plan.counts.length, `${file}: block offsets in the file`);
+ assert.equal(plan.take_compressed().length, 0, `${file}: blocks were copied although their offsets are known`);
+ const blockPlan = {
   width: plan.width,
   height: plan.height,
   dataY: plan.data_y,
   counts: plan.counts,
   yCoordinates: plan.y_coordinates,
-  compressed: plan.take_compressed(),
- });
+  compressed: new Uint8Array(bytes),
+  offsets: fileOffsets,
+ };
+ const decoded = await decodeExrZipBlocks(blockPlan);
+ assert.equal(blockPlan.compressed.length, 0, `${file}: the plan still holds the file after dispatch`);
+ // A layout the planner cannot describe by offsets joins the blocks instead.
+ const joinedPlan = { ...blockPlan, compressed: joinBlocks(bytes, fileOffsets, plan.counts), offsets: undefined };
  plan.free();
  assert.ok(decoded, `${file}: pool declined the plan`);
+ const decodedJoined = await decodeExrZipBlocks(joinedPlan);
+ assert.ok(decodedJoined && Buffer.from(decodedJoined.data.buffer).equals(Buffer.from(decoded.data.buffer)),
+  `${file}: joined blocks decode differently from blocks read in place`);
  assert.ok(decoded.workers >= 2, `${file}: decoded on ${decoded.workers} worker(s)`);
 
  const reference = wasm.decode_exr_fast(bytes);
@@ -87,17 +106,23 @@ async function main() {
   const selection = multiPlan.selection;
   const displayed = Array.from(multiPlan.displayed_names);
   const width = multiPlan.width, height = multiPlan.height, dataY = multiPlan.data_y;
-  const counts = multiPlan.counts, yCoordinates = multiPlan.y_coordinates, compressed = multiPlan.take_compressed();
+  const counts = multiPlan.counts, yCoordinates = multiPlan.y_coordinates;
+  const compressed = joinBlocks(multi, multiPlan.offsets, counts);
   multiPlan.free();
   const whole = wasm.decode_exr_fast(multi);
   const wholeData = whole.take_data_as_f32();
   const multiReference = {
    channels: whole.channels, min: whole.data_min, max: whole.data_max,
    names: whole.channel_names_csv.split(','), displayed: whole.displayed_channels_csv.split(','),
+   dataType: whole.data_type,
   };
   whole.free();
   assert.deepEqual(channelNames, multiReference.names, `${multiFile}: channel names`);
   assert.deepEqual(displayed, multiReference.displayed, `${multiFile}: displayed channels`);
+  // Samples are f32 either way; the type names the displayed channels' source precision.
+  const halfShown = Array.from(selection).filter(index => index >= 0).every(index => kinds[index] === 1);
+  assert.equal(multiReference.dataType, halfShown ? 1016 : 1015, `${multiFile}: reported precision`);
+  assert.equal(halfShown, multiFile.includes('half'), `${multiFile}: fixture precision`);
   assert.equal(selection.length, multiReference.channels, `${multiFile}: displayed channel count`);
   const offsets = [];
   for (let i = 0, at = 0; i < counts.length; i++) { offsets.push(at); at += counts[i]; }
@@ -120,6 +145,22 @@ async function main() {
    `${multiFile}: selected samples differ from the whole-file decode`);
   assert.ok(Object.is(rangeMin, multiReference.min) && Object.is(rangeMax, multiReference.max),
    `${multiFile}: range ${rangeMin}..${rangeMax}, whole-file ${multiReference.min}..${multiReference.max}`);
+  // One pool worker given the whole image decodes it in several row chunks
+  // into one output; the result must not depend on where the chunks fall.
+  const allRows = Uint32Array.from(yCoordinates, y => Math.min(16, height - (y - dataY)));
+  const worker = new BrowserWorker();
+  await new Promise(resolve => { worker.onmessage = resolve; worker.postMessage({ type: 'init', tiffWasmModule: module }); });
+  const chunked = await new Promise((resolve, reject) => {
+   worker.onmessage = event => event.data.error ? reject(new Error(event.data.error)) : resolve(event.data);
+   const blob = compressed.slice();
+   worker.postMessage({ id: 1, kind: 'exr-zip', blob: blob.buffer, counts: counts.slice().buffer, rows: allRows.buffer, width,
+    kinds: Array.from(kinds), selection: Array.from(selection) }, [blob.buffer]);
+  });
+  assert.ok(height > 64 * 2, `${multiFile}: too short to span several chunks`);
+  assert.ok(Buffer.from(chunked.samples.buffer).equals(Buffer.from(wholeData.buffer, wholeData.byteOffset, wholeData.byteLength)),
+   `${multiFile}: a chunked worker range differs from the whole-file decode`);
+  assert.ok(Object.is(chunked.min, multiReference.min) && Object.is(chunked.max, multiReference.max),
+   `${multiFile}: chunked range ${chunked.min}..${chunked.max}`);
   multiSummaries.push(`${displayed.join('')} of ${channelNames.join('')}`);
  }
 
