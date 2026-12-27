@@ -310,6 +310,26 @@ fn plain_samples(decoded: &DecodedJpegXrPixels) -> Result<Samples, DecodeError> 
     })
 }
 
+/// The sample to paint white in a picture that stores linear light, where 1.0
+/// is only the darkest white a screen may have (80 nits in a Windows
+/// screenshot): the brightest colour of 99 pixels in 100, never below 1.0.
+fn hdr_white(samples: &[f32], channels: usize) -> f64 {
+    const PIXELS: usize = 1 << 20;
+    let step = (samples.len() / channels).div_ceil(PIXELS).max(1);
+    let mut brightest: Vec<f32> = samples
+        .chunks_exact(channels)
+        .step_by(step)
+        .map(|pixel| pixel[..3].iter().copied().fold(f32::NEG_INFINITY, f32::max))
+        .filter(|value| value.is_finite())
+        .collect();
+    if brightest.is_empty() {
+        return 1.0;
+    }
+    let rank = (brightest.len() - 1) * 99 / 100;
+    let (_, white, _) = brightest.select_nth_unstable_by(rank, f32::total_cmp);
+    (f64::from(*white) * 100.0).ceil().max(100.0) / 100.0
+}
+
 pub(crate) fn decode_jpegxr_impl(data: &[u8]) -> Result<ScientificParsed, DecodeError> {
     let decoded = decode_jpegxr_pixels(data, "JPEG XR")?;
     let (width, height, format) = (decoded.width, decoded.height, decoded.format);
@@ -355,6 +375,15 @@ pub(crate) fn decode_jpegxr_impl(data: &[u8]) -> Result<ScientificParsed, Decode
     }
     if format.premultiplied_alpha() {
         metadata.push(("premultipliedAlpha".to_string(), JsonValue::Bool(true)));
+    }
+    if samples.format == 3
+        && samples.channels >= 3
+        && format.interpretation() != jpegxr::PixelInterpretation::NChannel
+    {
+        metadata.push((
+            "hdrWhite".to_string(),
+            JsonValue::Num(hdr_white(&samples.data, samples.channels as usize)),
+        ));
     }
     // The last of four measured channels is no opacity.
     if format.interpretation() == jpegxr::PixelInterpretation::NChannel {

@@ -15,6 +15,7 @@ import type { SettingsManager } from './settings-manager.js';
 import type { DeferredRenderOptions } from './types.js';
 import type { ScientificDecodedImage } from './types.js';
 import type { TagEntry } from './tiff-tag-utils.js';
+import { pictureFormat } from '../../shared/display-settings.js';
 import { autoRanges, type AutoRange } from './auto-ranges.js';
 
 /** The attributes a decoder reports with a plane: `[{ group, entries: [[name, value]] }]`. */
@@ -174,7 +175,7 @@ export class ScientificArrayProcessor extends PfmProcessor {
           ...(typeof uptake?.factor === 'number' ? { uptakeFactor: uptake.factor } : {}),
           ...(typeof paddingMin === 'number' && paddingMin === paddingMax ? { nodataValue: paddingMin } : {}),
           // Every sample type is drawn through the float path; see _toImageDataFloat.
-          display: this._lastRaw ? { channels: this._lastRaw.channels, isFloat: true, inverted: !!this._displayMirror(this.numericDomain.typeMin, this.numericDomain.typeMax), gammaMax: this._cameraMaximum() } : undefined,
+          display: this._lastRaw ? { channels: this._lastRaw.channels, isFloat: true, inverted: !!this._displayMirror(this.numericDomain.typeMin, this.numericDomain.typeMax), gammaMax: this._gammaMaximum() } : undefined,
           ...(this._labels ? { labels: imageRaster({ ...this._lastRaw!, data: this._labels, channels: 1 }, { isFloat: false, typeMax: 65535, sourceNumericType: 'uint16' }) } : {}),
           raster: imageRaster(this._lastRaw && { ...this._lastRaw, data: this._labels ? this._lastRaw.data : this._lastRaw.exactData ?? this._lastRaw.data }, { isFloat: true, typeMax: this.numericDomain.typeMax, sourceNumericType: this.numericDomain.sourceNumericType }),
           readPixel: (x, y, width, height) => this.getColorAtPixel(x, y, width, height), pixelDisplay: 'float', cfaPattern: this.metadata.cfaPattern };
@@ -508,11 +509,13 @@ export class ScientificArrayProcessor extends PfmProcessor {
 				sampleFormat: this.numericDomain.sampleFormat,
 				typeMin: this.numericDomain.typeMin,
 				typeMax: this.numericDomain.typeMax,
-				gammaMax: this._cameraMaximum(),
+				gammaMax: this._gammaMaximum(),
 				sourceNumericType: this.numericDomain.sourceNumericType,
 				floatCarrier: true,
 				formatLabel: this.config.formatLabel,
-				formatType: this.config.formatTypeFor?.(this.numericDomain) ?? this.config.formatType,
+				formatType: this.config.formatTypeFor?.(this.numericDomain) ?? pictureFormat(this.config.formatType, {
+					...this.numericDomain, channels: metadata.extraSamplesAreAlpha === false ? 1 : decoded.channels, hdrWhite: metadata.hdrWhite,
+				}),
 				isInitialLoad: this._isInitialLoad,
 				...metadata,
 			},
@@ -537,6 +540,11 @@ export class ScientificArrayProcessor extends PfmProcessor {
 		if (!this._lastRaw) { return null; }
 		const { width, height, data, channels } = this._lastRaw;
 		return this._toImageDataFloat(data, width, height, channels, this._withNumericDomain(renderOptions));
+	}
+
+	/** The white of gamma mode where it is not the largest value of the sample type. */
+	_gammaMaximum(): number | undefined {
+		return typeof this.metadata.hdrWhite === 'number' ? this.metadata.hdrWhite : this._cameraMaximum();
 	}
 
 	/**
@@ -565,7 +573,8 @@ export class ScientificArrayProcessor extends PfmProcessor {
 		return {
 			...renderOptions,
 			typeMin: this.numericDomain.typeMin,
-			typeMax: (this.settingsManager.settings.normalization?.gammaMode && this._cameraMaximum()) || this.numericDomain.typeMax,
+			typeMax: this.numericDomain.typeMax,
+			gammaMax: this._gammaMaximum(),
 			// A band beyond the colours is opacity only if the file says so.
 			...(typeof this.metadata.extraSamplesAreAlpha === 'boolean'
 				? { extraSamplesAreAlpha: this.metadata.extraSamplesAreAlpha } : {}),

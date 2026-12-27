@@ -159,6 +159,7 @@ export class PfmProcessor {
         const isGammaMode = settings.normalization?.gammaMode || false;
         const typeMin = renderOptions.typeMin ?? 0;
         const typeMax = renderOptions.typeMax ?? 1;
+        const gammaMax = isGammaMode ? renderOptions.gammaMax : undefined;
 
         // Calculate lazily only if the user selects a stats-based mode. The
         // calculator uses the shared Rust/WASM statistics kernel when ready.
@@ -219,7 +220,7 @@ export class PfmProcessor {
                 min: (stats && Number.isFinite(stats.min)) ? stats.min : 0,
                 max: (stats && Number.isFinite(stats.max)) ? stats.max : 1,
                 typeMin,
-                typeMax,
+                typeMax: gammaMax ?? typeMax,
                 alphaMax,
                 settings,
                 nanColor,
@@ -236,11 +237,12 @@ export class PfmProcessor {
         if (mirror && channels === 1) { data = mirrorSamples(data, channels, mirror.pivot); }
 
         // Use centralized ImageRenderer
-        const options: { nanColor: { r: number, g: number, b: number }, collectHistogram: boolean, typeMin: number, typeMax: number, extraSamplesAreAlpha?: boolean, renderHistogramResult?: any } = {
+        const options: { nanColor: { r: number, g: number, b: number }, collectHistogram: boolean, typeMin: number, typeMax: number, gammaMax?: number, extraSamplesAreAlpha?: boolean, renderHistogramResult?: any } = {
             nanColor,
             collectHistogram,
             typeMin,
             typeMax,
+            gammaMax,
             extraSamplesAreAlpha,
         };
         const imageData = ImageRenderer.render(
