@@ -24,6 +24,10 @@ can be compared sample for sample:
 - synthetic-cube-dither.fits.fz: a 16 x 12 x 4 float32 cube quantized with
   SUBTRACTIVE_DITHER_1 in tiles three planes deep; astropy's decode is
   synthetic-cube-dither-decompressed.fits.
+- synthetic-ramp-rice-float.fits.fz: a 40 x 24 float32 ramp (each row
+  1 to 40) under RICE_1 with quantize_level 0, in 40 x 12 tiles. astropy
+  stores such integer-valued floats as Rice integers without ZSCALE, and
+  each row start is a jump whose unary code runs past 32 zero bits.
 """
 import warnings
 from pathlib import Path
@@ -87,6 +91,10 @@ def main():
     mask[20, 44] = 4096
     write_expected("synthetic-mask-plio", compressed(mask, compression_type="PLIO_1"))
     write_cubes()
+
+    ramp = np.tile(np.arange(1, 41, dtype=np.float32), (24, 1))
+    compressed(ramp, compression_type="RICE_1", quantize_level=0, tile_shape=(12, 40)).writeto(
+        OUT / "synthetic-ramp-rice-float.fits.fz", overwrite=True)
 
 
 def write_cubes():

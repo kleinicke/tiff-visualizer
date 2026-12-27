@@ -1,6 +1,6 @@
 "use strict";
 
-export type TiffSampleView = Uint8Array | Uint16Array | Float32Array;
+export type TiffSampleView = Uint8Array | Uint16Array | Float32Array | Int32Array | Uint32Array | Float64Array;
 
 /**
  * Put one decoded source-row range into its final TIFF-orientation layout.

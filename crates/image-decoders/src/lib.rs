@@ -127,6 +127,11 @@ pub struct TiffResult {
     // Float representation used by the webview render pipeline. For float TIFFs
     // this avoids converting decoded f32 pixels to bytes and back again.
     data_f32: Vec<f32>,
+    // The stored little-endian samples (int32, uint32 or float64), kept only
+    // when the f32 carrier rounds at least one of them, so pixel readouts can
+    // report the exact value. Integer samples move here from `data` in
+    // `take_data_as_f32`; float64 samples are kept by the decoder.
+    exact: Vec<u8>,
     // Computed statistics
     min_value: f64,
     max_value: f64,
@@ -607,6 +612,42 @@ pub(crate) fn exact_if_rounded(exact: Vec<f64>, carrier: &[f32]) -> Vec<f64> {
     } else {
         Vec::new()
     }
+}
+
+/// Whether f32 rounds any of the little-endian 32-bit integer `bytes`
+/// that `carrier` holds converted, one value per four bytes.
+#[allow(clippy::cast_possible_truncation)] // f32 -> i64 of an integer value
+fn integer_samples_round(bytes: &[u8], signed: bool, carrier: &[f32]) -> bool {
+    let (words, _) = bytes.as_chunks::<4>();
+    words.len() == carrier.len()
+        && words.iter().zip(carrier).any(|(word, &value)| {
+            let exact = if signed {
+                i64::from(i32::from_le_bytes(*word))
+            } else {
+                i64::from(u32::from_le_bytes(*word))
+            };
+            value as i64 != exact
+        })
+}
+
+/// The little-endian bytes of `samples` when float32 rounds at least one of
+/// them (NaN aside), as `exact_if_rounded` decides; otherwise nothing.
+#[cfg(feature = "tiff")]
+#[allow(clippy::float_cmp)] // whether the f32 value is exactly the stored one
+pub(crate) fn f64_bytes_if_rounded(samples: &[f64], carrier: &[f32]) -> Vec<u8> {
+    let rounded = samples.len() == carrier.len()
+        && samples
+            .iter()
+            .zip(carrier)
+            .any(|(&e, &c)| !(e.is_nan() && c.is_nan()) && f64::from(c) != e);
+    if !rounded {
+        return Vec::new();
+    }
+    let mut bytes = Vec::with_capacity(samples.len() * 8);
+    for value in samples {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    bytes
 }
 
 /// Small, format-neutral result used when a container (currently DICOM)
@@ -1174,7 +1215,30 @@ impl TiffResult {
         if !self.data_f32.is_empty() {
             return mem::take(&mut self.data_f32);
         }
-        self.get_data_as_f32()
+        let values = self.get_data_as_f32();
+        // 32-bit integers above 2^24 do not survive f32. Their stored bytes
+        // move (not copy) to `exact` for readouts; nothing is kept otherwise.
+        if matches!(self.sample_format, 1 | 2)
+            && (25..=32).contains(&self.bits_per_sample)
+            && integer_samples_round(&self.data, self.sample_format == 2, &values)
+        {
+            self.exact = mem::take(&mut self.data);
+        }
+        values
+    }
+
+    /// Whether [`TiffResult::take_exact_bytes`] holds the stored samples.
+    /// Integer samples are only known after `take_data_as_f32`.
+    #[must_use]
+    pub fn has_exact(&self) -> bool {
+        !self.exact.is_empty()
+    }
+
+    /// Moves the stored samples out as little-endian bytes: int32 or uint32
+    /// (by `sample_format`) or float64, in the carrier's layout. Empty when
+    /// the f32 carrier already holds every sample exactly, or once taken.
+    pub fn take_exact_bytes(&mut self) -> Vec<u8> {
+        mem::take(&mut self.exact)
     }
 
     /// Move the compact unsigned carrier out without widening every sample to
@@ -1399,6 +1463,7 @@ fn tiff_preview_shell(data: &[u8], source: &PreviewSource) -> Result<TiffResult,
         direct_decode: false,
         data: Vec::new(),
         data_f32: Vec::new(),
+        exact: Vec::new(),
         min_value: f64::INFINITY,
         max_value: f64::NEG_INFINITY,
         timing_metadata_ms: 0.0,
@@ -2729,10 +2794,67 @@ pub fn decode_tiff_float_strip_range_with_range(
     counts: &[u32],
     first_strip: u32,
     plan: &TiffFloatStripPlan,
-) -> Result<(Vec<f32>, f64, f64), DecodeError> {
-    let samples = decode_tiff_float_strip_range(blob, counts, first_strip, plan)?;
+) -> Result<FloatStripRange, DecodeError> {
+    let inner = inner_plan(plan);
+    let raster = formats::tiff::strips::decode_unit_range(blob, counts, first_strip, &inner)?;
+    let raster = if plan.photometric_interpretation == 5 {
+        formats::tiff::convert_cmyk_u8_to_rgb(raster, plan.channels).0
+    } else {
+        raster
+    };
+    let samples = formats::tiff::strips::strip_bytes_to_f32(&raster, &inner);
     let (min, max, _) = pipeline::stats::finite_range_mono_f32(&samples);
-    Ok((samples, f64::from(min), f64::from(max)))
+    let exact = strip_exact_bytes(raster, plan, &samples);
+    Ok(FloatStripRange {
+        samples,
+        min: f64::from(min),
+        max: f64::from(max),
+        exact,
+    })
+}
+
+/// A strip range converted to the f32 carrier.
+#[cfg(feature = "tiff")]
+pub struct FloatStripRange {
+    pub samples: Vec<f32>,
+    /// Finite range of `samples`, `(inf, -inf)` when there is none.
+    pub min: f64,
+    pub max: f64,
+    /// The stored samples when f32 rounds one of them, in the layout of
+    /// `samples`, as [`TiffResult::take_exact_bytes`] gives them.
+    pub exact: Vec<u8>,
+}
+
+/// The range's int32, uint32 or float64 samples as little-endian bytes when
+/// the f32 `carrier` rounds at least one of them (NaN aside); otherwise
+/// nothing. Takes the decoded raster, so keeping it costs no copy.
+#[cfg(feature = "tiff")]
+#[allow(clippy::float_cmp)] // whether the f32 value is exactly the stored one
+fn strip_exact_bytes(mut raster: Vec<u8>, plan: &TiffFloatStripPlan, carrier: &[f32]) -> Vec<u8> {
+    let wide_integer = matches!(plan.sample_format, 1 | 2) && plan.bits_per_sample == 32;
+    let float64 = plan.sample_format == 3 && plan.bits_per_sample == 64;
+    if !(wide_integer || float64) {
+        return Vec::new();
+    }
+    // Predictor 3 already yields little-endian samples.
+    if plan.predictor != 3 && !plan.little_endian {
+        swap_sample_bytes(&mut raster, (plan.bits_per_sample / 8) as usize);
+    }
+    let rounded = if wide_integer {
+        integer_samples_round(&raster, plan.sample_format == 2, carrier)
+    } else {
+        let (words, _) = raster.as_chunks::<8>();
+        words.len() == carrier.len()
+            && words.iter().zip(carrier).any(|(word, &value)| {
+                let stored = f64::from_le_bytes(*word);
+                !(stored.is_nan() && value.is_nan()) && f64::from(value) != stored
+            })
+    };
+    if rounded {
+        raster
+    } else {
+        Vec::new()
+    }
 }
 
 /// The internal plan carries the geometry; the public one is the wire form.

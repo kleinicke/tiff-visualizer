@@ -220,6 +220,7 @@ async function main() {
 	// routing quietly stopped being exercised.
 	if (codecMod) {
 		assert.deepStrictEqual([...heavyCodecCases].sort().join('\n'), [
+			'dicom-fixture-synthetic-ct-htj2k-dcm:JPEG 2000',
 			'dicom-fixture-synthetic-ct-jpeg2000-dcm:JPEG 2000',
 			'dicom-fixture-synthetic-ct-jpeglossless-dcm:JPEG-LS',
 			// Predictor 6, whose rounding the vendored decoder now follows.

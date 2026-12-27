@@ -4,6 +4,7 @@ import { ImageRenderer, ImageStatsCalculator, NormalizationHelper } from './norm
 import type { DecodedLayeredPreview, LayeredDocumentFormat, LayeredDocumentSummary, LayeredPixelArray } from './layered-document.js';
 import type { DeferredRenderOptions } from './types.js';
 import { PerfTrace } from './perf-trace.js';
+import { planPsdLayerSection, readPsdLayerSection, readPsdLayerSectionBuffer } from './psd-layer-section.js';
 
 type VsCodeApi = { postMessage: (msg: any) => any };
 
@@ -229,15 +230,24 @@ export class LayeredPreviewProcessor {
 		const token = ++this._deferredDecodeToken;
 		// On request (Layers opening) the read starts now, ahead of the work
 		// the click does on this thread; after a load, once the load returns.
+		const stale = () => signal?.aborted || token !== this._deferredDecodeToken;
 		const decode = async () => {
-			const buffer = source || await DecodeWorkerClient.fetchArrayBuffer(src, signal, `${format}-layers`);
-			if (signal?.aborted || token !== this._deferredDecodeToken) { return; }
-			const decoded = await DecodeWorkerClient.decodeWithFallback(
-				this.decodeWorker, format, buffer, src, signal,
-				(localBuffer, options) => decodeLayeredLocally(format, localBuffer, options),
-				{ layersOnly: true },
-			);
-			if (signal?.aborted || token !== this._deferredDecodeToken || !this._lastRaw) { return; }
+			// The layers of a PSD/PSB read from its layer and mask section alone;
+			// anything that needs more of the file reads it whole below.
+			let decoded = !source && (format === 'psd' || format === 'psb')
+				? await this._decodePsdLayerSection(src, format, signal, stale)
+				: null;
+			if (stale()) { return; }
+			if (!decoded) {
+				const buffer = source || await DecodeWorkerClient.fetchArrayBuffer(src, signal, `${format}-layers`);
+				if (stale()) { return; }
+				decoded = await DecodeWorkerClient.decodeWithFallback(
+					this.decodeWorker, format, buffer, src, signal,
+					(localBuffer, options) => decodeLayeredLocally(format, localBuffer, options),
+					{ layersOnly: true },
+				);
+			}
+			if (stale() || !this._lastRaw) { return; }
 			const preview = this._lastRaw;
 			this._lastRaw = {
 				...decoded,
@@ -256,6 +266,44 @@ export class LayeredPreviewProcessor {
 		}).finally(() => {
 			if (token === this._deferredDecodeToken) { this._deferredLayersPromise = null; }
 		});
+	}
+
+	/** The layers decoded from the layer and mask section, or null to read the whole file. */
+	private async _decodePsdLayerSection(
+		src: string,
+		format: LayeredDocumentFormat,
+		signal: AbortSignal | undefined,
+		stale: () => boolean,
+	): Promise<DecodedLayeredPreview | null> {
+		try {
+			const plan = await planPsdLayerSection(src, signal);
+			if (!plan || stale()) { return null; }
+			const options = { layersOnly: true, layerSectionOnly: true };
+			// The worker decodes each layer as soon as its bytes are in.
+			const stream = this.decodeWorker?.decodeStreamed(format, plan.length, options);
+			if (stream) {
+				stream.send(plan.head.slice());
+				try {
+					await readPsdLayerSection(src, plan, chunk => stream.send(chunk), signal);
+					stream.end();
+				} catch (error) {
+					stream.end(String((error as Error)?.message ?? error));
+					throw error;
+				}
+				const response = await stream.response;
+				return response?.ok ? response.result : null;
+			}
+			// Every failure of this decode reads as a damaged file, which keeps
+			// it off the main thread; the whole file then decodes as usual.
+			return await DecodeWorkerClient.decodeWithFallback(
+				this.decodeWorker, format, await readPsdLayerSectionBuffer(src, plan, signal), src, signal,
+				(localBuffer, localOptions) => decodeLayeredLocally(format, localBuffer, localOptions),
+				{ ...options, skipLocalWhenDamaged: true },
+			);
+		} catch (error) {
+			if (signal?.aborted) { throw error; }
+			return null;
+		}
 	}
 
 	private _postFormatInfo(decoded: DecodedLayeredPreview): void {

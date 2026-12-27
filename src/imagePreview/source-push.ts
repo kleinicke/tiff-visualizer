@@ -100,6 +100,77 @@ export async function pushSource(
 	}
 }
 
+/** Pieces of a pushed byte range, and how many may await delivery at once. */
+const RANGE_PIECE_BYTES = MIB;
+const RANGE_PIECES_IN_FLIGHT = 4;
+
+/**
+ * Posts bytes `offset..offset + length` of `resource` (which must still be
+ * `size` bytes long) as `sourceRangeChunk` messages tagged with `token` and
+ * `id`, in file order: 1 MB pieces, at most four awaiting delivery. Each
+ * piece's buffer is detached once VS Code has taken it, so the extension
+ * host keeps none of the bytes. Stops quietly once `isCurrent` turns false;
+ * any failure is posted as a chunk with an `error`, after which the viewer
+ * reads the whole file instead.
+ */
+export async function pushSourceRange(
+	webview: vscode.Webview,
+	resource: vscode.Uri,
+	size: number,
+	token: string,
+	id: number,
+	offset: number,
+	length: number,
+	isCurrent: () => boolean,
+): Promise<void> {
+	const fs = nodeFs();
+	const end = offset + length;
+	let at = offset;
+	const inFlight: Array<Promise<boolean>> = [];
+	try {
+		if (!fs) { throw new Error('no filesystem access'); }
+		const handle = await fs.promises.open(resource.fsPath, 'r');
+		try {
+			if ((await handle.stat()).size !== size) { throw new Error('the file changed since it was opened'); }
+			while (at < end && isCurrent()) {
+				const bytes = new Uint8Array(Math.min(RANGE_PIECE_BYTES, end - at));
+				for (let filled = 0; filled < bytes.length;) {
+					const { bytesRead } = await handle.read(bytes, filled, bytes.length - filled, at + filled);
+					if (bytesRead === 0) { throw new Error('the file shrank while it was read'); }
+					filled += bytesRead;
+				}
+				if (!isCurrent()) { return; }
+				if (inFlight.length >= RANGE_PIECES_IN_FLIGHT && !await inFlight.shift()) {
+					throw new Error('the viewer took no more pieces');
+				}
+				inFlight.push(postDetached(webview, { type: 'sourceRangeChunk', token, id, offset: at, bytes }, bytes.buffer));
+				at += bytes.length;
+			}
+		} finally {
+			await handle.close();
+		}
+		await Promise.all(inFlight);
+	} catch (error) {
+		await Promise.all(inFlight);
+		if (isCurrent()) {
+			void webview.postMessage({ type: 'sourceRangeChunk', token, id, offset: at, error: error instanceof Error ? error.message : String(error) });
+		}
+	}
+}
+
+/** Posts `message`, then frees `buffer`, which VS Code has serialized by then. */
+async function postDetached(webview: vscode.Webview, message: unknown, buffer: ArrayBuffer): Promise<boolean> {
+	try {
+		return await webview.postMessage(message);
+	} catch {
+		return false;
+	} finally {
+		// Without this the garbage collector frees the piece only seconds later.
+		const detachable = buffer as ArrayBuffer & { detached?: boolean; transfer?: (length: number) => ArrayBuffer };
+		if (!detachable.detached) { detachable.transfer?.(0); }
+	}
+}
+
 export interface RawLayout {
 	first: number; width: number; height: number; size: number; bits: number;
 	/** Interleaved samples per pixel; absent for single-sample rasters. */

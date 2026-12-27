@@ -66,6 +66,11 @@ export function imageLayer(image: ActiveImage | null | undefined, name: string, 
 export interface DecodedSnapshot {
   width: number;
   height: number;
+  /**
+   * CPU bytes the snapshot keeps alive (`retainedBytes` of what `restore`
+   * reinstalls). It holds no GPU resources: a restore renders and uploads again.
+   */
+  bytes: number;
   /** False when decoding again would now show something else, so the snapshot must not stand in. */
   stillCurrent?(): boolean;
   restore(): void;
@@ -95,4 +100,39 @@ export interface ActiveImageProcessor {
   config?: unknown;
   _lastRenderUsedWebGL?: boolean;
   renderWithSettings(options: DeferredRenderOptions): ImageData | null | Promise<ImageData | null>;
+}
+
+/**
+ * Bytes of the distinct buffers reachable from `values`: typed arrays and
+ * array buffers, directly or inside arrays and plain fields a few levels down
+ * (rasters, planes, a TIFF's source and strip buffers). A view counts its whole
+ * underlying buffer, which is what it keeps alive; buffers shared by several
+ * views count once.
+ */
+export function retainedBytes(...values: unknown[]): number {
+  const buffers = new Set<ArrayBufferLike>();
+  const seen = new Set<object>();
+  const visit = (value: unknown, depth: number): void => {
+    if (!value || typeof value !== 'object' || seen.has(value)) return;
+    seen.add(value);
+    if (ArrayBuffer.isView(value)) { buffers.add(value.buffer); return; }
+    if (value instanceof ArrayBuffer || (typeof SharedArrayBuffer !== 'undefined' && value instanceof SharedArrayBuffer)) {
+      buffers.add(value);
+      return;
+    }
+    if (depth >= 3) return;
+    if (Array.isArray(value)) {
+      for (const child of value) visit(child, depth + 1);
+      return;
+    }
+    // Stored fields only: a getter may build data on demand (HDR expands RGBE
+    // to floats lazily), and only what is already built is retained.
+    for (const field of Object.values(Object.getOwnPropertyDescriptors(value))) {
+      if ('value' in field) visit(field.value, depth + 1);
+    }
+  };
+  for (const value of values) visit(value, 0);
+  let total = 0;
+  for (const buffer of buffers) total += buffer.byteLength;
+  return total;
 }

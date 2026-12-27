@@ -304,6 +304,7 @@ function testDicomTransferSyntaxes() {
 	for (const [file, syntax, label] of [
 		['synthetic-ct-deflated.dcm', '1.2.840.10008.1.2.1.99', 'Deflated Explicit VR'],
 		['synthetic-ct-jpeg2000.dcm', '1.2.840.10008.1.2.4.90', 'JPEG 2000 Lossless'],
+		['synthetic-ct-htj2k.dcm', '1.2.840.10008.1.2.4.201', 'HTJ2K Lossless'],
 		['synthetic-ct-jpegls.dcm', '1.2.840.10008.1.2.4.80', 'JPEG-LS Lossless'],
 		['synthetic-ct-jpeglossless.dcm', '1.2.840.10008.1.2.4.70', 'JPEG Lossless SV1'],
 		// Predictor 6 rounds negative differences down (T.81 Table H.1); a

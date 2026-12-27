@@ -34,6 +34,7 @@ export function setPushedSourceChannel(host: HostChannel): void {
 
 /** The host will push `uri` (`size` bytes, modified at `mtime`) on a request carrying `token`. */
 export function offerPushedSource(uri: string, token: string, size: number, mtime = 0): void {
+	rangeOffer = { uri, token, size, mtime };
 	cancelActive?.();
 	claimed?.cancel?.();
 	claimed = null;
@@ -161,6 +162,80 @@ function receive(
 		signal?.addEventListener('abort', onAbort);
 		window.addEventListener('message', onChunk);
 		request();
+	});
+}
+
+/** The current image's offer, kept after its whole-file read for byte-range pushes. */
+let rangeOffer: Offer | null = null;
+let rangeId = 0;
+
+/**
+ * The token and size under which the host pushes byte ranges of `uri`: the
+ * current collection image, or the page's first image (whose bootstrap the
+ * host pushed). Null when the host offered no push for it.
+ */
+function rangeSource(uri: string): { token: string; size: number } | null {
+	if (rangeOffer?.uri === uri) { return rangeOffer; }
+	const warmup = (globalThis as { __tiffVisualizerDecoderWarmup?: { imageSourceUri?: string; pushToken?: string | null; pushedBytes?: number } })
+		.__tiffVisualizerDecoderWarmup;
+	return warmup?.pushToken && warmup.imageSourceUri === uri && Number(warmup.pushedBytes) > 0
+		? { token: warmup.pushToken, size: Number(warmup.pushedBytes) } : null;
+}
+
+/**
+ * Has the host push bytes `offset..offset + length` of `uri` (the extension
+ * host reads local files faster than the webview fetches its resource URI)
+ * and hands them to `take` in file order. Returns null when the host offers
+ * no push for `uri` or knows it at another size than `size`; the promise
+ * rejects on a host error, a 5 s stall or `signal`.
+ */
+export function pushSourceRange(
+	uri: string, size: number, offset: number, length: number,
+	take: (chunk: Uint8Array) => void, signal?: AbortSignal,
+): Promise<void> | null {
+	const host = channel;
+	const source = rangeSource(uri);
+	if (!host || !source || source.size !== size || length < 1) { return null; }
+	const { token } = source;
+	const id = ++rangeId;
+	return new Promise<void>((resolve, reject) => {
+		let at = offset;
+		let idle: ReturnType<typeof setTimeout> | undefined;
+		const finish = (error: Error | null) => {
+			clearTimeout(idle);
+			window.removeEventListener('message', onChunk);
+			signal?.removeEventListener('abort', onAbort);
+			if (error) { reject(error); } else { resolve(); }
+		};
+		const onAbort = () => {
+			host.postMessage({ type: 'sourceRangeCancel', token, id });
+			finish(new DOMException('Load superseded', 'AbortError'));
+		};
+		const fail = (reason: string) => {
+			host.postMessage({ type: 'sourceRangeCancel', token, id });
+			finish(new Error(reason));
+		};
+		const stalled = () => fail('Pushed source range stalled');
+		function onChunk(event: MessageEvent) {
+			const chunk = event.data;
+			if (chunk?.type !== 'sourceRangeChunk' || chunk.token !== token || chunk.id !== id) { return; }
+			if (chunk.error) { finish(new Error(String(chunk.error))); return; }
+			const bytes = chunk.bytes;
+			if (!(bytes instanceof Uint8Array) || chunk.offset !== at || at + bytes.byteLength > offset + length) {
+				fail('Pushed source range out of order');
+				return;
+			}
+			at += bytes.byteLength;
+			try { take(bytes); } catch (error) { fail(String((error as Error)?.message ?? error)); return; }
+			if (at === offset + length) { finish(null); return; }
+			clearTimeout(idle);
+			idle = setTimeout(stalled, STALL_MS);
+		}
+		if (signal?.aborted) { finish(new DOMException('Load superseded', 'AbortError')); return; }
+		signal?.addEventListener('abort', onAbort);
+		window.addEventListener('message', onChunk);
+		idle = setTimeout(stalled, STALL_MS);
+		host.postMessage({ type: 'sourceRangeRequest', token, id, offset, length });
 	});
 }
 
