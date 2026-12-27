@@ -27,6 +27,8 @@ const DISGUISED = [
 	['test-samples/png_u16_gray.png', 'scan.tif'],
 	['test-samples/scientific/synthetic-ct.dcm', '1.2.840.113619.2.55'],
 	['test-samples/scientific/synthetic-gradient.fits', 'frame.dat'],
+	['test-samples/scientific/synthetic-temperature-nc4.nc', 'temperature.h5'],
+	['test-samples/scientific/synthetic-temperature-nc4.nc', 'temperature.dat'],
 	['test-samples/house.tif', 'house.tif.gz'],
 	['test-samples/exr_zip_rgba_half_id.exr', 'render.exr.gz'],
 	['test-samples/npy_f32_gray.npy', 'depth.npy.gz'],

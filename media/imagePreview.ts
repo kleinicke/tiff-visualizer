@@ -6819,7 +6819,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		}
 		const { src, resourceUri } = settingsManager.settings;
 		if (reloads && src && resourceUri) {
-			switchToNewImage(src, resourceUri, { planeOptions: { indices: { ...planeSelection.indices } }, planeChange: true });
+			switchToNewImage(src, resourceUri, { formatHint: settingsManager.settings.formatHint, planeOptions: { indices: { ...planeSelection.indices } }, planeChange: true });
 			return;
 		}
 		await showChangedSamples();
@@ -7482,7 +7482,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		if (!src || !resourceUri) { planeLoadInFlight = false; return; }
 		navOverlay?.classList.add('dataset-overlay--loading');
 		extensionLoadStartTime = 0;
-		switchToNewImage(src, resourceUri, { planeOptions: { indices: { ...planeSelection.indices }, projection: planeSelection.projection }, planeChange: true });
+		switchToNewImage(src, resourceUri, { formatHint: settingsManager.settings.formatHint, planeOptions: { indices: { ...planeSelection.indices }, projection: planeSelection.projection }, planeChange: true });
 	}
 
 
@@ -7494,7 +7494,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		if (!src || !resourceUri) { return; }
 		navOverlay?.classList.add('dataset-overlay--loading');
 		extensionLoadStartTime = 0;
-		switchToNewImage(src, resourceUri, { netcdfOptions: { ...netcdfSelection, indices: { ...netcdfSelection.indices } } });
+		switchToNewImage(src, resourceUri, { formatHint: settingsManager.settings.formatHint, netcdfOptions: { ...netcdfSelection, indices: { ...netcdfSelection.indices } } });
 	}
 
 	function onNetCdfLoadSettled() {
@@ -7505,7 +7505,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	}
 
 	function updateNetCdfOverlay(metadata: Record<string, any>, loading = false) {
-		renderNavOverlay({ owner: 'netcdf', title: 'NetCDF', controls: netcdfControls(metadata), loading });
+		renderNavOverlay({ owner: 'netcdf', title: resolveFormat(settingsManager.settings.resourceUri || '')?.label === 'HDF5' ? 'HDF5' : 'NetCDF', controls: netcdfControls(metadata), loading });
 	}
 	function updateTiffPageOverlay(loading = false) {
 		// Shared load completion runs for every format. Only TIFF may populate

@@ -19,7 +19,7 @@ The stored values, the pixel readout and measurements do not depend on these def
 ### All changes
 
 - Open NIfTI-1 and NIfTI-2 volumes (`.nii`, `.nii.gz`), including `bgzip` files, complex voxels and CIFTI-2 matrices. They open on the middle slice, scaled values match nibabel exactly, and the Metadata panel shows voxel size, axis directions, time step, intent and description.
-- Open NetCDF-4 and HDF5 files, beside classic NetCDF.
+- Open NetCDF-4 and HDF5 files (`.h5`, `.hdf5`), beside classic NetCDF. A dropdown lists the datasets of an HDF5 file.
 - Open tile-compressed FITS files (`.fits.fz`), decoded on several processor cores from 6 MB on.
 - Keep more large images open in VS Code before memory runs out. An image tab in the background gives its graphics memory back after 10 seconds, and an open image no longer keeps its whole file, or a second copy of the picture, beside its values.
 - Fix image tabs that stayed blank after many others were opened, or after the graphics driver restarted. They are drawn again when shown.
