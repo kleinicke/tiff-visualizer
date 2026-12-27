@@ -194,3 +194,21 @@ test('VS Code on a Mac also offers the photo as macOS develops it', async ({ pag
   await chosen(page).selectOption({ label: 'Converted by macOS' });
   await expect.poll(async () => (await automation(page, 'inspect')).width).toBe(300);
 });
+
+test('a photo with nothing but a thumbnail opens with its sensor values', async ({ page }) => {
+  await captureViewerMessages(page);
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
+  const thumbnail = await page.evaluate(async () => {
+    const canvas = new OffscreenCanvas(48, 32);
+    canvas.getContext('2d')!.fillRect(0, 0, 48, 32);
+    return [...new Uint8Array(await (await canvas.convertToBlob({ type: 'image/jpeg' })).arrayBuffer())];
+  });
+  const file = readFileSync(FILE);
+  // The place of the JPEG in the file.
+  Buffer.from(thumbnail).copy(file, 4096);
+  await page.locator('#web-file-input').setInputFiles({ name: 'photo.dng', mimeType: '', buffer: file });
+  await expect.poll(() => chosen(page).evaluate((select: HTMLSelectElement) => select.selectedOptions[0].text)).toBe('Sensor values');
+  expect((await automation(page, 'inspect')).channels).toBe(1);
+  await chosen(page).selectOption({ label: 'Embedded JPEG' });
+  await expect.poll(async () => (await automation(page, 'inspect')).width).toBe(32);
+});

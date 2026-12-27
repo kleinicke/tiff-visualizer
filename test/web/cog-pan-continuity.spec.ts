@@ -14,6 +14,9 @@ function pyramidFixture(): Buffer {
     const counts = end; end += count * 4;
     return { count, offsets, counts };
   });
+  // Outside the 16 KB blocks of the directory, which the reader keeps: a tile
+  // in one of those is shown without a request.
+  end = Math.ceil(end / 16384) * 16384;
   const data = Buffer.alloc(end + compressed.length);
   data.write('II'); data.writeUInt16LE(42, 2); data.writeUInt32LE(8, 4);
   levels.forEach((level, index) => {

@@ -198,8 +198,17 @@ impl CcittCoding {
         rows: usize,
         out: &mut [u8],
     ) -> Result<(), DecodeError> {
+        if let Some(decoded) = self.decode_strict(stream, columns as u32, rows as u32) {
+            // The caller may reuse a previous block's buffer. Clear it once,
+            // including missing rows, then write stored ones straight into it.
+            out.fill(0);
+            for (index, row) in out.chunks_mut(columns).take(decoded.len()).enumerate() {
+                decoded.paint_row(index, 0, row, 1);
+            }
+            return Ok(());
+        }
         let mut pixels = Vec::new();
-        let result = self.decode(stream, columns as u32, rows as u32, &mut pixels);
+        let result = self.decode_tolerant(stream, columns as u32, rows as u32, &mut pixels);
         if let (true, Err(error)) = (pixels.is_empty(), result) {
             return Err(DecodeError::new(format!("CCITT decode failed: {error:?}")));
         }
@@ -212,34 +221,7 @@ impl CcittCoding {
         Ok(())
     }
 
-    /// Decode one stream (a strip or a tile) of `columns` x `rows` pixels,
-    /// appending its rows to `pixels` as 0 or 255.
-    pub(crate) fn decode(
-        &self,
-        stream: &[u8],
-        columns: u32,
-        rows: u32,
-        pixels: &mut Vec<u8>,
-    ) -> Result<(), hayro_ccitt::DecodeError> {
-        let Some(decoded) = self.decode_strict(stream, columns, rows) else {
-            return self.decode_tolerant(stream, columns, rows, pixels);
-        };
-        let width = columns as usize;
-        let black = 255 - self.white_value;
-        pixels.reserve(width * decoded.len());
-        for index in 0..decoded.len() {
-            let start = pixels.len();
-            pixels.resize(start + width, self.white_value);
-            let row = &mut pixels[start..];
-            for run in decoded.row(index).chunks(2) {
-                let end = run.get(1).map_or(width, |&end| end as usize);
-                row[run[0] as usize..end].fill(black);
-            }
-        }
-        Ok(())
-    }
-
-    /// `decode` through hayro-ccitt alone: the reference behaviour.
+    /// Decode through hayro-ccitt alone, appending display pixels (0 or 255).
     pub(crate) fn decode_tolerant(
         &self,
         stream: &[u8],
@@ -251,12 +233,13 @@ impl CcittCoding {
             return Err(hayro_ccitt::DecodeError::InvalidCode);
         }
         // FillOrder 2 stores the least-significant bit first; hayro expects MSB.
-        let mut stream = stream.to_vec();
-        if self.fill_order == 2 {
-            for b in &mut stream {
-                *b = b.reverse_bits();
-            }
-        }
+        let reversed: Vec<u8>;
+        let stream = if self.fill_order == 2 {
+            reversed = stream.iter().map(|b| b.reverse_bits()).collect();
+            &reversed
+        } else {
+            stream
+        };
         let settings = hayro_ccitt::DecodeSettings {
             columns,
             rows,
@@ -273,7 +256,7 @@ impl CcittCoding {
             white_value: self.white_value,
             black_value: 255 - self.white_value,
         };
-        let result = hayro_ccitt::decode(&stream, &mut collector, &settings).map(|_| ());
+        let result = hayro_ccitt::decode(stream, &mut collector, &settings).map(|_| ());
         *pixels = collector.pixels;
         result
     }
