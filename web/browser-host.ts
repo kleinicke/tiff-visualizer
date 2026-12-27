@@ -992,11 +992,14 @@ async function openDrop(transfer: DataTransfer | null): Promise<void> {
   const folders = entries.filter((entry): entry is FileSystemDirectoryEntry => !!entry?.isDirectory);
   const plainFiles = Array.from(transfer.files).filter((_, index) => !entries[index]?.isDirectory);
   if (folders.length === 0) { await openFiles(plainFiles); return; }
+  // A folder that cannot be searched for Zarr metadata is treated like any other.
+  const zarrIn = async (itselfOnly: boolean) =>
+    (await Promise.all(folders.map(folder => zarrDatasets(droppedFolder(folder), itselfOnly).catch(() => [])))).flat();
   let contents: File[];
   try {
     if (plainFiles.length === 0) {
       // A Zarr folder can hold more files than anyone would want listed.
-      const zarr = (await Promise.all(folders.map(folder => zarrDatasets(droppedFolder(folder), true)))).flat();
+      const zarr = await zarrIn(true);
       if (zarr.length === folders.length) { openZarrDatasets(zarr); return; }
     }
     contents = await readDroppedFolders(folders);
@@ -1008,7 +1011,7 @@ async function openDrop(transfer: DataTransfer | null): Promise<void> {
   // Extensionless names are left out here: inside a folder they are rarely images.
   const images = [...plainFiles, ...contents.filter(file => isFolderImage(file.name))].filter(file =>
     isImageFileName(file.name));
-  if (images.length === 0 && openZarrDatasets((await Promise.all(folders.map(folder => zarrDatasets(droppedFolder(folder))))).flat())) return;
+  if (images.length === 0 && openZarrDatasets(await zarrIn(false))) return;
   if (images.length === 0) { showToast('The dropped folder contains no supported images.'); return; }
   await openFiles(images);
 }
