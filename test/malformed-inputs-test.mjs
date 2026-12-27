@@ -247,6 +247,7 @@ const DECODERS = {
   czi: (w, d) => attempt(() => w.decode_czi_fast(d, "{}")),
   nd2: (w, d) => {
     attempt(() => w.decode_nd2_fast(d, "{}"));
+    attempt(() => w.decode_nd2_fast(d, '{"storedRegions":true}'));
     attempt(() => w.decode_nd2_ranged(...start(d), "{}"));
   },
   lif, lof: lif,

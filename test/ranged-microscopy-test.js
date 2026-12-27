@@ -69,10 +69,12 @@ function checkFile(wasm, format, file, wholeAllowed) {
 	const first = decoder.decode({});
 	const metadata = first.result.metadata_json;
 	const report = [];
-	for (const indices of planes(metadata)) {
-		const ranged = decoder.decode({ indices });
+	const wanted = planes(metadata).map(indices => ({ indices }));
+	if (JSON.parse(metadata).storedRegions) { wanted.push({ storedRegions: true }); }
+	for (const options of wanted) {
+		const ranged = decoder.decode(options);
 		report.push(ranged.trips);
-		if (whole) { compare(wasm[`decode_${format}_fast`](whole, JSON.stringify({ indices })), ranged.result, `${path.basename(file)} ${JSON.stringify(indices)}`); }
+		if (whole) { compare(wasm[`decode_${format}_fast`](whole, JSON.stringify(options)), ranged.result, `${path.basename(file)} ${JSON.stringify(options)}`); }
 	}
 	fs.closeSync(fd);
 	return { size, bytesRead: decoder.bytesRead, firstTrips: first.trips, planeTrips: report };
@@ -82,7 +84,7 @@ async function main() {
 	const wasm = await import(path.join(root, 'media', 'wasm', 'tiff-wasm.js'));
 	await wasm.default({ module_or_path: fs.readFileSync(path.join(root, 'media', 'wasm', 'tiff-wasm.wasm')) });
 	const lines = [];
-	for (const [format, name] of [['nd2', 'synthetic-stack.nd2'], ['lif', 'synthetic-stack.lif'], ['lif', 'synthetic-object.lof']]) {
+	for (const [format, name] of [['nd2', 'synthetic-stack.nd2'], ['nd2', 'synthetic-regions.nd2'], ['lif', 'synthetic-stack.lif'], ['lif', 'synthetic-object.lof']]) {
 		const r = checkFile(wasm, format, path.join(root, 'test-samples', 'scientific', name), true);
 		lines.push(`${name}: identical, first open ${r.firstTrips} reads, planes ${r.planeTrips.join('/')}`);
 	}

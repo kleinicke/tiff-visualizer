@@ -86,6 +86,7 @@ async function setupPage(page: import('@playwright/test').Page, options: { scale
 
 		const overlay = new RoiOverlay(manager, {
 			getImageElement: () => image,
+			getImageSize: () => ({ width: image.width, height: image.height }),
 			getSource: () => ({
 				width: image.width, height: image.height, channels: 1,
 				data: plane, isFloat: true, typeMax: 255,
