@@ -74,6 +74,12 @@ export class FitsProcessor extends ArraySceneProcessor {
 		return options.region ? null : decodeFitsBands(buffer, options, signal);
 	}
 
+	/** Where a pixel lies as DS9 and other FITS programs count: from 1 at the bottom left. */
+	fitsPosition(x: number, y: number): string {
+		const height = this.pageDirectory[0]?.height ?? this._lastRaw?.height ?? 0;
+		return `FITS ${x + 1},${height - y}`;
+	}
+
 	protected formatSamples(samples: number[]): string {
 		return samples.map(sampleText).join(' ');
 	}

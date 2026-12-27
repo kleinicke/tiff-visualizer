@@ -148,7 +148,7 @@ test('the light theme keeps panel text readable', async ({ page }) => {
   await page.getByRole('menuitem', { name: 'Show Histogram', exact: true }).click();
   await expect(page.locator('.histogram-overlay')).toBeVisible();
   await canvas(page).click({ button: 'right', position: { x: 5, y: 5 } });
-  await page.getByRole('menuitem', { name: 'Measure…', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Show Measure Panel', exact: true }).click();
   await expect(page.locator('.measure-panel')).toBeVisible();
   for (const selector of ['.measure-title', '.measure-tab.active', '.measure-tab:not(.active)', '.measure-tool:not(.active)',
     '.histogram-labels span', '.histogram-close']) {
@@ -162,7 +162,7 @@ test('status controls explain themselves and panel controls have names', async (
   await expect(page.locator('#web-status-normalization')).toHaveAttribute('title', /^Auto-normalize.*Click to change normalization settings\.$/);
   await expect(page.locator('#web-status-zoom')).toHaveAttribute('title', 'Click to choose a zoom level');
   await canvas(page).click({ button: 'right' });
-  await page.getByRole('menuitem', { name: 'Measure…', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Show Measure Panel', exact: true }).click();
   const panel = page.locator('.measure-panel');
   await expect(panel.getByRole('tab', { name: 'Tools', exact: true })).toHaveAttribute('aria-selected', 'true');
   await panel.getByRole('tab', { name: 'ROIs', exact: true }).click();
@@ -366,13 +366,17 @@ test('panels are named regions and their unlabeled controls have names', async (
   await expect(page.getByRole('region', { name: 'Histogram', exact: true })).toBeVisible();
   await imageMenu(page, 'Show Metadata Panel');
   await expect(page.getByRole('region', { name: 'Metadata', exact: true })).toBeVisible();
-  await imageMenu(page, 'Channels…');
+  await imageMenu(page, 'Show Channels Panel');
   const channels = page.getByRole('region', { name: 'Channels', exact: true });
   await expect(channels).toBeVisible();
   await expect(channels.getByRole('checkbox', { name: 'Include Red in the composite', exact: true })).toBeVisible();
   await expect(channels.locator('input[type="color"][aria-label="Red tint"]')).toBeVisible();
-  await imageMenu(page, 'Measure…');
+  await imageMenu(page, 'Show Measure Panel');
   await expect(page.getByRole('region', { name: 'Measure', exact: true })).toBeVisible();
+  await imageMenu(page, 'Hide Channels Panel');
+  await expect(channels).toBeHidden();
+  await imageMenu(page, 'Show Channels Panel');
+  await expect(channels).toBeVisible();
 });
 
 test('layer rows name their controls and keep their small print readable', async ({ page }) => {
@@ -457,7 +461,7 @@ test('a keyboard user keeps their place when menus, popovers and panels close', 
 test('arrow keys walk the Measure sections and the More menu', async ({ page }) => {
   await open(page, SCALAR);
   await ready(page);
-  await imageMenu(page, 'Measure…');
+  await imageMenu(page, 'Show Measure Panel');
   const panel = page.locator('.measure-panel');
   const tab = (name: string) => panel.getByRole('tab', { name, exact: true });
   await tab('Tools').focus();
@@ -539,6 +543,12 @@ test('menu entries name what they do next', async ({ page }) => {
   await imageMenu(page, 'Hide Histogram');
   await expect(page.locator('.histogram-overlay')).toBeHidden();
   expect(await entries()).toEqual(expect.arrayContaining(['Show Histogram', 'Show Metadata Panel']));
+
+  await imageMenu(page, 'Show Measure Panel');
+  await expect(page.locator('.measure-panel')).toBeVisible();
+  await imageMenu(page, 'Hide Measure Panel');
+  await expect(page.locator('.measure-panel')).toBeHidden();
+  expect(await entries()).toContain('Show Measure Panel');
 
   // Without a pixel size no bar is drawn, so the entry offers one and says why there is none.
   for (let attempt = 0; attempt < 2; attempt++) {

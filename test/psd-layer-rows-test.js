@@ -1,8 +1,9 @@
 /**
  * Opening the Layers view of a PSD/PSB decodes its layers in the layered
  * worker, where the core WebAssembly is loaded: ag-psd reads the document
- * with `useRawData`, and each plain 8-bit RGB or grayscale layer's pixels
- * decode with Rust's `decode_psd_composite_rows` (`setPsdRowsDecoder`). The
+ * with `useRawData`, and each plain RGB or grayscale layer's pixels decode
+ * with Rust's `decode_psd_composite_rows` or, stored as ZIP,
+ * `decode_psd_zip_layer` (`setPsdRowsDecoder`). The
  * result must be the ag-psd decode byte for byte: every asset (pixels, masks,
  * sizes, offsets, flags), the document summary and the metadata.
  *
@@ -17,6 +18,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { readPsd, writePsdBuffer } = require('ag-psd');
+const { writeDeepPsd } = require('./lib/deep-psd.cjs');
 
 /** Deterministic bytes. */
 function noise(length, seed) {
@@ -78,6 +80,31 @@ function generatedDocuments() {
 	];
 }
 
+function deepDocuments() {
+	const width = 160, height = 120;
+	const documents = [];
+	for (const depth of [8, 16, 32]) {
+		const sample = (c, x, y) => c === -1 ? (x >> 3) / 20 : ((x * 5 + y * 3 + c * 40) % 257) / 256 * (depth === 32 ? 4 : 1);
+		for (const compression of [0, 1, 2, 3]) {
+			for (const [suffix, mode, psb] of [['', 3, false], [' PSB', 3, true], [' gray', 1, false]]) {
+				const colours = mode === 1 ? [0] : [0, 1, 2];
+				documents.push({
+					name: `${depth}-bit, compression ${compression}${suffix}`,
+					bytes: writeDeepPsd({
+						width, height, depth, mode, psb,
+						layers: [
+							{ left: 0, top: 0, right: width, bottom: height, channels: colours, compression, sample, name: 'opaque' },
+							{ left: 13, top: -9, right: 98, bottom: 61, channels: [-1, ...colours], compression, sample, name: 'moved' },
+						],
+						composite: { channels: colours.length, compression: 0, sample },
+					}),
+				});
+			}
+		}
+	}
+	return documents;
+}
+
 function fileDocuments() {
 	const files = [
 		'test-samples/e2e/pattern.psd',
@@ -103,9 +130,13 @@ async function main() {
 		try { return decodeLayeredPreview(format, bytes.slice().buffer, { layersOnly: true }); }
 		finally { setPsdRowsDecoder(rust); }
 	};
-	const rust = (blob, counts, width, rows, targets, compression, grayscale) => {
+	const rust = (blob, counts, width, rows, targets, compression, grayscale, depth) => {
 		let rgba;
-		try { rgba = wasm.decode_psd_composite_rows(blob, counts, width, rows, targets, compression, false, grayscale, false); }
+		try {
+			rgba = compression >= 2
+				? wasm.decode_psd_zip_layer(blob, counts, width, rows, targets, grayscale, depth, compression === 3)
+				: wasm.decode_psd_composite_rows(blob, counts, width, rows, targets, compression, false, grayscale, false, depth, false);
+		}
 		catch (error) { rowFailures++; throw error; }
 		rowsDecoded += rows;
 		return rgba;
@@ -135,6 +166,23 @@ async function main() {
 	};
 	for (const [name, format, bytes] of [...generatedDocuments(), ...fileDocuments()]) { identical(name, format, bytes); }
 	assert.ok(decodedInRust.length >= 2, 'the generated documents must decode in Rust');
+
+	// 16 and 32-bit layers, and 8-bit ones stored as ZIP, in all four ways a
+	// channel can be stored.
+	for (const { name, bytes } of deepDocuments()) {
+		assert.ok(identical(name, 'psd', bytes) > 0, `${name}: must decode in Rust`);
+		assert.equal(rowFailures, 0, name);
+	}
+	{
+		// A damaged stream leaves the document to ag-psd, whatever it makes of it.
+		const { bytes } = deepDocuments().find(document => document.name === '16-bit, compression 3');
+		const raw = readPsd(bytes.slice().buffer, { useRawData: true, skipCompositeImageData: true, skipThumbnail: true });
+		const channel = raw.children[0].rawData.channels[1].data;
+		bytes.fill(0xff, channel.byteOffset + 40, channel.byteOffset + 80);
+		identical('damaged ZIP layer', 'psd', bytes);
+		assert.equal(rowFailures, 1, 'the damaged stream must fail in Rust once');
+		rowFailures = 0;
+	}
 
 	// The PackBits row-length table of the 'offset translucent' layer's first channel.
 	const [, format, bytes] = generatedDocuments()[0];

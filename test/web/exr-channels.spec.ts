@@ -13,8 +13,18 @@ import { automation, captureViewerMessages, collectProblems, openInViewer } from
 test('a multilayer EXR shows each layer and AOV from the Channels selector', async ({ page }) => {
   test.setTimeout(90_000);
   await captureViewerMessages(page);
+  await page.addInitScript(() => {
+    (window as any).fileReads = 0;
+    const read = FileReader.prototype.readAsArrayBuffer;
+    FileReader.prototype.readAsArrayBuffer = function (file) {
+      (window as any).fileReads++;
+      return read.call(this, file);
+    };
+  });
   const problems = collectProblems(page);
   const { inspect } = await openInViewer(page, 'test-samples/exr_multilayer_aovs.exr');
+  const fileReads = () => page.evaluate(() => (window as any).fileReads);
+  const readsToOpen = await fileReads();
   const overlay = page.locator('.dataset-overlay');
   const select = overlay.locator('label', { hasText: /^Channels\b/ }).locator('select');
   await expect(select).toBeVisible();
@@ -47,6 +57,8 @@ test('a multilayer EXR shows each layer and AOV from the Channels selector', asy
   // Back to the default display, the combined colour.
   await select.selectOption({ index: 0 });
   await expect.poll(async () => (await automation(page, 'inspect'))?.channels, { timeout: 20_000 }).toBe(4);
+  // Only the first pick reads the file again.
+  expect(await fileReads()).toBe(readsToOpen + 1);
   expect(problems).toEqual([]);
 });
 

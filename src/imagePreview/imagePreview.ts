@@ -43,8 +43,6 @@ interface WebviewImageSettings extends ImageSettings {
 	channelDefaults: ChannelDefaults;
 	cellsAutoOpenPanel: 'auto' | 'always' | 'never';
 	cellIdCols: string[];
-	/** Experimental rectangle reads; see the setting's description. */
-	experimentalRegionDecode: boolean;
 }
 
 /** Decoded by the general decode worker, which is worth starting with the page. */
@@ -320,8 +318,7 @@ export class ImagePreview extends MediaPreview {
 				scaleBarAnchorToImage: this.getScaleBarAnchorToImage(),
 				channelDefaults: this.getChannelDefaults(),
 				cellsAutoOpenPanel: this.getCellsAutoOpenPanel(),
-				cellIdCols: getCellIdColumns(),
-				experimentalRegionDecode: this.getRegionDecodeEnabled()
+				cellIdCols: getCellIdColumns()
 			};
 
 			// Send to webview once
@@ -341,7 +338,6 @@ export class ImagePreview extends MediaPreview {
 		this._register(vscode.workspace.onDidChangeConfiguration(e => {
 			if (e.affectsConfiguration('tiffVisualizer.navigationShortcuts')
 				|| e.affectsConfiguration('tiffVisualizer.gpuAcceleration')
-				|| e.affectsConfiguration('tiffVisualizer.experimentalRegionDecode')
 				|| e.affectsConfiguration('tiffVisualizer.scrollToZoom')
 				|| e.affectsConfiguration('tiffVisualizer.fitUpscale')
 				|| e.affectsConfiguration('tiffVisualizer.netcdfNorthUp')
@@ -521,8 +517,7 @@ export class ImagePreview extends MediaPreview {
 				scaleBarAnchorToImage: this.getScaleBarAnchorToImage(),
 			channelDefaults: this.getChannelDefaults(),
 			cellsAutoOpenPanel: this.getCellsAutoOpenPanel(),
-			cellIdCols: getCellIdColumns(),
-			experimentalRegionDecode: this.getRegionDecodeEnabled()
+			cellIdCols: getCellIdColumns()
 		};
 
 		// Send to webview
@@ -565,12 +560,6 @@ export class ImagePreview extends MediaPreview {
 	private getCellsAutoOpenPanel(): 'auto' | 'always' | 'never' {
 		const value = vscode.workspace.getConfiguration('tiffVisualizer.cells').get<string>('autoOpenPanel', 'auto');
 		return value === 'always' || value === 'never' ? value : 'auto';
-	}
-
-	private getRegionDecodeEnabled(): boolean {
-		return vscode.workspace
-			.getConfiguration('tiffVisualizer')
-			.get<boolean>('experimentalRegionDecode', false);
 	}
 
 	public setImageSize(size: string): void {

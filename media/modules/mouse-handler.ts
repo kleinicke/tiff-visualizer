@@ -43,6 +43,8 @@ export class MouseHandler {
 	 * images, which carry none.
 	 */
 	geoReference: GeoReference | null;
+	/** The position as programs for the file's format count it, for the readout. */
+	formatPosition: (x: number, y: number) => string = () => '';
 	/**
 	 * Set when a stored-value read comes back empty — the file's layout cannot
 	 * be read a rectangle at a time — which is the only case where the readout
@@ -392,7 +394,7 @@ export class MouseHandler {
 			if (turned.turn & 4) { y = turned.height - 1 - y; }
 			if (turned.turn & 1) { [x, y] = [y, x]; }
 		}
-		const mapPosition = formatMapPosition(this.geoReference, x, y);
+		const mapPosition = formatMapPosition(this.geoReference, x, y) || this.formatPosition(x, y);
 		if (mapPosition) {
 			return `${x}x${y} (${mapPosition}) ${value}`;
 		}

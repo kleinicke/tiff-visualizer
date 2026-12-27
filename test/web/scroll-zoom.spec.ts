@@ -106,7 +106,7 @@ test('measurement drawing takes priority over drag panning', async ({ page }) =>
 test('right click still opens the image menu', async ({ page }) => {
   await open(page);
   await image(page).click({ button: 'right' });
-  await expect(page.getByText('Channels…', { exact: true })).toBeVisible();
+  await expect(page.getByText('Show Channels Panel', { exact: true })).toBeVisible();
 });
 
 for (const enabled of [false, true]) {
