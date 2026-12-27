@@ -36,11 +36,16 @@ Two storage layouts, handled the same way:
 - **OME-TIFF with a C axis** — each channel is its own IFD. The sibling planes
   at the current Z and T are decoded in the background, so the first channel
   appears immediately and the composite fills in.
+- **CZI, ND2 and LIF**: each channel is a plane behind the `C` selector and
+  works like an OME-TIFF page. Very large CZI mosaics, which are shown level by
+  level, have no composite yet.
 
 Channel names and tints come from OME `Channel/@Name` and `Channel/@Color`
 where the file provides them (for ImageJ stacks, the names are the slice
-labels stored in the file's ImageJ metadata): the acquisition software knows which fluorophore
-this is and we do not. Files without that metadata get a distinguishable
+labels stored in the file's ImageJ metadata), and from the dye names and
+display colours of CZI, ND2 and LIF files: the acquisition software knows which fluorophore
+this is and we do not. A file that gives all
+channels the same colour, or none, gets a distinguishable
 fallback palette, and RGB images get "Red", "Green", "Blue".
 
 ## Settings
@@ -49,7 +54,7 @@ Five VS Code settings make the panel start the way you usually set it up:
 
 | Setting | Effect |
 | --- | --- |
-| `tiffVisualizer.channels.autoComposite` | Open images whose channels come from OME-TIFF or ImageJ metadata in composite mode. Ordinary RGB images are not affected |
+| `tiffVisualizer.channels.autoComposite` | Open images whose channels come from OME-TIFF, ImageJ, CZI, ND2 or LIF metadata in composite mode. Ordinary RGB images are not affected |
 | `tiffVisualizer.channels.autoOpenPanel` | Open the Channels panel for the same images, once per file. For multi-page stacks it opens before the other channels have decoded, so the loading progress is visible |
 | `tiffVisualizer.channels.colorsByName` | Tints by channel name, matched case-insensitively |
 | `tiffVisualizer.channels.colorsByNumber` | Tints by channel number as the panel shows it, starting at 1 |
@@ -154,7 +159,7 @@ implementation. **Full range all** gives you true min/max when you want it.
 
 ## The channel selector and the panel
 
-Stacks where each channel is its own page (OME-TIFF, ImageJ) and TIFFs with
+Stacks where each channel is its own plane (OME-TIFF, ImageJ, CZI, ND2, LIF) and TIFFs with
 several bands also show a selector overlay (a slider, or a dropdown when the
 channels have names). The two controls share one idea of the "current channel":
 

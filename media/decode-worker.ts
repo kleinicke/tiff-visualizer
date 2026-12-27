@@ -16,12 +16,13 @@
  * transferred back so the caller can decode locally without refetching.
  */
 
+import { gunzipNative } from './modules/gunzip.js';
 import { scalarRange } from './modules/scalar-range.js';
 import { takeTiffExactSamples, tiffFormatTypeFor } from './modules/tiff-format-utils.js';
 import { isPackedTiffRgb, nativeTiffRaster } from './modules/native-tiff.js';
 import { tiffMetadataBytes } from './modules/tiff-stream-prefix.js';
 import { planHdr } from './modules/hdr-plan.js';
-import initTiffWasm, { decode_tga_rgba, decode_bmp_rgba, decode_sgi_fast, decode_czi_fast, decode_nd2_ranged, decode_fits_ranged, decode_netcdf_ranged, decode_npy_ranged, decode_nifti_ranged, decode_lif_ranged, czi_layout, czi_region_plan, decode_czi_region, decode_czi_tile, decode_lif_fast, decode_nd2_fast, decode_sdt_fast, decode_dicom_fast, decode_exr_channels, exr_zip_f32_plan_channels, decode_fits_plane, decode_hdr_fast, hdr_scanline_plan, decode_netcdf_fast, decode_npy_display_fast, decode_pfm_display_fast, decode_png16_fast, decode_ppm_display_fast, decode_tiff, decode_tiff_fast, decode_tiff_page, decode_tiff_page_fast, decode_tiff_region, decode_tiff_preview, tiff_preview_reduction, TiffRegionDecoder, NumpyDataset, NiftiDataset, tiff_float_strip_plan, tiff_strip_metadata, swap_sample_bytes, tiff_page_count, tiff_page_directory } from './wasm/tiff-wasm.js';
+import initTiffWasm, { decode_tga_rgba, decode_bmp_rgba, decode_sgi_fast, decode_czi_fast, decode_nd2_ranged, decode_fits_ranged, gunzip, decode_netcdf_ranged, decode_npy_ranged, decode_nifti_ranged, decode_lif_ranged, czi_layout, czi_region_plan, decode_czi_region, decode_czi_tile, decode_lif_fast, decode_nd2_fast, decode_sdt_fast, decode_dicom_fast, dicom_jpeg2000_frame, decode_exr_channels, exr_zip_f32_plan_channels, decode_fits_plane, decode_hdr_fast, hdr_scanline_plan, decode_netcdf_fast, decode_npy_display_fast, decode_pfm_display_fast, decode_png16_fast, decode_ppm_display_fast, decode_tiff, decode_tiff_fast, decode_tiff_page, decode_tiff_page_fast, decode_tiff_region, decode_tiff_preview, tiff_preview_reduction, TiffRegionDecoder, NumpyDataset, NiftiDataset, tiff_float_strip_plan, tiff_strip_metadata, swap_sample_bytes, tiff_page_count, tiff_page_directory } from './wasm/tiff-wasm.js';
 // The JPEG XL decoder is its own wasm-pack module. Importing the glue costs a
 // few KB of bundle; the ~2.2 MB payload is fetched by `initJxlWasm` below only
 // for standalone JXL worker jobs. Embedded JXL takes the main-thread module
@@ -41,7 +42,7 @@ import { chooseOpenLevel, parsePageDirectory } from './modules/tiff-pages.js';
 import { inspectTiffRoot } from './modules/scene/tiff-subifd.js';
 import { externalCodecName } from './modules/external-codec.js';
 import { requireSampleCount } from './modules/sample-count.js';
-import { CodecModuleError, DecoderUnavailableError, decodeFailure, failureMessage } from './modules/decode-failure.js';
+import { DecoderUnavailableError, decodeFailure, failureMessage } from './modules/decode-failure.js';
 
 // This file runs as a Web Worker entry point. The "dom" lib (see
 // media/tsconfig.json) types `self` as `Window & typeof globalThis`, which
@@ -648,38 +649,17 @@ async function decodeJp2(_buffer: ArrayBuffer): Promise<never> {
 		'[external-codec:JPEG 2000] a .jp2 file needs the JPEG 2000 decoder, which is not in this build');
 }
 
-/** Largest file `gunzipSource` keeps uncompressed; the decoders apply the same limit. */
-const GUNZIP_MAX_BYTES = 1024 * 1024 * 1024;
-
-/**
- * A gzip-compressed source without its compression. Null when it is not
- * gzip, or when the decoder has to deal with it: several members in one
- * file, damaged data, or more than the limit.
- */
-async function gunzipSource(buffer: ArrayBuffer): Promise<ArrayBuffer | null> {
-	const head = new Uint8Array(buffer, 0, Math.min(2, buffer.byteLength));
-	if (head[0] !== 0x1f || head[1] !== 0x8b || typeof DecompressionStream === 'undefined') { return null; }
-	const reader = new Blob([buffer]).stream().pipeThrough(new DecompressionStream('gzip')).getReader();
-	const chunks: Uint8Array[] = [];
-	let length = 0;
-	try {
-		for (;;) {
-			const { done, value } = await reader.read();
-			if (done) { break; }
-			length += value.length;
-			if (length > GUNZIP_MAX_BYTES) { void reader.cancel(); return null; }
-			chunks.push(value);
-		}
-	} catch { return null; }
-	const plain = new Uint8Array(length);
-	let at = 0;
-	for (const chunk of chunks) { plain.set(chunk, at); at += chunk.length; }
-	return plain.buffer;
+/** The file inside a gzip-compressed one (`modules/gzip-source.ts`). */
+async function decodeGzip(buffer: ArrayBuffer): Promise<{ data: ArrayBuffer }> {
+	const plain = await gunzipNative(buffer);
+	if (plain) { return { data: plain }; }
+	await requireWasm('gzip');
+	return { data: gunzip(new Uint8Array(buffer)).buffer };
 }
 
 async function decodeFits(buffer: ArrayBuffer, options: Record<string, any>) {
 	await requireWasm('FITS');
-	const plain = await gunzipSource(buffer);
+	const plain = await gunzipNative(buffer);
 	// Every further plane then starts from the uncompressed file.
 	if (plain && sourceCache?.buffer === buffer) { sourceCache.buffer = plain; }
 	return decodeFitsWithWasm(decode_fits_plane, plain || buffer, options, 'worker');
@@ -844,6 +824,10 @@ async function decodeAnyCodec(id: number, format: string, source: ArrayBuffer, o
 			const codec = externalCodecName(error);
 			// JPEG XL has a module of its own.
 			if (!codec || codec === 'JPEG XL' || !suppliesCodec || !CODEC_FORMATS.has(format)) { throw error; }
+			if (codec === 'JPEG 2000' && format === 'dicom' && options?.jpeg2000SharesMinBytes !== undefined) {
+				const frame = dicomJpeg2000Frame(source, options);
+				if (frame) { return frame; }
+			}
 			missing = error;
 		}
 	}
@@ -871,8 +855,18 @@ async function decodeAnyCodec(id: number, format: string, source: ArrayBuffer, o
 		if (ranged) { throw error; }
 		// JPEG XL is in neither module; the page has a path for it.
 		if (externalCodecName(error)) { throw missing ?? error; }
-		throw new CodecModuleError(error);
+		throw error;
 	}
+}
+
+/** A large JPEG 2000 frame for the page to decode in several workers. */
+function dicomJpeg2000Frame(source: ArrayBuffer, options: Record<string, any>) {
+	const frameIndex = Number(options.frameIndex || 0);
+	const frame = dicom_jpeg2000_frame(new Uint8Array(source), frameIndex, Number(options.jpeg2000SharesMinBytes));
+	if (!frame) { return null; }
+	const jpeg2000Frame = { header: frame.take_header(), codestream: frame.take_codestream(), frameIndex };
+	frame.free();
+	return { jpeg2000Frame };
 }
 
 async function decodeFormat(format: string, buffer: ArrayBuffer, options: Record<string, any> = {}) {
@@ -933,6 +927,8 @@ async function decodeFormat(format: string, buffer: ArrayBuffer, options: Record
 			return decodeJp2(buffer);
 		case 'fits':
 			return decodeFits(buffer, options);
+		case 'gzip':
+			return decodeGzip(buffer);
 		case 'dicom':
 			return decodeDicom(buffer, Number(options.frameIndex || 0));
 		case 'netcdf':
@@ -1114,7 +1110,7 @@ self.onmessage = async (event: MessageEvent<any>) => {
 	} catch (error) {
 		const message = failureMessage(error);
 		const reason = decodeFailure(error);
-		const failure = { id, ok: false, error: message, reason, codecModule: error instanceof CodecModuleError };
+		const failure = { id, ok: false, error: message, reason };
 		// WASM memory never shrinks. A corrupt header can make a decoder reserve
 		// hundreds of MB before it fails; keeping that heap for the life of the
 		// worker would cost it for every later file. Retire the worker instead,

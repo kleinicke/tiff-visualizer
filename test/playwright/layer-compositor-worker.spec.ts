@@ -326,7 +326,7 @@ test('dedicated layer compositor worker returns full and scaled surfaces', async
 	expect(results.strictWasmEmpty.data.every((value: number) => Number.isNaN(value))).toBe(true);
 	expect(results.psdStack.type).toBe('composite-result');
 	expect(results.psdStack.backend).toBe('rust-wasm');
-	const psdExpected = [17.745607, 2.977995, 16.243607, 209.079453];
+	const psdExpected = [17.452677, 2.936449, 16.016996, 209.079453];
 	for (let channel = 0; channel < 4; channel++) {
 		expect(Math.abs(results.psdStack.data[channel] - psdExpected[channel])).toBeLessThan(0.02);
 	}

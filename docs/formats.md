@@ -13,7 +13,7 @@
 | FITS / DICOM / NetCDF | Yes | Yes | No | Yes | Numeric HDUs, DICOM series/frames, classic and NetCDF-4 variables, MPAS meshes |
 | CZI | Yes | Yes | No | Yes | Zeiss microscopy; uncompressed/JPEG/LZW/JPEG XR/Zstd/CHUNKED subblocks, Z/C/T plane selection, mosaic tiles |
 | ND2 | Yes | Yes | No | Yes | Nikon microscopy; modern chunk-based files, uncompressed and lossless frames, T/P/Z/C plane selection |
-| LIF | Yes | Yes | No | Yes | Leica microscopy; multi-series files, Z/T/mosaic plane selection, planar channels |
+| LIF / LOF | Yes | Yes | No | Yes | Leica microscopy; multi-series files, Z/T/mosaic plane selection, planar channels |
 | SDT | No | Yes | No | Yes | uint16/uint32/float64 source histograms; intensity, mean-arrival, and raw time-bin views |
 | HDR | No | No | No | Yes | Radiance RGBE or XYZE (converted to RGB), decoded to float32; all eight scanline orientations |
 | PFM / PHM / PF4 | No | No | Yes | Yes | Portable Float Map: greyscale, RGB or (PF4) RGB with alpha |
@@ -29,7 +29,8 @@
 File extensions registered by the extension:
 `tif tiff tf2 tf8 btf geotiff exr pfm phm pf4 npy npz nii nii.gz ppm pgm pbm pnm pam hdr tga icb vda rgb rgba sgi bw jxl jxr wdp hdp
 jp2 jpf jpx j2k j2c jpc jph jhc jls fits fit fts fz ftz fits.gz fit.gz fts.gz dcm dicom nc nc4 cdf czi nd2 lif sdt ora
-kra krz psd psb xcf afphoto afdesign afpub af` open automatically, as do
+kra krz psd psb xcf afphoto afdesign afpub af` open automatically, as do the gzip-compressed
+`tif.gz tiff.gz exr.gz pfm.gz ppm.gz pgm.gz pbm.gz pam.gz npy.gz nc.gz dcm.gz` (up to 1 GiB unpacked) and
 `png apng jpeg jpg jpe jfif jif jps mpo thm bmp dib ico cur webp avif heic heif hif`. If another extension or an earlier choice
 already owns one of these types, use **Open With… → Configure default editor →
 Scientific Image Visualizer** (see [Getting started](./getting-started.md)).
@@ -354,6 +355,8 @@ fall into each block. Image-sized members are preferred over small calibration m
 
 Only the selected plane is converted and scanned for display statistics. The
 worker retains the source and the active inflated NPZ member for slice changes.
+NPZ archives of 64 MB or more that hold several stored arrays are read one array
+and plane at a time, and so is every local archive above 2 GB.
 Ordinary C-order 2D float32 NPY files retain the zero-copy loading path. Uint8
 and uint16 planes retain their integer storage; other types use the existing
 float32 display carrier, with full-precision values kept for the readout
@@ -467,8 +470,10 @@ exactly carry no second copy.
   and interleaved layouts, Z stacks, time series and mosaics all decode
   through the same arithmetic. Scans without a Y axis (xz, xt) show Z or time
   as rows. Series whose data was never written are marked `(empty)`, and one
-  the file ends in is marked `(incomplete)`. `.lifext` sidecars hold derived data such as
-  histograms and are not needed to read pixels.
+  the file ends in is marked `(incomplete)`. Single images that LAS X saves on their own
+  (`.lof`) open the same way. Raw lifetime recordings (FLIM) are not shown; the
+  controls name them. `.lifext` sidecars hold derived data such as histograms
+  and are not needed to read pixels.
 
   ND2 and LIF files are read in parts: the chunk map, the metadata and the
   one frame (ND2), or the XML header, the memory-block headers and the bytes

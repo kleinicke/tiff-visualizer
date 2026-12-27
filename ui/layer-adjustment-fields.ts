@@ -18,7 +18,9 @@ export function adjustmentFields(adjustment: LayerAdjustment, selection: string,
     group = colorize ? 'colorize' : selection;
     definitions = [['hue','Hue (°)',-180,180,1,0,0,'°'],['saturation','Saturation',colorize ? 0 : -100,100,1,colorize ? 100 : 0],['lightness','Lightness',-100,100,1,0]];
   } else if (adjustment.type === 'brightness/contrast') {
-    definitions = [['brightness','Brightness',-100,100,1,0],['contrast','Contrast',-100,100,1,0]];
+    // Photoshop's present dialog; its legacy form and GIMP use -100 to 100.
+    const present = !adjustment.useLegacy && adjustment.formula !== 'gimp';
+    definitions = [['brightness','Brightness',present ? -150 : -100,present ? 150 : 100,1,0],['contrast','Contrast',present ? -50 : -100,100,1,0]];
   } else if (adjustment.type === 'exposure') {
     definitions = [['exposure','Exposure',-5,5,0.1,0,1,' EV'],['offset','Offset',-0.5,0.5,0.01,0,2],['gamma','Gamma',0.1,5,0.01,1,2]];
   } else if (adjustment.type === 'channel mixer') {

@@ -59,6 +59,18 @@ export async function withLocalFile<T>(
 	} finally { await file.close(); }
 }
 
+/** The last `length` bytes of a local file, or undefined for one that is shorter or not local. */
+export async function readLocalEnd(resource: vscode.Uri, length: number): Promise<Uint8Array | undefined> {
+	const fs = nodeFs();
+	if (!fs || resource.scheme !== 'file') { return; }
+	const file = await fs.promises.open(resource.fsPath, 'r');
+	try {
+		const { size } = await file.stat();
+		const end = new Uint8Array(length);
+		return size >= length && (await file.read(end, 0, length, size - length)).bytesRead === length ? end : undefined;
+	} finally { await file.close(); }
+}
+
 /**
  * Posts bytes `start..size` of `resource` as `sourceChunk` messages tagged
  * with `token`, in file order. Stops quietly once `isCurrent` turns false (a

@@ -31,7 +31,10 @@
 //! Held equal to the frozen goldens by `test/rust-scientific-conformance-test.js`.
 
 use super::json_value::{push_opt, to_json_string, JsonValue};
-use super::scientific_common::{ascii, get_slice, js_number, ScientificParsed};
+use super::scientific_common::{
+    ascii, channel_colors_json, get_slice, js_number, micrometres_text, seconds_text,
+    ScientificParsed,
+};
 use super::xml::{parse_xml, Node};
 use crate::DecodeError;
 use std::collections::HashMap;
@@ -389,9 +392,14 @@ fn decode_czi_subblock(
                 pixel_type.channels
             )));
         }
+        let width = image.width() as usize;
+        let rows = (image.height() - image.missing_rows) as usize;
+        let mut pixels = image.take_data_as_u8();
+        // Rows a cut-off stream lacks are missing, not grey.
+        pixels.truncate(rows * width * pixel_type.channels as usize);
         return Ok(DecodedCziSubblock {
-            width: image.width() as usize,
-            pixels: image.take_data_as_u8(),
+            width,
+            pixels,
             rgb_order: pixel_type.channels >= 3,
         });
     }
@@ -767,11 +775,12 @@ fn scaling_distance(metadata: &Node, axis: &str) -> Option<f64> {
 }
 
 /// The dye, or else the name, of every channel of the image in the order of
-/// the `C` axis; `None` where the file names neither.
+/// the `C` axis, and the colour it is displayed in; `None` where the file has
+/// neither.
 ///
 /// Only the image's own channel list counts. The experiment settings list
 /// channels too, including ones that were switched off.
-fn channel_names(metadata: &Node) -> Vec<Option<String>> {
+fn channel_names(metadata: &Node) -> Vec<(Option<String>, Option<[u8; 3]>)> {
     let list = |path: &[&str]| -> Vec<&Node> {
         metadata.path(path).map_or_else(Vec::new, |channels| {
             channels.children_named("Channel").collect()
@@ -787,6 +796,15 @@ fn channel_names(metadata: &Node) -> Vec<Option<String>> {
         let name = node?.attribute("Name")?.trim();
         (!name.is_empty()).then(|| name.to_string())
     };
+    // `#AARRGGBB` or `#RRGGBB`; black would hide the channel.
+    let color = |node: Option<&Node>| -> Option<[u8; 3]> {
+        let text = text(node, "Color")?;
+        let digits = text.strip_prefix('#')?;
+        let digits = digits.get(digits.len().checked_sub(6)?..)?;
+        let [_, red, green, blue] = u32::from_str_radix(digits, 16).ok()?.to_be_bytes();
+        (red | green | blue != 0).then_some([red, green, blue])
+    };
+    let mut colors = Vec::new();
     let mut names: Vec<(Option<String>, Option<String>)> = Vec::new();
     for at in 0..image.len().max(display.len()) {
         let channel = image.get(at).copied();
@@ -816,6 +834,7 @@ fn channel_names(metadata: &Node) -> Vec<Option<String>> {
             .or_else(|| text(shown, "ShortName"))
             .or_else(|| text(channel, "Name"));
         names.push((dye, name));
+        colors.push(color(shown).or_else(|| color(channel)));
     }
     // Two channels of one dye are told apart by their names.
     let repeated =
@@ -829,6 +848,7 @@ fn channel_names(metadata: &Node) -> Vec<Option<String>> {
             (Some(dye), _) => Some(dye.clone()),
             (None, name) => name.clone(),
         })
+        .zip(colors)
         .collect()
 }
 
@@ -860,7 +880,9 @@ fn scene_names(metadata: &Node) -> Vec<(i64, String)> {
 #[derive(Default)]
 struct XmlMetadata {
     fields: Vec<(String, JsonValue)>,
-    channels: Vec<Option<String>>,
+    channels: Vec<(Option<String>, Option<[u8; 3]>)>,
+    /// Seconds between the time points of a regular series.
+    time_step: Option<f64>,
     scenes: Vec<(i64, String)>,
 }
 
@@ -899,6 +921,13 @@ fn czi_xml_metadata(xml: &str) -> XmlMetadata {
     XmlMetadata {
         fields,
         channels: metadata.map(channel_names).unwrap_or_default(),
+        time_step: metadata
+            .and_then(|m| {
+                let time = ["Information", "Image", "Dimensions", "T", "Positions"];
+                m.path(&time)?.path(&["Interval", "Increment"])
+            })
+            .and_then(|step| step.text.trim().parse::<f64>().ok())
+            .filter(|step| step.is_finite() && *step > 0.0),
         scenes: metadata.map(scene_names).unwrap_or_default(),
     }
 }
@@ -1819,7 +1848,7 @@ fn plane_metadata(
     let channel_count = axes.get("C").map_or(1, |(min, max)| max - min + 1);
     let channel_label = |at: i64| -> Option<String> {
         let position = usize::try_from(first_channel.checked_add(at)?).ok()?;
-        xml.channels.get(position)?.clone()
+        xml.channels.get(position)?.0.clone()
     };
     let channel_labels: Option<Vec<String>> = (0..channel_count)
         .any(|at| channel_label(at).is_some())
@@ -1844,7 +1873,35 @@ fn plane_metadata(
     let selected_channel = requested.get("C").map_or(0, |value| value - first_channel);
     let channel_name = channel_label(selected_channel);
 
+    let channel_colors: Vec<Option<[u8; 3]>> = (0..channel_count)
+        .map(|at| {
+            let position = usize::try_from(first_channel.checked_add(at)?).ok()?;
+            xml.channels.get(position)?.1
+        })
+        .collect();
+    let z_step = xml
+        .fields
+        .iter()
+        .find(|(name, _)| name == "scalingZUm")
+        .and_then(|(_, value)| value.as_num());
+    let time_step = xml.time_step;
+    // What the selected step stands for, beside its slider.
+    let reading = |name: &str, value: i64| -> Option<String> {
+        #[allow(clippy::cast_precision_loss)] // steps are far below 2^53
+        let value = value as f64;
+        match name {
+            "Z" => z_step.map(|step| micrometres_text(step * value)),
+            "T" => time_step.map(|step| seconds_text(step * value)),
+            _ => None,
+        }
+    };
+
     let mut fields: Vec<(String, JsonValue)> = xml.fields;
+    push_opt(
+        &mut fields,
+        "channelColors",
+        channel_colors_json(&channel_colors),
+    );
     if let Some(names) = &channel_labels {
         fields.push((
             "channelNames".to_string(),
@@ -1913,6 +1970,11 @@ fn plane_metadata(
                             JsonValue::Arr(labels.iter().cloned().map(JsonValue::Str).collect()),
                         ));
                     }
+                    push_opt(
+                        &mut entry,
+                        "valueLabel",
+                        reading(name, *value).map(JsonValue::Str),
+                    );
                     JsonValue::Obj(entry)
                 })
                 .collect(),
@@ -3165,6 +3227,9 @@ mod tests {
                  </DisplaySetting></Metadata></ImageDocument>"
             ))
             .channels
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect::<Vec<_>>()
         };
         let some = |name: &str| Some(name.to_string());
         assert_eq!(
@@ -3185,5 +3250,27 @@ mod tests {
             [some("Cy5 (Low)"), some("Cy5 (High)")]
         );
         assert_eq!(names("", ""), [] as [Option<String>; 0]);
+    }
+
+    #[test]
+    fn channels_carry_the_colour_they_are_displayed_in() {
+        let xml = "<ImageDocument><Metadata><Information><Image><Dimensions><Channels>\
+             <Channel Id=\"Channel:0\"><Color>#FFFF0000</Color></Channel>\
+             <Channel Id=\"Channel:1\"><Color>#0000FF</Color></Channel>\
+             <Channel Id=\"Channel:2\"/><Channel Id=\"Channel:3\"/></Channels></Dimensions>\
+             </Image></Information><DisplaySetting><Channels>\
+             <Channel Id=\"Channel:0\"><Color>#FF00FF33</Color></Channel>\
+             <Channel Id=\"Channel:2\"><Color>#FF000000</Color></Channel>\
+             <Channel Id=\"Channel:3\"><Color>red</Color></Channel>\
+             </Channels></DisplaySetting></Metadata></ImageDocument>";
+        let colors: Vec<_> = super::czi_xml_metadata(xml)
+            .channels
+            .into_iter()
+            .map(|(_, color)| color)
+            .collect();
+        assert_eq!(
+            colors,
+            [Some([0, 255, 0x33]), Some([0, 0, 255]), None, None]
+        );
     }
 }

@@ -76,6 +76,7 @@ const FORMAT_CASES: Case[] = [
   // pool; forced here for the small samples, against the same goldens.
   { file: 'test-samples/standalone_rgb8.jp2', note: 'code-block shares', jp2Shares: true },
   { file: 'test-samples/standalone_gray8.j2k', note: 'code-block shares', jp2Shares: true },
+  { file: 'test-samples/scientific/synthetic-ct-jpeg2000.dcm', note: 'code-block shares', jp2Shares: true },
   // Scientific containers.
   { file: 'test-samples/scientific/synthetic-gradient.fits' },
   { file: 'test-samples/scientific/synthetic-gradient-rice.fits.fz' },
@@ -86,6 +87,7 @@ const FORMAT_CASES: Case[] = [
   { file: 'test-samples/scientific/synthetic-stack.czi' },
   { file: 'test-samples/scientific/synthetic-stack.nd2' },
   { file: 'test-samples/scientific/synthetic-stack.lif' },
+  { file: 'test-samples/scientific/synthetic-object.lof' },
   { file: 'test-samples/scientific/synthetic-flim.sdt' },
   // Layered documents.
   { file: 'test-samples/e2e/pattern.psd' },

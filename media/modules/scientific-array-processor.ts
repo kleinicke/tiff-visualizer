@@ -1,3 +1,4 @@
+import { distinctChannelColors, type ChannelAxis } from './channel-axis.js';
 import { imageRaster, retainedBytes, type ActiveImage, type DecodedSnapshot } from './active-image.js';
 "use strict";
 
@@ -7,6 +8,7 @@ import { DecodeWorkerClient } from './decode-worker-client.js';
 import { DecoderVerdict, RangedFile } from './ranged-source.js';
 import { isSourceOffered } from './pushed-source.js';
 import { PerfTrace } from './perf-trace.js';
+import { decodeJpeg2000BlocksParallel, minParallelJpeg2000Bytes } from './strip-parallel-decode.js';
 import type { SettingsManager } from './settings-manager.js';
 import type { DeferredRenderOptions } from './types.js';
 import type { ScientificDecodedImage } from './types.js';
@@ -20,6 +22,28 @@ function attributeTags(groups: unknown): TagEntry[] {
 }
 
 type VsCodeApi = { postMessage: (msg: any) => any };
+
+interface Jpeg2000Frame { header: Uint8Array; codestream: Uint8Array; frameIndex: number }
+
+/**
+ * Decode a DICOM frame's codestream on the codec pool; null when the pool is
+ * unavailable or refuses it, and one worker then says what is wrong.
+ */
+async function decodeJpeg2000Frame({ header, codestream, frameIndex }: Jpeg2000Frame): Promise<ScientificDecodedImage | null> {
+	const started = performance.now();
+	try {
+		const parallel = await decodeJpeg2000BlocksParallel(codestream.buffer as ArrayBuffer, undefined, { header, frameIndex });
+		if (!parallel) { return null; }
+		PerfTrace.mark('decode-dicom-jp2-shares');
+		PerfTrace.detail(`decode-dicom-jp2-${parallel.workers}-workers`, performance.now() - started);
+		PerfTrace.detail('decode-dicom-jp2-slowest-worker', parallel.slowestWorkerMs);
+		PerfTrace.detail('decode-dicom-jp2-finish-worker', parallel.finishMs);
+		return parallel.decoded;
+	} catch (error) {
+		console.warn('[DICOM] shared JPEG 2000 decode failed, decoding in one worker:', error);
+		return null;
+	}
+}
 
 export interface ScientificArrayProcessorConfig {
 	workerFormat: 'sgi' | 'fits' | 'dicom' | 'netcdf' | 'czi' | 'nd2' | 'lif' | 'sdt' | 'jxr' | 'jp2' | 'jxl';
@@ -35,6 +59,11 @@ export interface ScientificArrayProcessorConfig {
 	 * read. Falls back to reading the file whole when ranges are unavailable.
 	 */
 	ranged?: 'nd2' | 'lif' | 'fits' | 'netcdf';
+	/**
+	 * Let several workers share a large JPEG 2000 frame. DICOM only: the
+	 * decode worker hands such a frame over instead of decoding it alone.
+	 */
+	sharesJpeg2000?: boolean;
 	formatLabel: string;
 	formatType: 'sgi' | 'fits' | 'dicom' | 'netcdf' | 'czi' | 'nd2' | 'lif' | 'sdt' | 'jxr' | 'jp2' | 'jxl';
 	/**
@@ -172,13 +201,42 @@ export class ScientificArrayProcessor extends PfmProcessor {
 	_rangedTried = '';
 
 	async load(src: string, decodeOptions: Record<string, any> = {}) {
+		const decoded = await this._decodePlane(src, decodeOptions);
+		this._loadedSrc = src;
+		return this._adoptDecoded(decoded);
+	}
+
+	/**
+	 * The channels of a file that stores each one behind the `C` selector, for
+	 * the composite; null when the shown plane is the whole picture. A colour
+	 * plane, or a mosaic shown level by level, has no axis.
+	 */
+	channelAxis(): ChannelAxis | null {
+		const raw = this._lastRaw;
+		const src = this._loadedSrc;
+		const selector = this.metadata.selectors?.find((entry: { name: string }) => entry.name === 'C');
+		if (!raw || !src || raw.channels !== 1 || !(selector?.size > 1)) { return null; }
+		const { C: current = 0, ...position } = this.metadata.selectedIndices as Record<string, number> || {};
+		return {
+			count: selector.size,
+			current,
+			names: this.metadata.channelNames || selector.labels || [],
+			colors: distinctChannelColors((this.metadata.channelColors || []).map((color: string) => color || undefined)),
+			position: JSON.stringify(position),
+			decode: async channel => {
+				const decoded = channel === current ? { ...raw, metadata: this.metadata }
+					: await this._decodePlane(src, { indices: { ...position, C: channel } });
+				return { data: decoded.data, width: decoded.width, height: decoded.height, channels: decoded.channels, notice: decoded.metadata?.notice };
+			},
+		};
+	}
+
+	/** Decode one plane without showing it. */
+	async _decodePlane(src: string, decodeOptions: Record<string, any>): Promise<ScientificDecodedImage> {
 		const signal = this.loadSignal;
 		if (this.config.ranged && this.decodeWorker) {
 			const decoded = await this._loadRanged(src, decodeOptions);
-			if (decoded) {
-				this._loadedSrc = src;
-				return this._adoptDecoded(decoded);
-			}
+			if (decoded) { return decoded; }
 		}
 		// When the worker still holds this file, send no bytes at all: refetching
 		// a large stack per plane costs far more than the decode does. On a miss
@@ -192,17 +250,24 @@ export class ScientificArrayProcessor extends PfmProcessor {
 			: await DecodeWorkerClient.fetchArrayBuffer(src, signal, this.config.workerFormat);
 		if (signal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
 		const options = cacheKey ? { ...decodeOptions, sourceCacheKey: cacheKey } : decodeOptions;
+		const decode = (bytes: ArrayBuffer, extra: Record<string, any> = {}) => DecodeWorkerClient.decodeWithFallback(
+			this.decodeWorker,
+			this.config.workerFormat,
+			bytes,
+			src,
+			signal,
+			(localBuffer, opts) => this.config.parse(localBuffer, opts),
+			{ ...options, ...extra },
+		);
 		let decoded: ScientificDecodedImage;
 		try {
-			decoded = await DecodeWorkerClient.decodeWithFallback(
-				this.decodeWorker,
-				this.config.workerFormat,
-				buffer,
-				src,
-				signal,
-				(localBuffer, opts) => this.config.parse(localBuffer, opts),
-				options,
-			);
+			decoded = await decode(buffer, this.config.sharesJpeg2000 && cacheKey ? { jpeg2000SharesMinBytes: minParallelJpeg2000Bytes() } : {});
+			const { jpeg2000Frame } = decoded as { jpeg2000Frame?: Jpeg2000Frame };
+			if (jpeg2000Frame) {
+				// The worker kept the file, so it can still decode the frame alone.
+				decoded = await decodeJpeg2000Frame(jpeg2000Frame) ?? await decode(new ArrayBuffer(0));
+				if (signal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
+			}
 		} catch (error) {
 			// Never let a stale cache assumption strand the next load.
 			this._workerCachedSource = '';
@@ -210,8 +275,7 @@ export class ScientificArrayProcessor extends PfmProcessor {
 		}
 		// The worker lets go of a file that holds a single plane.
 		this._workerCachedSource = decoded.sourceRetained === false ? '' : cacheKey;
-		this._loadedSrc = src;
-		return this._adoptDecoded(decoded);
+		return decoded;
 	}
 
 	/** The ranged decode of `src`, or null to read it whole instead. */

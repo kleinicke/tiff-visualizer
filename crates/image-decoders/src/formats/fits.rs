@@ -796,31 +796,6 @@ pub(crate) fn decode_fits_impl(data: &[u8]) -> Result<ScientificParsed, DecodeEr
     decode_fits_with(data, "")
 }
 
-/// The bytes of a gzip-compressed FITS file (`.fits.gz`), which may consist
-/// of several gzip members.
-fn inflate_file(data: &[u8]) -> Result<Vec<u8>, DecodeError> {
-    use std::io::Read;
-    const LIMIT: usize = 1 << 30;
-    let failed =
-        |e: std::io::Error| DecodeError::new(format!("Invalid gzip-compressed FITS file: {e}"));
-    let mut out: Vec<u8> = Vec::new();
-    // The last four bytes hold the size, a hint a corrupt file can fake.
-    if let Some(tail) = data.last_chunk::<4>() {
-        let hint = u32::from_le_bytes(*tail) as usize;
-        if hint <= (256 << 20).min(data.len().saturating_mul(256)) {
-            let _ = out.try_reserve_exact(hint + 32);
-        }
-    }
-    let mut stream = flate2::read::MultiGzDecoder::new(data).take(LIMIT as u64 + 1);
-    stream.read_to_end(&mut out).map_err(failed)?;
-    if out.len() > LIMIT {
-        return Err(DecodeError::new(
-            "The gzip-compressed FITS file is larger than 1 GiB; decompress it to open it",
-        ));
-    }
-    Ok(out)
-}
-
 /// [`decode_fits_impl`] at the picture `options_json` selects:
 /// `{"indices":{"HDU":n,"Axis 3":k,"Axis 4":j}}`, the n-th HDU that holds a
 /// picture and an index for each further axis (each clamped; absent means 0).
@@ -829,8 +804,8 @@ pub(crate) fn decode_fits_with(
     data: &[u8],
     options_json: &str,
 ) -> Result<ScientificParsed, DecodeError> {
-    if data.starts_with(&[0x1f, 0x8b]) {
-        let inflated = inflate_file(data)?;
+    if super::gzip::is_gzip(data) {
+        let inflated = super::gzip::gunzip(data)?;
         return decode_fits_sparse(&SparseFile::whole(&inflated), options_json);
     }
     decode_fits_sparse(&SparseFile::whole(data), options_json)

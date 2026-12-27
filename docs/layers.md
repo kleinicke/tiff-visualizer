@@ -48,6 +48,15 @@ time:
 - **Posterize** — quantise levels
 - **Invert** — negate
 
+- **Brightness/Contrast**, **Hue/Saturation**, **Channel Mixer**, **Color
+  Balance**, **Black & White** and **Gradient Map**
+
+They follow Photoshop's formulas, so an imported adjustment layer looks as it
+does there: within two of 255 levels for everything but Color Balance and
+Gradient Map, which are only similar, and Hue/Saturation where two color ranges
+with a saturation change overlap. Files from GIMP and Krita keep GIMP's
+Brightness/Contrast.
+
 Filters are listed under their layer and can be reordered, edited or deleted.
 Layer and filter changes support keyboard undo/redo.
 
