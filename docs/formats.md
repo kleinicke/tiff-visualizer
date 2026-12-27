@@ -112,7 +112,12 @@ JPEG 2000, JPEG XR, LERC, LZMA, WebP and lossless or 12-bit JPEG are decoded by
 a second WebAssembly module downloaded only when a file declares one of them —
 see "How the decoder is packaged" below.
 
-Not decoded: old-style JPEG (compression 6), and the legacy
+Old-style JPEG (compression 6) opens in the forms found in scanner archives: a
+complete JPEG inside the file, a separate header, or bare tables with the image
+in strips. Three-channel pages are read as YCbCr even where the file says RGB,
+as libtiff does.
+
+Not decoded: lossless old-style JPEG stored as bare tables, and the legacy
 PixarLog, ThunderScan, NeXT and JBIG codecs. Files using any of these
 report the codec by name rather than failing silently.
 
@@ -145,7 +150,8 @@ Large single-page grayscale TIFFs can open without stored overviews. The
 viewer generates a preview for signed and unsigned integer and floating-point
 images of 8 to 64 bits when either side exceeds 32,767 pixels or the image exceeds
 268,435,456 pixels. Float32 images also use this path above 130 megapixels.
-This requires upright, black-is-zero data with independently decodable strips
+WhiteIsZero images and 8- or 16-bit palette images such as land-cover maps are
+included. This requires upright data with independently decodable strips
 or tiles of at most 8 million pixels. Contiguous uncompressed strips can be
 split into smaller bands, even when the file contains only one strip.
 

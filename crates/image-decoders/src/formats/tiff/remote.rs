@@ -78,6 +78,7 @@ pub fn ifd_json(header: &[u8], data: &[u8], offset: u64) -> Result<String, Decod
     let mut separate_planes = false;
     let mut sub_ifds = String::from("null");
     let mut orientation = 1;
+    let mut scattered = false;
     let mut facts = TiffPageFacts {
         samples_per_pixel: 1,
         bits_per_sample: 1,
@@ -101,6 +102,8 @@ pub fn ifd_json(header: &[u8], data: &[u8], offset: u64) -> Result<String, Decod
             256 => facts.width = first() as u32,
             257 => facts.height = first() as u32,
             258 => facts.bits_per_sample = first() as u32,
+            // The tags of an old-style JPEG point at tables all over the file.
+            259 => scattered = first() == 6 && !big,
             262 => facts.photometric = first() as u32,
             274 => orientation = first(),
             277 => facts.samples_per_pixel = first() as u32,
@@ -174,7 +177,7 @@ pub fn ifd_json(header: &[u8], data: &[u8], offset: u64) -> Result<String, Decod
         1
     };
     Ok(format!(
-        "{{\"length\":{length},\"nextOffset\":{next},\"planes\":{planes},\"tables\":[{}],\"patches\":[{}],\"values\":[{}],\"subIfds\":{sub_ifds},\"orientation\":{orientation},\"facts\":{:?}}}",
+        "{{\"length\":{length},\"nextOffset\":{next},\"planes\":{planes},\"tables\":[{}],\"patches\":[{}],\"values\":[{}],\"subIfds\":{sub_ifds},\"orientation\":{orientation},\"scattered\":{scattered},\"facts\":{:?}}}",
         tables.join(","),
         patches.join(","),
         values.join(","),

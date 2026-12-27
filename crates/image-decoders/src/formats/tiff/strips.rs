@@ -45,6 +45,9 @@ pub struct FloatStripPlan {
     /// `JPEGTables` (tag 347) for compression 7: the abbreviated table stream
     /// each block's frame is completed with. Empty when absent or not JPEG.
     pub jpeg_tables: Vec<u8>,
+    /// `ColorMap` of a palette page whose blocks hold indices; otherwise empty.
+    /// Only regions and previews read such a page block by block.
+    pub(crate) palette: Vec<u64>,
     /// `FillOrder` 2: the bits of every stored byte are in reverse order.
     pub reverse_bits: bool,
     /// How the blocks of a fax page (compression 2 to 4) are coded.
@@ -66,7 +69,7 @@ impl FloatStripPlan {
         let oversized = pixels > crate::MAX_CANVAS_PIXELS
             || self.width.max(self.height) > crate::MAX_CANVAS_SIDE;
         self.channels == 1
-            && self.photometric_interpretation == 1
+            && self.photometric_interpretation <= 1
             && match (self.sample_format, self.bits_per_sample) {
                 (3, 32) => oversized || pixels > 130_000_000,
                 (1..=3, 8 | 16 | 32 | 64) => oversized,
@@ -82,6 +85,7 @@ impl FloatStripPlan {
             || self.width.max(self.height) > crate::MAX_CANVAS_SIDE;
         let rgb = match self.photometric_interpretation {
             2 => matches!(self.channels, 3 | 4),
+            3 => !self.palette.is_empty(),
             6 => self.channels == 3 && self.compression == 7 && self.bits_per_sample == 8,
             _ => false,
         };

@@ -308,3 +308,47 @@ fn tiled_logl_decodes_to_luminance() {
         assert!((value - expected).abs() < 0.01, "{index}: {value}");
     }
 }
+
+/// Old-style JPEG pages against the same JPEG image decoded on its own.
+#[test]
+fn old_style_jpeg_pages_match_their_jpeg() {
+    use zune_jpeg::zune_core::bytestream::ZCursor;
+    let samples = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test-samples/");
+    let read = |name: &str| std::fs::read(format!("{samples}{name}")).unwrap();
+    for (page, jpeg, channels) in [
+        ("ojpeg_jif.tif", "ojpeg.jpg", 3),
+        ("ojpeg_header.tif", "ojpeg.jpg", 3),
+        ("ojpeg_tables.tif", "ojpeg_tables.jpg", 3),
+        ("ojpeg_tables_gray.tif", "ojpeg_tables_gray.jpg", 1),
+    ] {
+        let expected = zune_jpeg::JpegDecoder::new(ZCursor::new(read(jpeg)))
+            .decode()
+            .unwrap();
+        // Gray comes out of this decoder as three equal samples.
+        let step = if channels == 1 {
+            expected.len() / (70 * 40)
+        } else {
+            1
+        };
+        let expected: Vec<u8> = expected.into_iter().step_by(step).collect();
+        let decoded = decode_tiff_impl(&read(page), true, 0).unwrap();
+        assert_eq!((decoded.width, decoded.height), (70, 40), "{page}");
+        assert_eq!(decoded.channels, channels, "{page}");
+        assert!(decoded.data == expected, "{page}");
+    }
+}
+
+/// Damage anywhere in an old-style JPEG page is an error, never a crash.
+#[test]
+fn damaged_old_style_jpeg_pages_do_not_crash() {
+    let samples = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test-samples/");
+    for name in ["ojpeg_jif.tif", "ojpeg_header.tif", "ojpeg_tables.tif"] {
+        let whole = std::fs::read(format!("{samples}{name}")).unwrap();
+        for at in 0..whole.len() {
+            let mut damaged = whole.clone();
+            damaged[at] ^= 0xff;
+            let _ = decode_tiff_impl(&damaged, false, 0);
+            let _ = decode_tiff_impl(&whole[..at], false, 0);
+        }
+    }
+}
