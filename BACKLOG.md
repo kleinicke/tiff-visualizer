@@ -2505,7 +2505,7 @@ inspection, measurement, statistics and export read exactly what they always did
    `media/modules/viewport-tiles.ts` holds the policy — snap outward to blocks,
    ask for half a screen of margin, fall back to the whole page past 60% of it —
    with `test/viewport-tiles-test.js` pinning the arithmetic. The first consumer
-   is behind `tiffVisualizer.experimentalRegionDecode`: while a reduced pyramid
+   was behind the setting `experimentalRegionDecode`, since removed: while a reduced pyramid
    level is displayed, hovering reads the STORED value for that pixel out of the
    file (one block, ~2 ms) instead of reporting the overview's average.
 
