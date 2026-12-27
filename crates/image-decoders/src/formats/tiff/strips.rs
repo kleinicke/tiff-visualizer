@@ -735,7 +735,38 @@ fn decode_jpegxr_block(
 ) -> Result<Vec<u8>, DecodeError> {
     let decoded = crate::formats::jpegxr::decode_jpegxr_pixels(block, context)?;
     let bytes_per_sample = (decoded.bits_per_sample as usize).div_ceil(8);
+    // A coded image of another shape or type can hold enough bytes and would
+    // still show folded rows or misread samples.
+    let float = decoded.format.sample_format() == jpegxr::SampleFormat::FloatingPoint;
+    if decoded.bits_per_sample != info.bits_per_sample || float != (info.sample_format == 3) {
+        return Err(DecodeError::new(format!(
+            "{context}: JPEG XR block holds {}-bit {:?} samples, the TIFF declares {} bits",
+            decoded.bits_per_sample,
+            decoded.format.sample_format(),
+            info.bits_per_sample
+        )));
+    }
+    let coded_width = decoded.width as usize;
+    let coded_row = decoded.row_bytes();
     let mut data = decoded.pixels;
+    if let Some((width, height)) = info.jpeg_extent {
+        if coded_width < width
+            || coded_row * width / coded_width * (decoded.height as usize) < expected_len
+        {
+            return Err(DecodeError::new(format!(
+                "{context}: JPEG XR block is {coded_width}x{} with {} channels, too small for {width}x{height}",
+                decoded.height, decoded.channels
+            )));
+        }
+        // An encoder may round the coded width up.
+        if coded_width > width && bytes_per_sample * 8 == decoded.bits_per_sample as usize {
+            let row = coded_row / coded_width * width;
+            for at in 1..data.len() / coded_row {
+                data.copy_within(at * coded_row..at * coded_row + row, at * row);
+            }
+            data.truncate(data.len() / coded_row * row);
+        }
+    }
     if bytes_per_sample > 1 && !info.little_endian {
         for sample in data.chunks_exact_mut(bytes_per_sample) {
             sample.reverse();
