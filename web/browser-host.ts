@@ -13,7 +13,7 @@ import { formatNumber, formatRange } from '../shared/number-format';
 import { setSiblingLookup, startSelectedSource, startSelectedTiff, STREAMED_TIFF_MIN_BYTES } from '../media/modules/selected-file.js';
 import { sharedTiffModule } from '../media/modules/shared-tiff-module.js';
 import { countTiffImages } from '../media/modules/ranged-datasets.js';
-import { autoRanges } from '../media/modules/auto-ranges.js';
+import { offeredRanges } from '../media/modules/auto-ranges.js';
 import { installPythonHost } from './python-host';
 import { flushSync, hydrate, mount } from 'svelte';
 import App from './App.svelte';
@@ -98,11 +98,13 @@ if (toolbar) toolbarObserver.observe(toolbar);
 const STORAGE_STATE = 'scientific-image-visualizer.webview-state';
 const STORAGE_THEME = 'scientific-image-visualizer.theme';
 const STORAGE_SCROLL_TO_ZOOM = 'scientific-image-visualizer.scroll-to-zoom';
+const STORAGE_KEEP_PLANE_RANGE = 'scientific-image-visualizer.keep-plane-range';
 const STORAGE_NETCDF_NORTH_UP = 'scientific-image-visualizer.netcdf-north-up';
 const STORAGE_RAW_LAYOUTS = 'scientific-image-visualizer.raw-layouts';
 const STORAGE_URL_HISTORY = 'scientific-image-visualizer.url-history';
 /** Beside the formats' settings in a JetBrains session. */
 const RAW_LAYOUTS_KEY = 'raw-layouts';
+const KEEP_PLANE_RANGE_KEY = 'keep-plane-range';
 const POINT_CLOUD_URL = 'https://3d.f-kleinicke.de/';
 const POINT_CLOUD_ORIGIN = new URL(POINT_CLOUD_URL).origin;
 /** Files whose first bytes the page wants beside them, to read the rest plane by plane. */
@@ -192,6 +194,7 @@ function baseSettings(): ViewerSettings {
     showPatientSides,
     scrollToZoom: readScrollToZoom(),
     netcdfNorthUp: readNetcdfNorthUp(),
+    keepPlaneRange: readKeepPlaneRange(),
     gpuAcceleration: true,
     plyVisualizerInstalled: true,
     extensionVersion: 'web-1',
@@ -210,6 +213,13 @@ function readNetcdfNorthUp(): boolean {
   // JetBrains editors keep it with the NetCDF display settings of the IDE session.
   if (embeddedIde) return formatSettings.get('netcdf')?.netcdfNorthUp !== false;
   try { return localStorage.getItem(STORAGE_NETCDF_NORTH_UP) !== 'false'; } catch { return true; }
+}
+
+/** The extension's `tiffVisualizer.keepPlaneRange` preference, off unless turned on here. */
+function readKeepPlaneRange(): boolean {
+  // JetBrains editors keep it with the settings of the IDE session.
+  if (embeddedIde) return formatSettings.get(KEEP_PLANE_RANGE_KEY)?.keepPlaneRange === true;
+  try { return localStorage.getItem(STORAGE_KEEP_PLANE_RANGE) === 'true'; } catch { return false; }
 }
 
 /** How files without a header were described before. */
@@ -465,11 +475,21 @@ async function openCurrentAsPointCloud(): Promise<void> {
   sendProbe();
 }
 
-function sendCurrentSettings(reason: string): void {
-  if (files[fileIndex]) {
-    currentSettings.resourceUri = files[fileIndex].resourceUri;
-    currentSettings.src = files[fileIndex].url;
+/** Name the file on screen in the settings: in a dataset, that of the shown plane. */
+function nameShownSource(): void {
+  const plane = currentDataset && findDatasetPlane(currentDataset, currentDatasetSeries, currentDatasetCoordinates)?.plane;
+  const entry = files[fileIndex];
+  if (plane) {
+    currentSettings.resourceUri = plane.resourceUri;
+    currentSettings.src = plane.src;
+  } else if (entry) {
+    currentSettings.resourceUri = entry.resourceUri;
+    currentSettings.src = entry.url;
   }
+}
+
+function sendCurrentSettings(reason: string): void {
+  nameShownSource();
   formatSettings.set(currentFormat, structuredClone(currentSettings));
   saveIdeState('formats');
   sendToViewer({ type: 'updateSettings', settings: currentSettings, reason });
@@ -591,7 +611,7 @@ function openControlPopover(kind: ControlPopoverKind): void {
     };
   }
   controlForm = flushSync(() => mount(DisplayForm, { target: content, props: { kind, settings: structuredClone(currentSettings), zoom: currentZoom, isSingleChannelInteger, imageRange, canCenterOnZero, canSkipOutliers: !convertedValues, submit,
-    autoRanges: autoRanges(currentFormatInfo), autoRange: currentStats?.label,
+    autoRanges: offeredRanges(currentFormatInfo, currentStats), autoRange: currentStats?.label,
     step: (direction: 'zoomIn' | 'zoomOut') => sendToViewer({ type: direction }) } }));
   popover.hidden = false;
   (content.querySelector('input, select') as HTMLElement | null)?.focus();
@@ -1376,10 +1396,7 @@ function handleFormatInfo(message: Extract<ViewerToHostMessage, { type: 'formatI
     }
   }
   currentSettings = structuredClone(formatSettings.get(format) || defaultsForFormat(format));
-  if (files[fileIndex]) {
-    currentSettings.resourceUri = files[fileIndex].resourceUri;
-    currentSettings.src = files[fileIndex].url;
-  }
+  nameShownSource();
   if (message.value?.isInitialLoad) {
     sendToViewer({
       type: 'updateSettings',
@@ -1508,6 +1525,14 @@ function executeCommand(command: string): void {
     for (const settings of formatSettings.values()) settings.netcdfNorthUp = enabled;
     sendCurrentSettings('browser-netcdf-north-up');
     showToast(enabled ? 'NetCDF maps are shown with north at the top.' : 'NetCDF maps are shown in their stored row order.');
+  } else if (command === 'tiffVisualizer.toggleKeepPlaneRange') {
+    const enabled = !currentSettings.keepPlaneRange;
+    if (embeddedIde) formatSettings.set(KEEP_PLANE_RANGE_KEY, { ...baseSettings() });
+    else try { localStorage.setItem(STORAGE_KEEP_PLANE_RANGE, String(enabled)); } catch { /* storage unavailable */ }
+    currentSettings.keepPlaneRange = enabled;
+    for (const settings of formatSettings.values()) settings.keepPlaneRange = enabled;
+    sendCurrentSettings('browser-keep-plane-range');
+    showToast(enabled ? 'Brightness stays the same from plane to plane. "Fit this plane" in the range menu sets a new range.' : 'Every plane gets its own brightness range.');
   } else if (command === 'tiffVisualizer.resetAllSettings') {
     if (!window.confirm('Reset all display settings to defaults? This clears the normalization, gamma and brightness kept for every image format.')) return;
     formatSettings.clear();
@@ -1901,6 +1926,8 @@ document.addEventListener('DOMContentLoaded', () => {
     if (scrollToZoom) scrollToZoom.textContent = readScrollToZoom() ? '✓ Scroll to zoom' : 'Scroll to zoom';
     const northUp = moreMenu.querySelector('[data-web-command="tiffVisualizer.toggleNetcdfNorthUp"]');
     if (northUp) northUp.textContent = `${readNetcdfNorthUp() ? '✓ ' : ''}North up for NetCDF maps`;
+    const keepRange = moreMenu.querySelector('[data-web-command="tiffVisualizer.toggleKeepPlaneRange"]');
+    if (keepRange) keepRange.textContent = `${readKeepPlaneRange() ? '✓ ' : ''}Keep brightness between planes`;
     moreButton.setAttribute('aria-expanded', String(!moreMenu.hidden));
   });
   document.querySelector('[data-web-action="close-compare"]')?.addEventListener('click', () => closeCompare?.());

@@ -240,7 +240,7 @@ export function isTensorFormat(label: string | null | undefined): boolean {
 
 /** Formats whose decoded data can be opened as a point cloud, by settings key. */
 export const POINT_CLOUD_FORMATS: readonly string[] = [
-	'tiff-float', 'tiff-float-gray', 'tiff-int', 'tiff-int-signed', 'tiff-int-wide', 'tiff-uint16',
+	'tiff-float', 'tiff-float-gray', 'tiff-int', 'tiff-int-saved-range', 'tiff-int-signed', 'tiff-int-wide', 'tiff-uint16',
 	'pfm', 'pfm-gray', 'npy', 'npy-float', 'npy-uint', 'png',
 ];
 
