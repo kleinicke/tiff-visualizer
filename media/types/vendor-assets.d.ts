@@ -144,6 +144,9 @@ declare module '*/wasm/tiff-wasm.js' {
 	export const decode_psd_composite_rows: any;
 	export const decode_psd_zip_layer: any;
 	export const yuv_rows_to_rgb16: any;
+	export const linear_rgb_to_srgb: any;
+	export const hdr_to_display: any;
+	export const hdr_pixel_nits: any;
 	export const decode_psd_composite: any;
 	export const psd_channels: any;
 	export const decode_psd_channel: any;

@@ -13,6 +13,7 @@ import type { DeferredRenderOptions, RenderOptions, Stats } from './types.js';
 import { incompleteImage, incompleteImageText, reportIncompleteImage } from './incomplete-image.js';
 import { decodeExrLocal } from './main-thread-decode.js';
 import { isColorPicture } from './exr-color.js';
+import { convertToSrgb, lightView, type ColorSwitch } from './light-view.js';
 import { tryParallelExrDecode } from './exr-parallel-decode.js';
 
 type VsCodeApi = { postMessage: (msg: any) => any };
@@ -42,6 +43,18 @@ interface ExrImageData {
 	 * channel counts and source-sample consumers are unchanged.
 	 */
 	impliedAlpha: boolean;
+	/** Chromaticities of a colour picture that is not in Rec. 709: x and y of red, green, blue and white. */
+	primaries?: Float32Array;
+	/** `data` in sRGB primaries, while the picture is shown converted. */
+	converted?: Float32Array;
+}
+
+/** The coordinates in the text of a `chromaticities` attribute, unless they are those of the screen. */
+function otherPrimaries(chromaticities: string): Float32Array | undefined {
+	if (!chromaticities || chromaticities.startsWith('Rec. 709')) { return undefined; }
+	const points = chromaticities.slice(chromaticities.indexOf('red ')).match(/-?\d+(?:\.\d+)?(?:e-?\d+)?/g)?.map(Number);
+	// Some writers leave the attribute empty; a white point has a height.
+	return points?.length === 8 && points[7] > 0 ? Float32Array.from(points) : undefined;
 }
 
 /** Three.js's codes for the sample types, which the decoder reports. */
@@ -69,7 +82,8 @@ export class ExrProcessor {
       const metadata = this.metadata;
       const preferred = this.preferredChannelLabel;
       // Picking another layer since makes a decode show that layer instead.
-      return { width, height, bytes: retainedBytes(raw, tags, metadata), stillCurrent: () => this.preferredChannelLabel === preferred, restore: () => {
+      return { width, height, bytes: retainedBytes(raw, tags, metadata), stillCurrent: () => this.preferredChannelLabel === preferred
+              && (!raw.primaries || !!raw.converted === lightView.convertPrimaries), restore: () => {
               this.rawExrData = raw;
               this._lastAllTags = tags;
               this.metadata = metadata;
@@ -331,6 +345,13 @@ export class ExrProcessor {
 				channelNames: channelNames || [], // Original EXR channel names
 				impliedAlpha
 			};
+			const primaries = isColorPicture(displayedChannels) && channels >= 3 && data instanceof Float32Array
+				? otherPrimaries(this._attribute('chromaticities')) : undefined;
+			if (primaries) {
+				this.rawExrData.primaries = primaries;
+				if (lightView.convertPrimaries) { await this.colorSwitch?.set(true); }
+				if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
+			}
 
 			// Send format information to VS Code BEFORE rendering. A "Channels"
 			// change re-sends it (not as an initial load) so the status bar
@@ -374,11 +395,27 @@ export class ExrProcessor {
 		}
 	}
 
+	private _attribute(name: string): string {
+		return String(this._lastAllTags.find(tag => tag.name === name)?.value ?? '');
+	}
+
+	/** "Convert Colors to sRGB" for a colour picture in other primaries. */
+	get colorSwitch(): ColorSwitch | null {
+		const raw = this.rawExrData;
+		const { primaries, data, channels } = raw ?? {};
+		if (!raw || !primaries || !(data instanceof Float32Array)) { return null; }
+		return { label: 'Convert Colors to sRGB', on: !!raw.converted, set: async on => {
+			lightView.convertPrimaries = on;
+			raw.converted = on ? raw.converted ?? await convertToSrgb(data, channels!, primaries) : undefined;
+			return true;
+		} };
+	}
+
 	/** The Metadata panel's summary; every header attribute is listed below it. */
 	metadataFields(): Record<string, string> {
 		const raw = this.rawExrData;
 		if (!raw) { return {}; }
-		const attribute = (name: string) => String(this._lastAllTags.find(tag => tag.name === name)?.value ?? '');
+		const attribute = (name: string) => this._attribute(name);
 		const fields: Record<string, string> = {
 			'Dimensions': `${raw.width} x ${raw.height}`,
 			'Channels': String(raw.impliedAlpha ? 4 : raw.channels),
@@ -395,7 +432,7 @@ export class ExrProcessor {
 		const aspect = attribute('pixelAspectRatio');
 		if (aspect && aspect !== '1') { fields['Pixel Aspect Ratio'] = `${aspect} (shown with square pixels)`; }
 		const primaries = attribute('chromaticities');
-		if (primaries && !primaries.startsWith('Rec. 709')) { fields['Primaries'] = `${primaries.replace(/: .*/, '')} (shown without conversion)`; }
+		if (primaries && !primaries.startsWith('Rec. 709')) { fields['Primaries'] = `${primaries.replace(/: .*/, '')} (${raw.converted ? 'shown as sRGB' : 'shown without conversion'})`; }
 		return fields;
 	}
 
@@ -430,13 +467,14 @@ export class ExrProcessor {
 			throw new Error('No EXR data loaded');
 		}
 
-		const { width, height, data, channels, impliedAlpha } = this.rawExrData;
+		const { width, height, channels, impliedAlpha, converted } = this.rawExrData;
+		const data = converted ?? this.rawExrData.data;
 		const isGammaMode = settings.normalization?.gammaMode || false;
 
 		// Calculate stats if needed (for auto-normalize or just to have them)
 		let stats: Stats | undefined = this._cachedStats;
 		if (!stats && NormalizationHelper.needsStats(settings)) {
-			stats = ImageStatsCalculator.calculateFloatStats(data as Float32Array, width, height, channels);
+			stats = ImageStatsCalculator.calculateFloatStats(this.rawExrData.data as Float32Array, width, height, channels);
 			this._cachedStats = stats;
 			this._statsUnreported = true;
 		}
@@ -464,7 +502,7 @@ export class ExrProcessor {
 			channels,
 			isFloat: true,
 			settings,
-			collectHistogram: renderOptions.collectHistogram === true
+			collectHistogram: renderOptions.collectHistogram === true && !converted
 		})) {
 			const rendered = this._webglRenderer.render(renderOptions.targetCanvas, {
 				data,
@@ -490,7 +528,7 @@ export class ExrProcessor {
 		// Create options object
 		const options: RenderOptions = {
 			nanColor: nanColor,
-			collectHistogram: renderOptions.collectHistogram === true
+			collectHistogram: renderOptions.collectHistogram === true && !converted
 		};
 
 		const imageData = ImageRenderer.render(

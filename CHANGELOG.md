@@ -2,6 +2,8 @@
 
 ## 1.12.0
 
+- See HDR PNG and 10-bit AVIF pictures (PQ and HLG) by the light they stand for: **Interpret as Light (HDR)** in the right-click menu, off by default. Exposure then works on real light, and the pixel readout adds the brightness in nits beside the stored values.
+- See EXR files in ACES and other color spaces in the colors of the screen: **Convert Colors to sRGB** in the right-click menu, off by default. The values stay as stored.
 - Keep the colors of HDR and other color-tagged PNG files in VS Code when the gamma or brightness changes. They used to jump to the flat stored values.
 - Show the whole DICOM header in the Metadata panel: the File Meta group and the dataset as separate sections, sequences as an expandable tree, and private tags under their Private Creator. A new filter box searches every section by name, tag number or value, and long headers with thousands of elements scroll smoothly.
 - Add a blue-white-red colormap for signed data such as differences, and a display range centered on zero to go with it.

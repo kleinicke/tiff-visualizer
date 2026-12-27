@@ -344,6 +344,11 @@ separately loaded codec module, fetched only for such a file. HTJ2K on 32-bit
 or subsampled channels, and ZSTD or HTJ2K on deep data, are reported by name
 but cannot be decoded yet.
 
+A colour picture whose header names other primaries than those of the screen,
+such as ACES, opens with its stored numbers as they are. **Convert Colors to
+sRGB** in the right-click menu shows it in the colours it was made with. Only
+the picture changes, not the values, and the choice stays for the next files.
+
 A file that is cut off, damaged in places or still being written shows the
 blocks that are there. The missing ones are NaN, do not count for the range,
 and a message says how many rows or tiles could be read. Integer channels, such
@@ -813,6 +818,14 @@ image. An AVIF with 10 or 12 bits per sample keeps them, unless it has
 transparency, an animation, or HDR or wide-gamut colours: the browser rounds
 those to 8 bits, and the format label says so. The Metadata panel lists what these files say about
 themselves, such as Exif data, colour profile and coding.
+
+An HDR PNG, or an HDR AVIF of 10 or 12 bits, stores brightness on the PQ or HLG
+scale. **Interpret as Light (HDR)** in the right-click menu turns it into the
+light it stands for: 203 nits, the level of white paper, is shown as white,
+exposure brings back what is brighter, and the readout adds the pixel's
+brightness in nits. HLG is shown as on a display with a peak of 1000 nits. An
+AVIF also reads out its stored values while this is on. Ranges and colormaps
+keep working on the stored values.
 
 Icon and cursor files hold the same picture in several sizes. The largest opens,
 and the **Picture** control shows the others.
