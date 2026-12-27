@@ -156,6 +156,7 @@ test('a codec module that cannot be loaded ends in an error, not a hang', async 
   await page.route(/codec-wasm.*\.wasm/, route => route.abort());
   await page.goto('/');
   await page.locator('#web-file-input').setInputFiles({ name: 'ct.dcm', mimeType: 'application/octet-stream', buffer: sample('scientific/synthetic-ct-jpegls.dcm') });
-  await expect.poll(async () => (await decodes(page)).replies.at(-1)?.error ?? '').toContain('external-codec');
+  // The list of the file's contents, asked for once the picture failed, needs the module too.
+  await expect.poll(async () => (await decodes(page)).replies.map((reply: any) => reply.error).join('\n')).toContain('external-codec');
   await expect(page.locator('body')).toHaveClass(/error/);
 });
