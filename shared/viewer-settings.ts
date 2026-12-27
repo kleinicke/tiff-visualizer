@@ -1,4 +1,5 @@
 import type { DisplaySettings } from './display-settings';
+import type { Experiments } from './experiments';
 
 export type DebayerAlgorithm = 'nearest' | 'bilinear' | 'malvar';
 export type DebayerView = 'rgb' | 'r' | 'g' | 'b' | 'i' | 'mosaic';
@@ -59,6 +60,8 @@ export interface ImageSettings extends Partial<DisplaySettings> {
   cellIdCols?: string[];
   /** Experimental: read rectangles out of large tiled TIFFs. See viewport-tiles.ts. */
   experimentalRegionDecode?: boolean;
+  /** Design experiments, each off by default; see shared/experiments.ts. */
+  experiments?: Experiments;
   plyVisualizerInstalled?: boolean;
   /** The host can decode HEIC with a tool of its operating system (see system-decode.ts). */
   systemImageDecoder?: boolean;

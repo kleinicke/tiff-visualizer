@@ -1463,6 +1463,8 @@ fn decode_samples(
         _ => exact_rows::<8>(&params, &out, f64::from_be_bytes)?,
     };
 
+    let zscale = super::zscale::zscale(&out, width);
+
     let mut fields = JsonValue::obj();
     fields.push(("format".to_string(), JsonValue::Str("FITS".to_string())));
     fields.push(("hduIndex".to_string(), JsonValue::Num(hdu_index as f64)));
@@ -1508,6 +1510,12 @@ fn decode_samples(
         ));
     }
     fields.push(("attributes".to_string(), attribute_groups(listings)));
+    // An alternative to the full data range for displaying a sky image.
+    push_opt(
+        &mut fields,
+        "zscale",
+        zscale.map(|(low, high)| JsonValue::Arr(vec![JsonValue::Num(low), JsonValue::Num(high)])),
+    );
     if let Some(compression) = compression {
         fields.push((
             "compression".to_string(),

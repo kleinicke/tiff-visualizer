@@ -1,3 +1,4 @@
+import { experimentOn } from './experiment-flag.js';
 import { imageRaster, retainedBytes, type ActiveImage, type DecodedSnapshot } from './active-image.js';
 import { bootstrapImageFor } from './bootstrap-image.js';
 "use strict";
@@ -335,7 +336,9 @@ export class PngProcessor {
             // precise decoded samples for the picker, histogram and any later
             // settings render. This avoids a visually pointless img→canvas swap.
             const bootstrapImage = bootstrapImageFor(src);
-            if (bootstrapImage && this.canDisplayNativeForSettings(this.settingsManager.settings)) {
+            // One 16-bit channel may open with settings of its own, so it waits for them.
+            const ownSettings = channels === 1 && pngBitDepth === 16 && experimentOn('autoRange16BitGray');
+            if (bootstrapImage && !ownSettings && this.canDisplayNativeForSettings(this.settingsManager.settings)) {
                 this._postFormatInfo(width, height, channels, pngBitDepth, 'PNG');
                 this._pendingRenderData = false;
                 this._isInitialLoad = false;

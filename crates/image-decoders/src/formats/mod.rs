@@ -179,3 +179,5 @@ pub struct RgbaRaster {
     pub run_length: bool,
     pub has_alpha: bool,
 }
+#[cfg(feature = "fits")]
+pub(crate) mod zscale;

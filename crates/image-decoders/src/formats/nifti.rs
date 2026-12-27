@@ -573,6 +573,21 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn a_volume_can_start_on_its_middle_slice() {
+        let mut dataset = VolumeDataset::new(volume(false)).unwrap();
+        let mut slice = |options: &str| {
+            let metadata = dataset.decode(options).unwrap().metadata_json;
+            ["\"Z\":0,\"T\":0", "\"Z\":1,\"T\":0"].map(|at| metadata.contains(at))
+        };
+        assert_eq!(slice("{}"), [true, false]);
+        assert_eq!(slice(r#"{"startSlice":"middle"}"#), [false, true]);
+        // A chosen slice wins.
+        assert_eq!(
+            slice(r#"{"startSlice":"middle","indices":{"Z":0}}"#),
+            [true, false]
+        );
+    }
     /// A slope float32 cannot apply exactly keeps the values nibabel's
     /// get_fdata reports (scaled in f64); one it can needs no copy.
     #[test]

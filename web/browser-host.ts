@@ -11,6 +11,10 @@ import { startSelectedSource, startSelectedTiff, STREAMED_TIFF_MIN_BYTES } from 
 import { sharedTiffModule } from '../media/modules/shared-tiff-module.js';
 import { countTiffImages } from '../media/modules/ranged-datasets.js';
 import { installPythonHost } from './python-host';
+import { autoRanges, isGray16Png, settingsFormat } from '../shared/display-experiments';
+import { experiments, IDE_EXPERIMENTS_KEY, initExperiments, openExperimentsDialog, updateMoreMenu } from './experiments-host';
+import { experimentOn } from '../shared/experiments';
+import { showShortcutList } from '../media/modules/experiments-view.js';
 import { flushSync, hydrate, mount } from 'svelte';
 import App from './App.svelte';
 import JetBrainsApp from './JetBrainsApp.svelte';
@@ -105,8 +109,15 @@ const SUPPORTED_FORMATS_TOOLTIP = 'TIFF/OME-TIFF, EXR, PFM, NPY/NPZ, NIfTI, NRRD
 const ideInitialState: { document?: any; formats?: Record<string, ViewerSettings> } | null =
   embeddedIde ? ((window as any).__scientificIdeState || {}) : null;
 const formatSettings = new Map<string, ViewerSettings>(
-  Object.entries(ideInitialState?.formats || {}).filter(([, value]) => value && typeof value === 'object'),
+  Object.entries(ideInitialState?.formats || {}).filter(([key, value]) => key !== IDE_EXPERIMENTS_KEY && value && typeof value === 'object'),
 );
+initExperiments({
+  host: embeddedIde ? 'jetbrains' : 'web',
+  ideStored: ideInitialState?.formats?.[IDE_EXPERIMENTS_KEY],
+  persistIde: () => saveIdeState('formats'),
+  // Defined below; only called after the page has started.
+  onChange: () => applyExperimentChange(),
+});
 const ideSaveTimers = new Map<'document' | 'formats', number>();
 
 /** Saves to the JetBrains session (debounced); the website keeps its own storage. */
@@ -129,6 +140,7 @@ function flushIdeState(target: 'document' | 'formats', keepalive = false): void 
       const { resourceUri: _resourceUri, src: _src, ...shared } = settings;
       formats[format] = shared;
     }
+    formats[IDE_EXPERIMENTS_KEY] = experiments() as ViewerSettings;
     body = JSON.stringify(formats);
   }
   void fetch(`../state/${target}`, { method: 'PUT', body, keepalive }).catch(() => undefined);
@@ -161,7 +173,7 @@ let currentSize = '';
 let currentPixel = '';
 let currentZoom: number | 'fit' = 'fit';
 let currentFormatInfo: any = null;
-let currentStats: { min: number; max: number } | null = null;
+let currentStats: { min: number; max: number; label?: string } | null = null;
 /** Set while Auto mode measures the image for a range centered on zero. */
 let centerWhenMeasured = false;
 let currentDataset: BrowserDatasetManifest | null = null;
@@ -170,7 +182,9 @@ let currentDatasetCoordinates: Record<string, number> = {};
 let layersActive = false;
 const loadingLog: string[] = [];
 let loadingLogArmed = false;
-type ControlPopoverKind = 'normalization' | 'gamma' | 'exposure' | 'zoom';
+type ControlPopoverKind = 'normalization' | 'gamma' | 'exposure' | 'zoom' | 'colormap' | 'decodeColormap' | 'export';
+/** Formats offered by the viewer for the export popover (design experiment `exportFormatChoice`). */
+let pendingExportOptions: { format: string; compatible: boolean; label?: string; description?: string; detail?: string }[] = [];
 let activeControlPopover: ControlPopoverKind | null = null;
 
 function baseSettings(): ViewerSettings {
@@ -181,6 +195,7 @@ function baseSettings(): ViewerSettings {
     showScaleBar,
     showColorBar,
     scrollToZoom: readScrollToZoom(),
+    experiments: experiments(),
     gpuAcceleration: true,
     // Matches the extension's default: the region path is proven against the
     // whole-image one by tests, but not yet the default anywhere.
@@ -194,7 +209,29 @@ function baseSettings(): ViewerSettings {
 
 /** The extension's `tiffVisualizer.scrollToZoom` preference, kept in this browser. */
 function readScrollToZoom(): boolean {
-  try { return localStorage.getItem(STORAGE_SCROLL_TO_ZOOM) === 'true'; } catch { return false; }
+  // Design experiments `websiteWheelZoom`/`jetbrainsWheelZoom`: until the
+  // user has chosen once, plain scrolling zooms.
+  const fallback = experimentOn(embeddedIde ? 'jetbrainsWheelZoom' : 'websiteWheelZoom');
+  try {
+    const stored = localStorage.getItem(STORAGE_SCROLL_TO_ZOOM);
+    return stored === null ? fallback : stored === 'true';
+  } catch { return fallback; }
+}
+
+/** A switch was flipped in the Experiments dialog: apply it to the page and the viewer. */
+function applyExperimentChange(): void {
+  // An image may now open with settings of its own within its format.
+  const format = currentFormatInfo ? settingsFormat(currentFormatInfo, experiments()) : currentFormat;
+  if (format !== currentFormat) {
+    formatSettings.set(currentFormat, structuredClone(currentSettings));
+    currentFormat = format;
+    currentSettings = structuredClone(formatSettings.get(format) || defaultsForFormat(format));
+  }
+  currentSettings.scrollToZoom = readScrollToZoom();
+  for (const settings of formatSettings.values()) settings.scrollToZoom = currentSettings.scrollToZoom;
+  updateMoreMenu(document.getElementById('web-more-menu'));
+  renderImageTabs();
+  sendCurrentSettings('browser-experiments');
 }
 
 function defaultsForFormat(format: string): ViewerSettings {
@@ -315,7 +352,7 @@ function formatLogBytes(size: number): string {
 function normalizationLabel(): string {
   const normalization = currentSettings.normalization;
   if (normalization.autoNormalize) {
-    return currentStats ? `Auto-Norm: ${formatRange(currentStats.min, currentStats.max)}` : 'Auto-Norm';
+    return currentStats ? `${currentStats.label || 'Auto-Norm'}: ${formatRange(currentStats.min, currentStats.max)}` : 'Auto-Norm';
   }
   if (normalization.gammaMode) return 'Gamma-Norm';
   return `Norm: ${formatRange(normalization.min, normalization.max)}`;
@@ -343,7 +380,8 @@ function syncStatusBar(): void {
   if (zoom) zoom.textContent = currentZoom === 'fit' ? 'Whole Image' : `${Math.round(currentZoom * 100)}%`;
   if (normalization) {
     normalization.textContent = normalizationLabel();
-    const mode = currentSettings.normalization.autoNormalize ? 'Auto-normalize: the image minimum and maximum fill the display range'
+    const mode = currentSettings.normalization.autoNormalize ? currentStats?.label && currentStats.label !== 'Full range'
+        ? `Auto-normalize: the range "${currentStats.label}" fills the display range` : 'Auto-normalize: the image minimum and maximum fill the display range'
       : currentSettings.normalization.gammaMode ? 'Gamma and exposure mode: the complete sample range is displayed'
       : 'Manual display range';
     normalization.title = `${mode}. Click to change normalization settings.`;
@@ -439,6 +477,7 @@ function sendCurrentSettings(reason: string): void {
     currentSettings.resourceUri = files[fileIndex].resourceUri;
     currentSettings.src = files[fileIndex].url;
   }
+  currentSettings.experiments = experiments();
   formatSettings.set(currentFormat, structuredClone(currentSettings));
   saveIdeState('formats');
   sendToViewer({ type: 'updateSettings', settings: currentSettings, reason });
@@ -521,6 +560,8 @@ function openControlPopover(kind: ControlPopoverKind): void {
         gammaMode: selectedMode === 'gamma',
       };
       if (isSingleChannelInteger) currentSettings.normalizedFloatMode = data.get('normalizedFloat') === 'on';
+      const range = data.get('autoRange');
+      if (selectedMode === 'auto' && range) sendToViewer({ type: 'setAutoRange', label: String(range) });
       sendCurrentSettings('browser-normalization');
       closeControlPopover(true);
     };
@@ -548,6 +589,39 @@ function openControlPopover(kind: ControlPopoverKind): void {
       sendCurrentSettings('browser-exposure');
       closeControlPopover(true);
     };
+  } else if (kind === 'colormap') {
+    title.textContent = 'Apply colormap';
+    submit = event => {
+      event.preventDefault();
+      const colormap = String(new FormData(event.currentTarget as HTMLFormElement).get('colormap') || 'none');
+      currentSettings.displayColormap = colormap;
+      sendToViewer({ type: 'setDisplayColormap', colormap });
+      closeControlPopover(true);
+    };
+  } else if (kind === 'decodeColormap') {
+    title.textContent = 'Decode colormap to float';
+    submit = event => {
+      event.preventDefault();
+      const data = new FormData(event.currentTarget as HTMLFormElement);
+      const min = Number(data.get('minimum'));
+      const max = Number(data.get('maximum'));
+      if (!Number.isFinite(min) || !Number.isFinite(max) || max <= min) {
+        showToast('The maximum decoded value must be greater than the minimum.');
+        return;
+      }
+      sendToViewer({ type: 'convertColormapToFloat', colormap: String(data.get('colormap') || 'viridis'), min, max,
+        logarithmic: data.get('logarithmic') === 'on', inverted: data.get('inverted') === 'on' });
+      closeControlPopover(true);
+    };
+  } else if (kind === 'export') {
+    title.textContent = 'Export current view';
+    submit = event => {
+      event.preventDefault();
+      const format = String(new FormData(event.currentTarget as HTMLFormElement).get('format') || '');
+      if (!format) { showToast('Choose a format to export.'); return; }
+      sendToViewer({ type: 'exportLayerDocument', format });
+      closeControlPopover(true);
+    };
   } else {
     title.textContent = 'Zoom';
     submit = event => {
@@ -558,6 +632,8 @@ function openControlPopover(kind: ControlPopoverKind): void {
     };
   }
   controlForm = flushSync(() => mount(DisplayForm, { target: content, props: { kind, settings: structuredClone(currentSettings), zoom: currentZoom, isSingleChannelInteger, imageRange, canCenterOnZero, canSkipOutliers: !convertedValues, submit,
+    colormaps: COLORMAP_CHOICES, activeColormap: currentSettings.displayColormap && currentSettings.displayColormap !== 'none' ? currentSettings.displayColormap : 'viridis',
+    exportOptions: pendingExportOptions, autoRanges: autoRanges(currentFormatInfo, experiments()), autoRange: currentStats?.label,
     step: (direction: 'zoomIn' | 'zoomOut') => sendToViewer({ type: direction }) } }));
   popover.hidden = false;
   (content.querySelector('input, select') as HTMLElement | null)?.focus();
@@ -612,7 +688,7 @@ function updateTabScrollControls(): void {
 }
 
 const tabTarget = document.getElementById('web-image-tabs');
-const tabsView = tabTarget ? mountView(ImageTabs, { entries: [] as { name: string; title: string }[], index: 0, overview: true,
+const tabsView = tabTarget ? mountView(ImageTabs, { entries: [] as { name: string; title: string }[], index: 0, overview: true, accessible: false,
   select: (index: number) => { if (showingOverview || index !== fileIndex) switchTo(index); },
   close: (index: number) => closeImageAt(index, true),
 }, tabTarget) : null;
@@ -622,7 +698,7 @@ function renderImageTabs(): void {
   if (!tabList || !tabShell) return;
   tabShell.hidden = files.length === 0;
   tabsView?.update({ entries: files.map(entry => ({ name: entry.name, title: entry.size === null ? `${entry.name} · remote` : `${entry.name} · ${formatBytes(entry.size)}` })),
-    index: fileIndex, overview: showingOverview,
+    index: fileIndex, overview: showingOverview, accessible: experimentOn('accessibleImageTabs'),
     select: index => { if (showingOverview || index !== fileIndex) switchTo(index); },
     close: index => closeImageAt(index, true),
   });
@@ -678,8 +754,9 @@ function showOverview(): void {
 
 // Native PNG/JPEG and browser image paths decide whether to defer pixel
 // readback before sending formatInfo. Use this file's policy at that point.
-function nativeDisplaySettings(hint?: string) {
-  if (!hint || !['png', 'jpg', 'webp', 'avif', 'heic', 'bmp', 'ico'].includes(hint)) return undefined;
+function nativeDisplaySettings(hint?: string, header?: Uint8Array) {
+  if (hint === 'png' && experimentOn('autoRange16BitGray') && isGray16Png(header)) hint = 'png-gray16';
+  else if (!hint || !['png', 'jpg', 'webp', 'avif', 'heic', 'bmp', 'ico'].includes(hint)) return undefined;
   const { normalization, gamma, brightness, rgbAs24BitGrayscale, scale24BitFactor, normalizedFloatMode, displayColormap } =
     formatSettings.get(hint) || defaultsForFormat(hint);
   return { normalization, gamma, brightness, rgbAs24BitGrayscale, scale24BitFactor, normalizedFloatMode,
@@ -713,7 +790,7 @@ function switchTo(index: number, preserveDataset = false, resetView = false): vo
     rangedNpy: isNpyStack(entry.sourceHeader, entry.size || 0),
     sourceSize: entry.size ?? undefined,
     npyStats: /\.npy$/i.test(entry.name) ? numpyRangeModes(format => formatSettings.get(format) || defaultsForFormat(format)) : undefined,
-    initialDisplay: nativeDisplaySettings(entry.formatHint),
+    initialDisplay: nativeDisplaySettings(entry.formatHint, entry.sourceHeader),
     zoomState: resetView ? { scale: 'fit', x: 0, y: 0 } : undefined,
     loadStartTime: Date.now(),
     collection: collectionState(),
@@ -950,7 +1027,7 @@ async function copyImageInfo(): Promise<void> {
     info.formatType ? `Format: ${info.formatType}` : '',
     info.samplesPerPixel ? `Channels: ${info.samplesPerPixel}` : '',
     info.bitsPerSample ? `Bits per sample: ${info.bitsPerSample}` : '',
-    currentStats ? `Value range: ${formatNumber(currentStats.min)} to ${formatNumber(currentStats.max)}` : '',
+    currentStats ? `${currentStats.label && currentStats.label !== 'Full range' ? `Display range (${currentStats.label})` : 'Value range'}: ${formatNumber(currentStats.min)} to ${formatNumber(currentStats.max)}` : '',
     entry.size !== null ? `File size: ${formatBytes(entry.size)}` : '',
   ].filter(Boolean);
   try {
@@ -1275,7 +1352,7 @@ function navigateDataset(seriesIndexValue: unknown, coordinatesValue: unknown): 
 }
 
 function handleFormatInfo(message: Extract<ViewerToHostMessage, { type: 'formatInfo' }>): void {
-  const format = String(message.value?.formatType || 'unknown');
+  const format = message.value?.formatType ? String(settingsFormat(message.value, experiments())) : 'unknown';
   if (currentFormat && currentFormat !== format) {
     formatSettings.set(currentFormat, structuredClone(currentSettings));
   }
@@ -1289,6 +1366,7 @@ function handleFormatInfo(message: Extract<ViewerToHostMessage, { type: 'formatI
     }
   }
   currentSettings = structuredClone(formatSettings.get(format) || defaultsForFormat(format));
+  currentSettings.experiments = experiments();
   if (files[fileIndex]) {
     currentSettings.resourceUri = files[fileIndex].resourceUri;
     currentSettings.src = files[fileIndex].url;
@@ -1376,6 +1454,10 @@ function executeCommand(command: string): void {
   } else if (command === 'tiffVisualizer.toggleRgb24Mode') {
     currentSettings.rgbAs24BitGrayscale = !currentSettings.rgbAs24BitGrayscale;
     sendCurrentSettings('browser-rgb24-mode');
+  } else if (command === 'tiffVisualizer.applyColormap' && experimentOn('colormapPopover')) {
+    openControlPopover('colormap');
+  } else if (command === 'tiffVisualizer.convertColormapToFloat' && experimentOn('colormapPopover')) {
+    openControlPopover('decodeColormap');
   } else if (command === 'tiffVisualizer.applyColormap') {
     const active = currentSettings.displayColormap && currentSettings.displayColormap !== 'none' ? currentSettings.displayColormap : 'viridis';
     const colormap = chooseColormap(window.prompt(`Colormap: ${DISPLAY_COLORMAP_CHOICES.join(', ')}, or none to remove it`, active), true);
@@ -1422,6 +1504,8 @@ function executeCommand(command: string): void {
     openControlPopover('exposure');
   } else if (command === 'tiffVisualizer.openImageFromUrl') {
     document.querySelector<HTMLElement>('[data-web-action="open-url"]')?.click();
+  } else if (command === 'tiffVisualizer.showExperiments') {
+    openExperimentsDialog();
   } else if (command === 'tiffVisualizer.showDocumentation') {
     window.open('/guide.html', '_blank', 'noopener');
   } else if (command === 'tiffVisualizer.selectForCompare') {
@@ -1482,7 +1566,7 @@ function handleViewerMessage(message: ViewerToHostMessage): void {
       break;
     case 'stats':
       currentStats = message.value && Number.isFinite(Number(message.value.min)) && Number.isFinite(Number(message.value.max))
-        ? { min: Number(message.value.min), max: Number(message.value.max) }
+        ? { min: Number(message.value.min), max: Number(message.value.max), label: message.value.label }
         : null;
       if (centerWhenMeasured) {
         centerWhenMeasured = false;
@@ -1536,6 +1620,11 @@ function handleViewerMessage(message: ViewerToHostMessage): void {
       break;
     case 'didGetLayerExportCompatibility': {
       const options = Array.isArray(message.options) ? message.options : [];
+      if (experimentOn('exportFormatChoice') && options.some((option: any) => option.compatible)) {
+        pendingExportOptions = options;
+        openControlPopover('export');
+        break;
+      }
       // This page has no format picker: a color bar on screen is part of the view being exported.
       const selected = options.find((option: any) => option.format === 'png' && option.compatible && !!option.colorBar === showColorBar)
         || options.find((option: any) => option.format === 'png' && option.compatible) || options.find((option: any) => option.compatible);
@@ -1787,6 +1876,17 @@ document.addEventListener('DOMContentLoaded', () => {
     moreMenu.hidden = true;
     moreButton.setAttribute('aria-expanded', 'false');
   });
+  updateMoreMenu(moreMenu);
+  document.querySelector('[data-web-action="experiments"]')?.addEventListener('click', () => {
+    moreMenu.hidden = true;
+    moreButton.setAttribute('aria-expanded', 'false');
+    openExperimentsDialog();
+  });
+  document.querySelector('[data-web-action="shortcuts"]')?.addEventListener('click', () => {
+    moreMenu.hidden = true;
+    moreButton.setAttribute('aria-expanded', 'false');
+    showShortcutList();
+  });
   document.querySelector('[data-web-action="loading-log"]')?.addEventListener('click', () => {
     setLoadingLogOpen(true);
     moreMenu.hidden = true;
@@ -1831,7 +1931,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // Up/Down walk the More menu like any menu; Tab keeps working.
     if (moreMenu && !moreMenu.hidden && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)
       && (document.activeElement === moreButton || moreMenu.contains(document.activeElement))) {
-      const entries = Array.from(moreMenu.querySelectorAll<HTMLElement>('button, a')).filter(entry => !entry.hidden);
+      const entries = Array.from(moreMenu.querySelectorAll<HTMLElement>('button, a')).filter(entry => !entry.hidden && entry.getClientRects().length > 0);
       const current = entries.indexOf(document.activeElement as HTMLElement);
       const next = event.key === 'Home' ? 0 : event.key === 'End' ? entries.length - 1
         : event.key === 'ArrowDown' ? (current + 1) % entries.length : (current <= 0 ? entries.length - 1 : current - 1);

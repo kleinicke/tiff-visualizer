@@ -119,7 +119,7 @@ class StatsMessageHandler implements MessageHandler {
 		if (!message.value) { return; }
 		// Update stats for any image sending stats (TIFF and non-TIFF float sources)
 		preview.getManager().settingsManager.updateImageStats(message.value.min, message.value.max);
-		preview.getNormalizationStatusBarEntry().updateImageStats(message.value.min, message.value.max);
+		preview.getNormalizationStatusBarEntry().updateImageStats(message.value.min, message.value.max, message.value.label);
 		preview.updateStatusBar();
 	}
 }
@@ -191,9 +191,11 @@ class FormatInfoMessageHandler implements MessageHandler {
 
 		// Set the format type for per-format settings
 		if (message.value && message.value.formatType) {
-			preview.getManager().appStateManager.setImageFormat(message.value.formatType);
+			// Some images have settings of their own within their format.
+			const format = preview.describeImage(message.value);
+			preview.getManager().appStateManager.setImageFormat(format);
 			// Track the format in this preview instance
-			preview.setCurrentFormat(message.value.formatType);
+			preview.setCurrentFormat(format);
 
 			// Log format detection (only on initial load to avoid duplicate logs)
 			if (message.value.isInitialLoad) {

@@ -1,5 +1,7 @@
 import { robustRange } from './modules/robust-range.js';
 import { encodeDepthPlane } from './modules/depth-plane.js';
+import { applyViewerExperiments, installExperimentKeys, menuShortcut, showShortcutList, updateLandmarks } from './modules/experiments-view.js';
+import { experimentOn } from '../shared/experiments';
 import { NavigationKeys } from './modules/navigation-shortcuts.js';
 import type { ActiveImageProcessor } from './modules/active-image.js';
 import { takeViewerInbox } from '../shared/viewer-inbox';
@@ -383,6 +385,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	pngProcessor.codecWorker = decodeWorkerClient;
 	layeredPreviewProcessor.decodeWorker = layeredDecodeWorkerClient;
 	const histogramOverlay = new HistogramOverlay(settingsManager, vscode);
+	applyViewerExperiments(settingsManager.settings.experiments);
+	installExperimentKeys(message => vscode.postMessage(message));
 	const metadataPanel = new MetadataPanel(settingsManager, vscode);
 	const debayerPanel = new DebayerPanel(settings => { void handleDebayerSettingsChanged(settings); });
 	// Do not initialize the multi-megabyte WASM module merely because the
@@ -2841,6 +2845,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		zoomController.setCanvas(canvas);
 		zoomController.setImageLoaded();
 		mouseHandler.setImageElement(nextImageElement);
+		updateLandmarks(nextImageElement, currentResource());
 		// A persisted channel composite or an already-open analysis panel can
 		// affect the visible result immediately. Ordinary measurement/cache
 		// invalidation does not, so keep it out of the first-paint task.
@@ -4230,6 +4235,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				const changes = settingsManager.updateSettings(message.settings);
 				barcodes.setEnabled(!!settingsManager.settings.scanBarcodes);
 				zoomController.applyInteractionSettings();
+				const switchesChanged = applyViewerExperiments(settingsManager.settings.experiments);
+				if (switchesChanged && histogramOverlay.isVisible) { histogramOverlay.render(); }
 				if (zoomController.fitUpscale !== fitUpscaleBefore && zoomController.scale === 'fit') { zoomController.updateScale('fit'); }
 				if (message.settings && 'channelDefaults' in message.settings) {
 					applyChannelGroups(message.settings.channelDefaults?.groups);
@@ -4454,7 +4461,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 						heicProcessor._pendingRenderData ||
 						scientificProcessors.some(processor => !!processor._pendingRenderData);
 
-					if (hasLoadedImage && !hasPendingRender && changes.changed) {
+					if (hasLoadedImage && !hasPendingRender && switchesChanged && reloadForDisplayDefaults()) { break; }
+					const suggestedRangeChanged = switchesChanged && scientificProcessors.includes(activeProcessor());
+					if (hasLoadedImage && !hasPendingRender && (changes.changed || suggestedRangeChanged)) {
 						const startTime = performance.now();
 						await updateImageWithNewSettings();
 						const endTime = performance.now();
@@ -4464,6 +4473,17 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 					}
 				}
 				break;
+
+			case 'setAutoRange': {
+				const active = activeProcessor();
+				const processor = scientificProcessors.find(candidate => candidate === active);
+				if (!processor) { break; }
+				processor.setAutoRange(String(message.label || ''));
+				await updateImageWithNewSettings();
+				updateColorBar();
+				if (histogramOverlay.isVisible) { updateHistogramData(); }
+				break;
+			}
 
 			case 'updateLoadStartTime':
 				extensionLoadStartTime = message.timestamp;
@@ -4574,11 +4594,14 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				// The step started here, not at the host's original open: time it from
 				// switchToNewImage instead of reporting the time since the file opened.
 				extensionLoadStartTime = 0;
-				switchToNewImage(message.uri, message.resourceUri, {
-					formatHint: message.formatHint,
-					pageIndex: message.pageIndex,
-					frameIndex: message.frameIndex,
-				});
+				{
+					const step = () => switchToNewImage(message.uri, message.resourceUri, {
+						formatHint: message.formatHint,
+						pageIndex: message.pageIndex,
+						frameIndex: message.frameIndex,
+					});
+					if (dicomProcessor) { dicomProcessor.keepRangeChoice(step); } else { step(); }
+				}
 				break;
 
 			case 'toggleHistogram':
@@ -4924,6 +4947,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels), ...processor.metadataFields() };
 			for (const [key, value] of Object.entries(processor.metadata)) {
 				if (value === undefined || value === null || typeof value === 'object') { continue; }
+				// Worth listing only when the picture was turned over because of it.
+				if (key === 'rowsSouthFirst' && !experimentOn('netcdfNorthUp')) { continue; }
 				fileFields[key.replace(/([a-z])([A-Z])/g, '$1 $2')] = String(value);
 			}
 			const listing = processor.metadataTags(() => updateMetadataData());
@@ -5541,12 +5566,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			e.preventDefault();
 
 			const fileItems: MenuItem[] = [], displayItems: MenuItem[] = [], inspectItems: MenuItem[] = [], measureItems: MenuItem[] = [];
-			const createMenuItem = (label: string, action: () => void): MenuItem => ({ label, action: () => { setTimeout(action, 0); } });
+			const createMenuItem = (label: string, action: () => void, command?: string): MenuItem => ({ label, shortcut: command ? menuShortcut(command) : undefined, action: () => { setTimeout(action, 0); } });
 
 			// Add Copy option (triggers command via extension for logging)
 			fileItems.push(createMenuItem('Copy Image and Position', () => {
 				vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.copyImage' });
-			}));
+			}, 'tiffVisualizer.copyImage'));
 
 			if (settingsManager.settings.showColorBar && currentColorBar()) {
 				fileItems.push(createMenuItem('Copy Image with Color Bar', () => { void copyImageWithColorBar(); }));
@@ -5555,7 +5580,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			// Add Paste Position option (uses extension command for cross-webview support)
 			fileItems.push(createMenuItem('Paste Position', () => {
 				vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.pastePosition' });
-			}));
+			}, 'tiffVisualizer.pastePosition'));
 
 			// The unified exporter evaluates compatibility before choosing a format.
 			fileItems.push(createMenuItem('Export…', () => {
@@ -5572,13 +5597,13 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			// Show or hide the histogram (triggers command via extension for logging)
 			inspectItems.push(createMenuItem(histogramOverlay.getVisibility() ? 'Hide Histogram' : 'Show Histogram', () => {
 				vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.toggleHistogram' });
-			}));
+			}, 'tiffVisualizer.toggleHistogram'));
 
 			// Size, type and the current display settings as text, for notes and
 			// bug reports; outside VS Code there is no command palette to find it in.
 			inspectItems.push(createMenuItem('Copy Image Information', () => {
 				vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.copyImageInfo' });
-			}));
+			}, 'tiffVisualizer.copyImageInfo'));
 
 			if (hasCompositableChannels()) {
 				// Opens the panel at the Channels section, or unfolds it when the panel is already open.
@@ -5590,6 +5615,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			measureItems.push(createMenuItem(
 				measurePanel.isVisible() ? 'Close Measure Panel' : 'Measure…',
 				() => { vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.toggleMeasure' }); },
+				'tiffVisualizer.toggleMeasure',
 			));
 
 			// The command palette exists only in VS Code; on the website and in
@@ -5700,7 +5726,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 			inspectItems.push(createMenuItem(metadataPanel.getVisibility() ? 'Hide Metadata Panel' : 'Show Metadata Panel', () => {
 				vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.toggleMetadata' });
-			}));
+			}, 'tiffVisualizer.toggleMetadata'));
 
 			// Open as Point Cloud — only when ply-visualizer is installed and format is supported
 			if (settingsManager.settings.plyVisualizerInstalled && currentFormatInfo && POINT_CLOUD_FORMATS.includes(currentFormatInfo.formatType ?? '')) {
@@ -5713,6 +5739,17 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				{ heading: true, label: 'Inspect' }, ...inspectItems, ...measureItems,
 				{ heading: true, label: 'File' }, ...fileItems,
 			];
+			if (experimentOn('shortcutHints')) {
+				items.push({ separator: true }, createMenuItem('Keyboard Shortcuts', showShortcutList, undefined));
+				items[items.length - 1].shortcut = '?';
+			}
+			// JetBrains has no settings page or More menu for the design
+			// experiments; this is the way to the switches there.
+			if (document.documentElement.classList.contains('jetbrains-host')) {
+				items.push({ separator: true }, createMenuItem('Experiments…', () => {
+					vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.showExperiments' });
+				}));
+			}
 
 			openContextMenu(items, e.clientX, e.clientY);
 		});
@@ -6833,6 +6870,31 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		if (!netcdfLoadPending) { return; }
 		netcdfLoadPending = false;
 		reloadNetCdfSelection();
+	}
+
+	/**
+	 * Decode the shown file again when a display-default switch that acts
+	 * during loading was flipped, so the picture follows at once. True when a
+	 * reload started.
+	 */
+	function reloadForDisplayDefaults(): boolean {
+		if (currentLoadFormat === 'NetCDF' && netcdfProcessor.metadata.rowsSouthFirst === true
+			&& netcdfProcessor._rowsReversed !== experimentOn('netcdfNorthUp')) {
+			reloadNetCdfSelection();
+			return true;
+		}
+		if (currentLoadFormat === 'NIfTI') {
+			const z = npyProcessor.metadata?.selectors?.find((selector: { name: string }) => selector.name === 'Z');
+			const middle = Math.floor((z?.size ?? 0) / 2);
+			const [from, to] = experimentOn('niftiMiddleSlice') ? [0, middle] : [middle, 0];
+			// A slice picked by hand stays.
+			if (z && from !== to && Number(planeSelection.indices.Z ?? z.value) === from) {
+				planeSelection.indices = { ...planeSelection.indices, Z: to };
+				reloadPlaneSelection();
+				return true;
+			}
+		}
+		return false;
 	}
 
 	function updateNetCdfOverlay(metadata: Record<string, any>, loading = false) {
@@ -8021,6 +8083,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			npyProcessor.archiveWorker = lower.endsWith('.npz') && (uri === rangedNpyUri || selectedFile(uri)) ? decodeWorkerClient : null;
 			handleScientificArray(npyProcessor, uri, gen, {
 				...(planeOptions || planeSelection), volumeFormat, rangedNpy, rawVolume,
+				...(volumeFormat === 'NIfTI' && experimentOn('niftiMiddleSlice') ? { startSlice: 'middle' } : {}),
 			});
 		} else if (format?.kind === 'hdr') {
 			handleImageLoad(hdrProcessor, 'HDR', uri, gen);

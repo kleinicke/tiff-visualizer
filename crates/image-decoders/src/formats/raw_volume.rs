@@ -410,6 +410,10 @@ impl RawVolume {
     ) -> Result<DecodedArray, DecodeError> {
         let options = json_value::parse(options_json).map_err(DecodeError::new)?;
         let dims = &self.dims;
+        // `"startSlice":"middle"`: without a chosen slice, show the middle of
+        // the Z axis, because the first slice of a scan is usually empty.
+        let start_middle =
+            matches!(options.get("startSlice"), Some(J::Str(start)) if start == "middle");
         let coordinate = |name: &str, size: usize| -> usize {
             options
                 .get("indices")
@@ -417,7 +421,11 @@ impl RawVolume {
                 .and_then(J::as_num)
                 .filter(|n| n.is_finite() && *n >= 0.0)
                 .map(|n| n as usize)
-                .unwrap_or(0)
+                .unwrap_or(if start_middle && name == "Z" {
+                    size / 2
+                } else {
+                    0
+                })
                 .min(size - 1)
         };
         let (width, height) = (dims[self.axes.0], dims[self.axes.1]);

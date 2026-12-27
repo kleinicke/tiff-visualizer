@@ -10,6 +10,7 @@ import { BinarySizeStatusBarEntry } from '../binarySizeStatusBarEntry';
 import { sampleBounds } from './normalizationStatusBarEntry';
 import { formatRange } from '../../shared/number-format';
 import { SizeStatusBarEntry } from './sizeStatusBarEntry';
+import type { ImagePreview } from './imagePreview';
 import { ImagePreviewManager } from './imagePreviewManager';
 import { getOutputChannel } from '../extension';
 import { scanDicomFolder } from './dicomDataset';
@@ -427,9 +428,12 @@ export function registerImagePreviewCommands(
 		const canCenterOnZero = !convertedValues && (imageRange
 			? imageRange.min < 0 && imageRange.max > 0
 			: formatInfo?.sampleFormat === 2 || formatInfo?.sampleFormat === 3);
+		// Ranges the file suggests, when a display-default switch offers them.
+		const ranges = (activePreview as ImagePreview | undefined)?.getAutoRanges?.() ?? [];
+		const rangeLabel = (activePreview as ImagePreview | undefined)?.getNormalizationStatusBarEntry?.().rangeLabel;
 
 		// First show a QuickPick with options
-		const options: Array<vscode.QuickPickItem & { action?: string }> = [
+		const options: Array<vscode.QuickPickItem & { action?: string; range?: string }> = [
 			{
 				label: (!currentConfig.autoNormalize && !currentConfig.gammaMode) ? '$(check) Manual Range' : '$(square) Manual Range',
 				description: 'Set custom min/max values',
@@ -466,6 +470,15 @@ export function registerImagePreviewCommands(
 				detail: 'For signed data such as differences: zero gets the middle color, which suits the Blue-white-red colormap',
 				action: 'centered'
 			});
+		}
+
+		if (ranges.length > 0) {
+			options.splice(1, 1, ...ranges.map(({ label, range }) => ({
+				label: `${currentConfig.autoNormalize && label === rangeLabel ? '$(check)' : '$(square)'} Auto: ${label}`,
+				description: range ? formatRange(range.min, range.max) : 'From the image minimum to its maximum',
+				action: 'auto',
+				range: label,
+			})));
 		}
 
 		// Add normalized float mode option for single-channel integer images
@@ -522,6 +535,7 @@ export function registerImagePreviewCommands(
 		}
 
 		if (selected.action === 'auto') {
+			if (selected.range) { (activePreview as ImagePreview | undefined)?.setAutoRange(selected.range); }
 			previewManager.setAutoNormalize(true);
 			if (activePreview) {
 				activePreview.updateStatusBar();

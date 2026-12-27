@@ -13,6 +13,8 @@ import type { SettingsManager } from './settings-manager.js';
 import type { DeferredRenderOptions } from './types.js';
 import type { ScientificDecodedImage } from './types.js';
 import type { TagEntry } from './tiff-tag-utils.js';
+import { autoRanges, type AutoRange } from '../../shared/display-experiments.js';
+import { experimentOn } from './experiment-flag.js';
 
 /** The attributes a decoder reports with a plane: `[{ group, entries: [[name, value]] }]`. */
 function attributeTags(groups: unknown): TagEntry[] {
@@ -82,6 +84,16 @@ export interface ScientificArrayProcessorConfig {
 	metadataTags?: (src: string) => Promise<{ tags: TagEntry[], note?: string }>;
 }
 
+/** Reverse the order of the rows in place. */
+function reverseRows(data: Float32Array | Float64Array | Uint8Array | Uint16Array, rowLength: number): void {
+	const spare = data.slice(0, rowLength);
+	for (let top = 0, bottom = data.length - rowLength; top < bottom; top += rowLength, bottom -= rowLength) {
+		spare.set(data.subarray(top, top + rowLength));
+		data.copyWithin(top, bottom, bottom + rowLength);
+		data.set(spare, bottom);
+	}
+}
+
 /**
  * Shared renderer/lifecycle adapter for self-describing arrays.
  *
@@ -118,13 +130,39 @@ export class ScientificArrayProcessor extends PfmProcessor {
     this._isInitialLoad = true;
     this._pendingRenderData = null;
     this._lastRaw = null;
+    this._postedRangeLabel = '';
+    if (!this._keepRangeChoice) { this._rangeChoice = ''; }
+  }
+
+  /** The label picked from `autoRanges`; empty is the first one. It belongs to the open file. */
+  _rangeChoice = '';
+  _keepRangeChoice = false;
+
+  /** The ranges Auto mode can use for the shown image, the default first. */
+  get autoRanges(): AutoRange[] {
+      return this._lastRaw ? autoRanges(this.metadata, this.settingsManager?.settings.experiments ?? {}) : [];
+  }
+
+  setAutoRange(label: string): void {
+      this._rangeChoice = label;
+  }
+
+  /** Runs `step`, which opens another slice of the same series, with the picked range kept. */
+  keepRangeChoice(step: () => void): void {
+      this._keepRangeChoice = true;
+      try { step(); } finally { this._keepRangeChoice = false; }
+  }
+
+  _suggestedRange(): AutoRange | null {
+      const ranges = this.autoRanges;
+      return ranges.find(range => range.label === this._rangeChoice) ?? ranges[0] ?? null;
   }
 
   get activeImage(): ActiveImage {
       // DICOM Pixel Padding: pixels outside the scanned area. The decoder leaves
       // them out of the value range; statistics and the histogram do so too.
       const { unit, paddingMin, paddingMax } = this.metadata;
-      return { stats: this._cachedStats, histogram: this._lastRenderHistogram, typeMin: this.numericDomain.typeMin,
+      return { stats: this._suggestedRange()?.range ?? this._cachedStats, histogram: this._lastRenderHistogram, typeMin: this.numericDomain.typeMin,
           ...(typeof unit === 'string' ? { unit } : {}),
           ...(typeof paddingMin === 'number' && paddingMin === paddingMax ? { nodataValue: paddingMin } : {}),
           // Every sample type is drawn through the float path; see _toImageDataFloat.
@@ -146,7 +184,11 @@ export class ScientificArrayProcessor extends PfmProcessor {
 
 	getColorAtPixel(x: number, y: number, naturalWidth: number, naturalHeight: number): string {
 		const labels = this._labels;
-		if (!labels || !this._lastRaw) { return super.getColorAtPixel(x, y, naturalWidth, naturalHeight); }
+		if (!labels || !this._lastRaw) {
+			const value = super.getColorAtPixel(x, y, naturalWidth, naturalHeight);
+			// A turned map names the row the value has in the file.
+			return value && this._rowsReversed ? `${value} (stored row ${naturalHeight - 1 - y})` : value;
+		}
 		if (this._lastRaw.width !== naturalWidth || this._lastRaw.height !== naturalHeight) { return ''; }
 		const label = labels[y * naturalWidth + x];
 		if (label === undefined) { return ''; }
@@ -196,6 +238,9 @@ export class ScientificArrayProcessor extends PfmProcessor {
 		if (entry.error) { return { tags: [], note: `Could not read the full header: ${entry.error}` }; }
 		return { tags: [], note: 'Reading the full header…' };
 	}
+
+	/** The shown rows are the stored ones in reverse order (`netcdfNorthUp`). */
+	_rowsReversed = false;
 
 	_rangedFile: RangedFile | null = null;
 	_rangedTried = '';
@@ -347,6 +392,12 @@ export class ScientificArrayProcessor extends PfmProcessor {
 		this._cachedStats = undefined;
 		this._decodedStats = decoded.stats;
 		this.metadata = decoded.metadata || {};
+		// Stored from the south pole up: draw north at the top, as maps are read.
+		this._rowsReversed = this.metadata.rowsSouthFirst === true && experimentOn('netcdfNorthUp');
+		if (this._rowsReversed) {
+			reverseRows(decoded.data, decoded.width * decoded.channels);
+			if (decoded.exactData) { reverseRows(decoded.exactData, decoded.width * decoded.channels); }
+		}
 		this.numericDomain = decoded.numericDomain;
 		this._lastRaw = {
 			width: decoded.width,

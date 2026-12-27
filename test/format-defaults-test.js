@@ -31,6 +31,8 @@ const AUTO_NORMALIZE = [
 	// below — the decoder reports which it produced, so the two formats do
 	// not have to share one compromise.
 	'jxr', 'jxl-float',
+	// Used only with a display-default switch on (shared/display-experiments.ts).
+	'png-gray16', 'pgm-gray16', 'pfm-gray', 'tiff-float-gray',
 ];
 
 const GAMMA_MODE = [
@@ -40,6 +42,8 @@ const GAMMA_MODE = [
 	'ora', 'kra', 'psd', 'psb', 'xcf', 'affinity',
 	// Float images conventionally stored in 0..1.
 	'tiff-float', 'pfm', 'hdr',
+	// Used only with the `exrGamma` switch on.
+	'exr-color',
 ];
 
 async function main() {
