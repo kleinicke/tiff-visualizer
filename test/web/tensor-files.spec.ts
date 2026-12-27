@@ -26,7 +26,8 @@ for (const [name, label] of [['checkpoint.pt', 'PyTorch'], ['tensors.safetensors
     for (const tensor of ['image', 'bf', 'half', ...(name.endsWith('.pt') ? ['views.0'] : [])]) {
       const option = select(page, 'Array').locator('option', { hasText: new RegExp(`^${tensor.replace('.', '\\.')} `) });
       await select(page, 'Array').selectOption((await option.getAttribute('value'))!);
-      await expect.poll(() => pixel(page, 5, 2)).toEqual([expected[name][tensor].values[21]]);
+      // The tensor shown until then can be smaller than the pixel asked for.
+      await expect.poll(() => pixel(page, 5, 2).catch(() => null)).toEqual([expected[name][tensor].values[21]]);
     }
     expect(problems).toEqual([]);
   });
