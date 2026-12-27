@@ -38,6 +38,25 @@
       }
     ],
     "selectors": [],
+    "attributes": [
+      {
+        "group": "Variable attributes",
+        "entries": [
+          [
+            "units",
+            "K"
+          ],
+          [
+            "long_name",
+            "synthetic surface temperature"
+          ],
+          [
+            "_FillValue",
+            -9999
+          ]
+        ]
+      }
+    ],
     "selectedIndices": {
       "latitude": 0,
       "longitude": 0

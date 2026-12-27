@@ -22,7 +22,7 @@ import { takeTiffExactSamples, tiffFormatTypeFor } from './modules/tiff-format-u
 import { isPackedTiffRgb, nativeTiffRaster } from './modules/native-tiff.js';
 import { tiffMetadataBytes } from './modules/tiff-stream-prefix.js';
 import { planHdr } from './modules/hdr-plan.js';
-import initTiffWasm, { decode_tga_rgba, decode_bmp_rgba, decode_sgi_fast, decode_czi_fast, decode_nd2_ranged, decode_fits_ranged, decode_npy_ranged, decode_nifti_ranged, decode_lif_ranged, czi_layout, czi_region_plan, decode_czi_region, decode_lif_fast, decode_nd2_fast, decode_sdt_fast, decode_dicom_fast, decode_exr_channels, exr_zip_f32_plan, exr_zip_f32_plan_channels, decode_fits_plane, decode_hdr_fast, hdr_scanline_plan, decode_netcdf_fast, decode_npy_display_fast, decode_pfm_display_fast, decode_png16_fast, decode_ppm_display_fast, decode_tiff, decode_tiff_fast, decode_tiff_page, decode_tiff_page_fast, decode_tiff_region, decode_tiff_preview, tiff_preview_reduction, TiffRegionDecoder, NumpyDataset, NiftiDataset, tiff_float_strip_plan, tiff_strip_metadata, swap_sample_bytes, tiff_page_count, tiff_page_directory } from './wasm/tiff-wasm.js';
+import initTiffWasm, { decode_tga_rgba, decode_bmp_rgba, decode_sgi_fast, decode_czi_fast, decode_nd2_ranged, decode_fits_ranged, decode_netcdf_ranged, decode_npy_ranged, decode_nifti_ranged, decode_lif_ranged, czi_layout, czi_region_plan, decode_czi_region, decode_lif_fast, decode_nd2_fast, decode_sdt_fast, decode_dicom_fast, decode_exr_channels, exr_zip_f32_plan, exr_zip_f32_plan_channels, decode_fits_plane, decode_hdr_fast, hdr_scanline_plan, decode_netcdf_fast, decode_npy_display_fast, decode_pfm_display_fast, decode_png16_fast, decode_ppm_display_fast, decode_tiff, decode_tiff_fast, decode_tiff_page, decode_tiff_page_fast, decode_tiff_region, decode_tiff_preview, tiff_preview_reduction, TiffRegionDecoder, NumpyDataset, NiftiDataset, tiff_float_strip_plan, tiff_strip_metadata, swap_sample_bytes, tiff_page_count, tiff_page_directory } from './wasm/tiff-wasm.js';
 // The JPEG XL decoder is its own wasm-pack module. Importing the glue costs a
 // few KB of bundle; the ~2.2 MB payload is fetched by `initJxlWasm` below only
 // for standalone JXL worker jobs. Embedded JXL takes the main-thread module
@@ -32,7 +32,7 @@ import initCodecWasm, {
 	czi_layout as codec_czi_layout, czi_region_plan as codec_czi_region_plan, decode_czi_region as codec_decode_czi_region,
 	decode_czi_fast as codec_decode_czi_fast, decode_dicom_fast as codec_decode_dicom_fast,
 	decode_exr_channels as codec_decode_exr_channels, decode_jpeg2000_fast, decode_jpegxr_fast,
-	decode_netcdf_fast as codec_decode_netcdf_fast, decode_tiff as codec_decode_tiff,
+	decode_netcdf_fast as codec_decode_netcdf_fast, decode_netcdf_ranged as codec_decode_netcdf_ranged, decode_tiff as codec_decode_tiff,
 	decode_tiff_page as codec_decode_tiff_page, decode_tiff_preview as codec_decode_tiff_preview,
 	tiff_page_count as codec_tiff_page_count, tiff_preview_reduction as codec_tiff_preview_reduction,
 } from './wasm/codec-wasm.js';
@@ -791,11 +791,16 @@ async function cziRegion(buffer: ArrayBuffer, options: Record<string, any>) {
  * does not carry. JPEG 2000 files are absent: the page first splits them
  * across the strip pool, and asks for this decode with `codec` if it cannot.
  */
-const CODEC_FORMATS = new Set(['tiff', 'exr', 'dicom', 'netcdf', 'czi', 'jxr']);
+const CODEC_FORMATS = new Set(['tiff', 'exr', 'dicom', 'netcdf', 'netcdf-ranged', 'czi', 'jxr']);
 /** The cached source (`sourceCacheKey`) known to need the codec module. */
 let codecSourceKey = '';
 /** Decodes waiting for the page to hand over the codec module. */
 let codecModuleWaiters: Array<() => void> = [];
+
+/** Whether the file starts like a NetCDF-4 one, which only the codec module reads. */
+function isHdf5(source: ArrayBuffer): boolean {
+	return source.byteLength >= 8 && new DataView(source).getUint32(0) === 0x89484446;
+}
 
 async function decodeWithCodecModule(format: string, buffer: ArrayBuffer, options: Record<string, any> = {}): Promise<any> {
 	await requireCodecWasm();
@@ -804,6 +809,7 @@ async function decodeWithCodecModule(format: string, buffer: ArrayBuffer, option
 		case 'exr': return decodeExrWithWasm(codec_decode_exr_channels, buffer, options, 'worker');
 		case 'dicom': return decodeDicomWithWasm(codec_decode_dicom_fast, buffer, Number(options.frameIndex || 0), 'worker');
 		case 'netcdf': return decodeNetcdfWithWasm(codec_decode_netcdf_fast, buffer, options, 'worker');
+		case 'netcdf-ranged': return decodeRangedWithWasm(codec_decode_netcdf_ranged, 'netcdf', buffer, options, 'worker');
 		case 'czi': return decodeCziWithWasm(codec_decode_czi_fast, buffer, options, 'worker');
 		case 'jxr': return decodeJpegxrWithWasm(decode_jpegxr_fast, buffer, 'worker');
 		case 'jp2': return decodeJpeg2000WithWasm(decode_jpeg2000_fast, buffer, 'worker', options);
@@ -822,7 +828,10 @@ async function decodeAnyCodec(id: number, format: string, source: ArrayBuffer, o
 	if (options?.codec && format === 'jp2') { return decodeWithCodecModule(format, source, options); }
 	const cacheKey = String(options?.sourceCacheKey || '');
 	let missing: unknown;
-	if (!cacheKey || codecSourceKey !== cacheKey) {
+	const ranged = format.endsWith('-ranged');
+	if (ranged && suppliesCodec && isHdf5(source)) {
+		missing = new Error('HDF5 needs the codec module');
+	} else if (!cacheKey || codecSourceKey !== cacheKey) {
 		try { return await decodeFormat(format, source, options); }
 		catch (error) {
 			const codec = externalCodecName(error);
@@ -851,6 +860,8 @@ async function decodeAnyCodec(id: number, format: string, source: ArrayBuffer, o
 		return result;
 	} catch (error) {
 		codecSourceKey = '';
+		// It may ask for more of the file, which is no verdict.
+		if (ranged) { throw error; }
 		// JPEG XL is in neither module; the page has a path for it.
 		if (externalCodecName(error)) { throw missing ?? error; }
 		throw new CodecModuleError(error);
@@ -942,6 +953,9 @@ async function decodeFormat(format: string, buffer: ArrayBuffer, options: Record
 		case 'fits-ranged':
 			await requireWasm('FITS');
 			return decodeRangedWithWasm(decode_fits_ranged, 'fits', buffer, options, 'worker');
+		case 'netcdf-ranged':
+			await requireWasm('NetCDF');
+			return decodeRangedWithWasm(decode_netcdf_ranged, 'netcdf', buffer, options, 'worker');
 		case 'lif-ranged':
 			await requireWasm('LIF');
 			return decodeRangedWithWasm(decode_lif_ranged, 'lif', buffer, options, 'worker');

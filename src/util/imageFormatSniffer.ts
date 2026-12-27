@@ -135,7 +135,8 @@ export function sniffImageFormat(bytes: Uint8Array): DetectedImageFormat | null 
 	if (ascii(bytes, 0, 3) === 'CDF' && [1, 2, 5].includes(bytes[3])) {
 		return detected('netcdf', 'nc', 'NetCDF');
 	}
-	if (has(bytes, 0, [0x89, 0x48, 0x44, 0x46, 0x0d, 0x0a, 0x1a, 0x0a])) {
+	// HDF5, which NetCDF-4 is; a user block (MATLAB 7.3) moves the signature.
+	if ([0, 512, 1024, 2048].some(at => has(bytes, at, [0x89, 0x48, 0x44, 0x46, 0x0d, 0x0a, 0x1a, 0x0a]))) {
 		return detected('nc4', 'nc4', 'HDF5 / NetCDF-4');
 	}
 	if (ascii(bytes, 344, 4) === 'n+1\0' || ascii(bytes, 4, 8) === 'n+2\0\r\n\x1a\n') {
