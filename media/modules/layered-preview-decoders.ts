@@ -12,6 +12,8 @@ import { releaseBuffer } from './release-buffer.js';
 const MAX_PREVIEW_PIXELS = 150_000_000;
 const MAX_PREVIEW_BYTES = 600 * 1024 * 1024;
 const MAX_ZIP_ENTRY_BYTES = 512 * 1024 * 1024;
+/** Real profiles stay below 4 MB; a damaged one must not fill the memory. */
+const MAX_ICC_BYTES = 16 * 1024 * 1024;
 /** The layer rasters of one document; past it the browser's tab would run out of memory. */
 const MAX_LAYER_BYTES = 2 * 1024 * 1024 * 1024;
 const MAX_PSD_MEMORY_BYTES = 768 * 1024 * 1024;
@@ -117,6 +119,34 @@ function decodePngRgba(bytes: Uint8Array): { width: number; height: number; data
 	}
 	if (!frames?.[0] || frames[0].byteLength < png.width * png.height * 4) { throw new Error('Embedded PNG contains no decodable frame'); }
 	return { width: png.width, height: png.height, data: new Uint8Array(frames[0], 0, png.width * png.height * 4) };
+}
+
+/** The ICC profile of a PNG file (`iCCP`), if it has one that unpacks. */
+function pngIccProfile(png: Uint8Array): Uint8Array | undefined {
+	const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
+	for (let at = 8; at + 12 <= png.length;) {
+		const length = view.getUint32(at), type = view.getUint32(at + 4), end = at + 8 + length;
+		if (end > png.length || type === 0x49444154) { return undefined; } // 'IDAT'
+		if (type === 0x69434350) { // 'iCCP': name, 0, method, zlib data
+			const name = png.subarray(at + 8, end).indexOf(0);
+			if (name < 0) { return undefined; }
+			const inflater = new Inflate({ chunkSize: 65536 });
+			const chunks: Uint8Array[] = [];
+			let size = 0;
+			inflater.onData = chunk => {
+				if ((size += (chunk as Uint8Array).length) > MAX_ICC_BYTES) { throw new Error('ICC profile is too large'); }
+				chunks.push(chunk as Uint8Array);
+			};
+			try { inflater.push(png.subarray(at + 10 + name, end), true); } catch { return undefined; }
+			if (inflater.err) { return undefined; }
+			const profile = new Uint8Array(size);
+			let offset = 0;
+			for (const chunk of chunks) { profile.set(chunk, offset); offset += chunk.length; }
+			return profile;
+		}
+		at = end + 4;
+	}
+	return undefined;
 }
 
 function xmlAttribute(source: string, name: string): string | undefined {
@@ -579,7 +609,10 @@ function decodeKraResult(
 		}
 		wanted.add(`${attrs.filename}.filterconfig`);
 	}
-	const files = unzipSelected(buffer, name => name.startsWith('tiff-visualizer/') || wanted.has(layerEntry(name) || ''));
+	const files = unzipSelected(buffer, name => name.startsWith('tiff-visualizer/') || name.endsWith('/annotations/icc') || wanted.has(layerEntry(name) || ''));
+	// The layers are in the document's colours. The merged image says its own.
+	const documentProfile = layersOnly && /^(RGBA|GRAYA)(16)?$/.test(imageColorSpace) ? files[Object.keys(files).find(name => name.endsWith('/annotations/icc')) || ''] : undefined;
+	const profile = layersOnly ? { iccProfile: documentProfile, iccChannels: imageColorSpace.startsWith('GRAY') ? 1 as const : 3 as const } : {};
 
 	const assets: LayeredRasterAsset[] = [], warnings: string[] = [];
 	const reserve = layerBudget();
@@ -757,7 +790,7 @@ function decodeKraResult(
 		previewWidth: decoded.width, previewHeight: decoded.height, layerCount, rasterLayerCount: rasterAssetCount(assets), root, warnings,
 		...(previewName === MERGED_IMAGE ? {} : { compositeMissing: true }),
 	};
-	return { ...decoded, channels: 4, bitDepth: 8, sampleFormat: 1, layerAssets: assets, formatLabel: 'Krita integrated preview', formatType: 'kra', document, metadata: { container: 'ZIP', previewEntry: previewName, previewAuthoritative: document.previewIsAuthoritative, layerCount: document.layerCount, editableNodeCount: assets.length, documentWidth: declaredWidth, documentHeight: declaredHeight, layersOnly } };
+	return { ...decoded, ...profile, channels: 4, bitDepth: 8, sampleFormat: 1, layerAssets: assets, formatLabel: 'Krita integrated preview', formatType: 'kra', document, metadata: { container: 'ZIP', previewEntry: previewName, previewAuthoritative: document.previewIsAuthoritative, layerCount: document.layerCount, editableNodeCount: assets.length, documentWidth: declaredWidth, documentHeight: declaredHeight, layersOnly } };
 }
 
 /**
@@ -874,6 +907,8 @@ function archivePreviewResult(
 		throw new Error(`${format.toUpperCase()} contains no integrated preview image`);
 	}
 	const decodedPreview = previewBytes && !layersOnly ? decodePngRgba(previewBytes) : undefined;
+	const profile = previewBytes && pngIccProfile(previewBytes);
+	const previewProfile = profile ? { iccProfile: profile, iccChannels: 3 as const } : {};
 	const declaredWidth = Number(xmlAttribute(xml, 'w') || xmlAttribute(xml, 'width') || decodedPreview?.width);
 	const declaredHeight = Number(xmlAttribute(xml, 'h') || xmlAttribute(xml, 'height') || decodedPreview?.height);
 	assertDimensions(declaredWidth, declaredHeight, 4);
@@ -892,7 +927,7 @@ function archivePreviewResult(
 			? decodeOraResult(buffer, previewName, decoded, xml, declaredWidth, declaredHeight, layersOnly)
 			: decodeKraResult(buffer, previewName, decoded, xml, declaredWidth, declaredHeight, layersOnly);
 		result.document.warnings.unshift(...containerWarnings);
-		return result;
+		return { ...previewProfile, ...result };
 	}
 	const warnings = [...containerWarnings];
 	if (!xml.trim()) { warnings.unshift(`${format === 'ora' ? 'OpenRaster stack.xml' : 'Krita maindoc.xml'} is missing; only the integrated preview is available`); }
@@ -905,7 +940,7 @@ function archivePreviewResult(
 		...(previewName === MERGED_IMAGE ? {} : { compositeMissing: true }),
 	};
 	return {
-		...decoded, channels: 4, bitDepth: 8, sampleFormat: 1, layerAssets: [],
+		...decoded, ...previewProfile, channels: 4, bitDepth: 8, sampleFormat: 1, layerAssets: [],
 		formatLabel: format === 'ora' ? 'OpenRaster integrated preview' : 'Krita integrated preview',
 		formatType: format, document,
 		metadata: {
@@ -1697,6 +1732,9 @@ function decodePsdDocument(
 		formatLabel: `${psb ? 'Photoshop PSB' : 'Photoshop PSD'} composite`,
 		formatType: psb ? 'psb' : 'psd',
 		document,
+		// A copy: ag-psd's is a view of the whole file.
+		iccProfile: psd.imageResources?.iccProfile?.slice(),
+		iccChannels: colorMode === 'Grayscale' || colorMode === 'Duotone' ? 1 : 3,
 		metadata: {
 			colorMode, bitDepth, layerCount, editableNodeCount: layerAssets.length,
 			previewAuthoritative: !compositeMissing,
@@ -1801,6 +1839,7 @@ interface XcfProperties {
 	group?: boolean;
 	itemPath?: number[];
 	colormap?: Uint8Array;
+	iccProfile?: Uint8Array;
 	/** PROP_APPLY_MASK: whether the layer mask takes effect. */
 	applyMask?: boolean;
 }
@@ -1831,6 +1870,14 @@ function readXcfProperties(reader: XcfReader, start: number): XcfProperties {
 		else if (type === 30 && length % 4 === 0) {
 			out.itemPath = [];
 			for (let i = 0; i < length; i += 4) { out.itemPath.push(reader.u32(offset + i)); }
+		}
+		else if (type === 21) { // PROP_PARASITES
+			for (let at = offset; at < offset + length;) {
+				const parasite = reader.string(at), size = reader.u32(parasite.next + 4), data = parasite.next + 8;
+				reader.check(data, size);
+				if (parasite.value === 'icc-profile') { out.iccProfile = reader.bytes.slice(data, data + size); }
+				at = data + size;
+			}
 		}
 		else if (type === 1 && length >= 4) {
 			const countColors = Math.min(256, reader.u32(offset));
@@ -2430,6 +2477,8 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 			width, height, channels: 4, bitDepth: 8, sampleFormat: 1, data: reconstructed,
 			formatLabel: 'GIMP XCF reconstructed preview', formatType: 'xcf', document, layerAssets,
 			layerOrder: 'bottom-to-top',
+			// Linear and perceptual images use the profile's primaries with other curves.
+			iccProfile: sampleFormat.linear || precision % 100 === 75 ? undefined : imageProps.iccProfile, iccChannels: baseType === 1 ? 1 : 3,
 			metadata: { xcfVersion: version, colorMode, precision, sampleFormat: sampleFormat.label, compression, layerCount: layers.length, previewAuthoritative: document.previewIsAuthoritative },
 		};
 	};

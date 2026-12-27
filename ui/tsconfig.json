@@ -6,6 +6,7 @@
     "lib": [
       "ES2020",
       "ES2021.WeakRef",
+      "ES2022.Error",
       "DOM"
     ],
     "strict": true,

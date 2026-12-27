@@ -83,12 +83,16 @@ import type {
 import { WebGL2LayerCompositor } from './modules/webgl2-layer-compositor.js';
 import { WebGPULayerCompositor } from './modules/webgpu-layer-compositor.js';
 import { PerfTrace } from './modules/perf-trace.js';
+import { applyDisplayTransform } from './modules/icc-display.js';
+import { ProfileSurface } from './modules/profile-surface.js';
 import { canvasHolds2d, noteCanvas2d, readWebGLCanvasPixels, setWebGLLateFailureHandler } from './modules/webgl2-float-renderer.js';
 import { LayerManager } from './modules/layer-manager.js';
 import { importedBlendMode } from './modules/document-blend-modes.js';
 import type { LayerInput } from './modules/layer-manager.js';
 import { LayersPanel } from './modules/layers-panel.js';
 import { PROJECTION_METHODS, PROJECTION_NAMES, readProjection, type PlaneProjection } from './modules/plane-projection.js';
+import { SlidePhotosPanel } from './modules/slide-photos.js';
+import type { SlidePhoto } from './modules/czi-photos.js';
 import { DecayPanel, type DecaySource } from './modules/decay-panel.js';
 import { loadChannelPlanes, omeChannelAxis, type ChannelAxis } from './modules/channel-axis.js';
 import { OmeAxis, omeCoordinatesToIfd, omeIfdToCoordinates, omeMissingPlaneMessage } from './modules/ome-tiff.js';
@@ -344,6 +348,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				const { NpyProcessor } = await import('./modules/npy-processor.js');
 				npyProcessor = installProcessor(new NpyProcessor(settingsManager, vscode), fastRawWorkerClient);
 				planeNavProcessors.push(npyProcessor);
+				npyProcessor!.onProjectionProgress = showProjectionProgress;
 
 			} else if (family === 'pfm') {
 				const { PfmProcessor } = await import('./modules/pfm-processor.js');
@@ -389,6 +394,14 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	// bundle, a worker and WebAssembly while the first image was decoding.
 	const layerCompositorWorker = new LayerCompositorWorkerClient();
 	const layerGpuCompositor = new WebGL2LayerCompositor();
+	const profileSurface = new ProfileSurface();
+	/** The colours of an expanded document's layers to sRGB, where its profile needs that. */
+	const layersDisplay = () => layerManager.documentExpanded && !settingsManager.settings.rgbAs24BitGrayscale
+		? layeredPreviewProcessor.layersDisplay : undefined;
+	const showLayerColours = <T extends HTMLCanvasElement | OffscreenCanvas>(surface: T) => {
+		const display = layersDisplay();
+		return display ? profileSurface.convert(surface, display) : surface;
+	};
 	const layerWebGpuCompositor = new WebGPULayerCompositor();
 	pngProcessor.decodeWorker = pngDecodeWorkerClient;
 	pngProcessor.codecWorker = decodeWorkerClient;
@@ -1002,6 +1015,19 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	const decayPanel = new DecayPanel({ source: decaySource, selectedRois: () => roiManager.selectedRois() });
 	roiManager.onChange(event => { if (!event.interactive) { decayPanel.selectionChanged(); } });
 	mouseHandler.onPixel = (x, y) => decayPanel.pointAt(x, y);
+
+	const slidePhotosPanel = new SlidePhotosPanel();
+	/** Photos of the slide itself in the open CZI, once its attachment list was read. */
+	let slidePhotos: { resource: string, photos: SlidePhoto[] } | null = null;
+	function syncSlidePhotos(): void {
+		const resource = currentResource();
+		if (slidePhotos?.resource === resource) { return; }
+		slidePhotosPanel.close();
+		const found: { resource: string, photos: SlidePhoto[] } = slidePhotos = { resource, photos: [] };
+		if (planeNavProcessor !== cziProcessor || currentLoadFormat !== 'CZI') { return; }
+		cziProcessor.slidePhotos().then((photos: SlidePhoto[]) => { found.photos = photos; },
+			(error: unknown) => console.warn('[CZI] attachments could not be read:', error));
+	}
 
 	const roiOverlay = new RoiOverlay(roiManager, {
 		getImageElement: () => imageElement,
@@ -2316,6 +2342,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		layerCompositorWorker.dispose();
 		layerGpuCompositor.dispose();
 		layerWebGpuCompositor.dispose();
+		profileSurface.dispose();
 		layerManager.invalidateComposite();
 	}
 
@@ -3030,6 +3057,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				// Metadata/histogram refresh and opening the
 				// dedicated layer controls do not affect the committed base frame.
 				updateHistogramData();
+				syncSlidePhotos();
 				if (settingsManager.settings.surfaceMode === 'layers' && !_layerSurfaceShown &&
 					!layeredPreviewProcessor.hasDeferredLayersPending()) {
 					_layerSurfaceShown = true;
@@ -3325,7 +3353,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				ctx.save();
 				ctx.globalCompositeOperation = 'copy';
 				ctx.imageSmoothingEnabled = true;
-				ctx.drawImage(gpuSurface, 0, 0, fullWidth, fullHeight);
+				ctx.drawImage(showLayerColours(gpuSurface), 0, 0, fullWidth, fullHeight);
 				ctx.restore();
 				layerWebGpuCompositor.releaseDisplay(display);
 				scheduleLayerHistogramRefresh(stateRevision, interactive);
@@ -3396,7 +3424,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			ctx.save();
 			ctx.globalCompositeOperation = 'copy';
 			ctx.imageSmoothingEnabled = true;
-			ctx.drawImage(gpuSurface, 0, 0, fullWidth, fullHeight);
+			ctx.drawImage(showLayerColours(gpuSurface), 0, 0, fullWidth, fullHeight);
 			ctx.restore();
 			scheduleLayerHistogramRefresh(stateRevision, interactive);
 			const displayedAt = performance.now();
@@ -3434,6 +3462,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 					nanColor: getNanColorObj(),
 					cache: scale === 1,
 				});
+				const display = layersDisplay();
+				if (display) { applyDisplayTransform(imageData.data, display); }
 				const ctx = ensure2dCanvasContext();
 				if (!ctx) { return; }
 				if (scale < 1) {
@@ -5639,8 +5669,17 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				displayItems.push(createMenuItem('Channels…', () => { channelsPanel.reveal('channels'); scheduleSaveState(); }));
 			}
 
+			const photos = slidePhotos?.resource === currentResource() ? slidePhotos.photos : [];
+			if (photos.length) {
+				inspectItems.push(createMenuItem('Slide Label and Overview…', () => slidePhotosPanel.open(photos)));
+			}
+
 			if (decaySource()) {
 				inspectItems.push(createMenuItem(decayPanel.isVisible() ? 'Close Decay Curve' : 'Decay Curve…', () => decayPanel.toggle()));
+			}
+
+			if (planeNavProcessor?.metadata?.scenesTogether && planeSelection.indices.S !== ALL_SCENES) {
+				displayItems.push(createMenuItem('Show All Scenes Together', () => selectPlane('S', ALL_SCENES)));
 			}
 
 			if (planeSelection.projection) {
@@ -6468,11 +6507,15 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		}));
 	}
 
+	/** The index of a CZI's `S` axis that shows every scene at its place on the slide. */
+	const ALL_SCENES = -1;
+
 	/** CZI / ND2 / LIF. */
 	function planeControlsFromSelectors(metadata: Record<string, any>): NavControlSpec[] {
 		const { projection } = planeSelection;
+		const allScenes = planeSelection.indices.S === ALL_SCENES;
 		// The projected axis has no position; its row chooses the projection.
-		const selectors = readSelectors(metadata).filter(selector => selector.name !== projection?.axis).map(selector => ({
+		const selectors = readSelectors(metadata).filter(selector => selector.name !== projection?.axis && !(allScenes && selector.name === 'S')).map(selector => ({
 			...selector,
 			// While the composite is on, the C control shows the soloed channel.
 			value: selector.name === 'C' && selectorSolosChannels() && compositeSelectorChannel !== null
@@ -6483,6 +6526,18 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			if (selector.name === 'C' && selectorSolosChannels()) { soloFromSelector(index); return; }
 			selectPlane(selector.name, index);
 		});
+		const scenes = allScenes && readSelectors(metadata).find(selector => selector.name === 'S');
+		if (scenes) {
+			// A row of its own, so that one scene still opens with the usual control.
+			controls.unshift({
+				key: 'all-scenes',
+				label: 'S',
+				size: scenes.size + 1,
+				value: 0,
+				labels: ['All scenes', ...Array.from({ length: scenes.size }, (_, index) => scenes.labels?.[index] ?? `Scene ${index + 1}`)],
+				go: index => { if (index > 0) { selectPlane('S', index - 1); } },
+			});
+		}
 		if (projection) {
 			controls.push({
 				key: 'projection',
@@ -7954,6 +8009,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				? layerManager.renderCompositeToImageData(workerComposite, settingsManager.settings, { nanColor: getNanColorObj() })
 				: layerManager.renderToImageData(settingsManager.settings, { nanColor: getNanColorObj() });
 			if (rendered) {
+				const display = layersDisplay();
+				if (display) { applyDisplayTransform(rendered.data, display); }
 				const exportCanvas = document.createElement('canvas');
 				exportCanvas.width = rendered.width; exportCanvas.height = rendered.height;
 				const exportContext = exportCanvas.getContext('2d');
