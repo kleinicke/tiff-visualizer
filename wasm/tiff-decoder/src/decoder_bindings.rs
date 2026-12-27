@@ -1855,6 +1855,20 @@ pub fn decode_lif_ranged(
 }
 
 #[wasm_bindgen]
+pub fn decode_fits_ranged(
+    blob: &[u8],
+    offsets: &[f64],
+    lengths: &[u32],
+    file_size: f64,
+    options_json: &str,
+) -> Result<DecodedArray, JsValue> {
+    prepare();
+    core::decode_fits_ranged(blob, offsets, lengths, file_size, options_json)
+        .map(Into::into)
+        .map_err(js_error)
+}
+
+#[wasm_bindgen]
 pub fn heic_plan(data: &[u8]) -> Result<String, JsValue> {
     prepare();
     core::heic_plan(data).map_err(js_error)

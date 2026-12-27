@@ -10,6 +10,7 @@
  * metadata) stay cached per file, so a plane change usually costs one read.
  */
 import { NPY_RANGE_MIN_BYTES } from './npy-header.js';
+import { DATASET_PROBE_BYTES, DATASET_RANGE_MIN_BYTES, readsInRanges } from './ranged-datasets.js';
 import type { DecodeWorkerLike } from './decode-worker-client.js';
 import { selectedFile, type RangeSource } from './selected-file.js';
 
@@ -71,7 +72,8 @@ export class RangedFile {
 	lastRoundTrips = 0;
 	lastWorkerMs = 0;
 
-	private constructor(src: string, size: number, private readonly source?: RangeSource) {
+	private constructor(src: string, size: number, private readonly source?: RangeSource,
+		private readonly retainedPieceBytes = RETAINED_PIECE_BYTES) {
 		this.src = src;
 		this.size = size;
 	}
@@ -106,8 +108,31 @@ export class RangedFile {
 		return file;
 	}
 
+	/**
+	 * Open `src` when `readsInRanges` says so, or null to read it whole. Its
+	 * planes are read again when they are shown again; only headers and small
+	 * tables are kept.
+	 */
+	static async openDataset(src: string, signal?: AbortSignal): Promise<RangedFile | null> {
+		const source = selectedFile(src)?.source;
+		if (source && source.size < DATASET_RANGE_MIN_BYTES) { return null; }
+		try {
+			const { bytes, total } = source
+				? { bytes: await source.read(0, DATASET_PROBE_BYTES, signal), total: source.size }
+				: await readRange(src, 0, DATASET_PROBE_BYTES, signal);
+			if (!readsInRanges(bytes, total)) { return null; }
+			const file = new RangedFile(src, total, source, 256 * 1024);
+			file._retain({ offset: 0, bytes });
+			file.bytesRead = bytes.length;
+			return file;
+		} catch (error) {
+			if (signal?.aborted) { throw error; }
+			return null;
+		}
+	}
+
 	private _retain(piece: Piece): void {
-		if (piece.bytes.length > RETAINED_PIECE_BYTES) { return; }
+		if (piece.bytes.length > this.retainedPieceBytes) { return; }
 		this._retained.push(piece);
 		let total = this._retained.reduce((sum, p) => sum + p.bytes.length, 0);
 		while (total > RETAINED_TOTAL_BYTES && this._retained.length > 1) {
