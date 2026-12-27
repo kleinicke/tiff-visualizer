@@ -7932,15 +7932,18 @@ export function decode_png_samples_fast(data) {
 }
 
 /**
+ * `band` picks one of a PAM's more than four bands.
  * @param {Uint8Array | number[]} data
+ * @param {number | null} [band]
  * @returns {DecodedArray}
  */
-export function decode_ppm_display_fast(data) {
+export function decode_ppm_display_fast(data, band) {
+    const val2 = +(isLikeNone(band) ? Number.MAX_SAFE_INTEGER : (band) >>> 0);
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
     let ret;
     __wbg_call_guard();
-    ret = wasm.decode_ppm_display_fast(ptr0, len0);
+    ret = wasm.decode_ppm_display_fast(ptr0, len0, val2);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }

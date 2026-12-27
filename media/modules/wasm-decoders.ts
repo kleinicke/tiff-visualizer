@@ -278,12 +278,13 @@ export function decodePfmWithWasm(
 
 /** NetPBM. The carrier is u16 only when the header's maxval exceeds 255. */
 export function decodePpmWithWasm(
-	decodePpmFast: (bytes: Uint8Array) => any,
+	decodePpmFast: (bytes: Uint8Array, band?: number) => any,
 	buffer: ArrayBuffer,
 	context: DecodeContext,
+	options: { band?: number } = {},
 ) {
 	const startedAt = performance.now();
-	const result = decodePpmFast(new Uint8Array(buffer));
+	const result = decodePpmFast(new Uint8Array(buffer), options.band);
 	return assembleDecoded<Uint8Array | Uint16Array>(result, 'ppm', context, startedAt, false, buffer);
 }
 

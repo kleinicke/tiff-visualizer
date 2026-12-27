@@ -1877,11 +1877,15 @@ pub fn decode_ppm_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
         .map_err(js_error)
 }
 
+/// `band` picks one of a PAM's more than four bands.
 #[wasm_bindgen]
-pub fn decode_ppm_display_fast(data: Vec<u8>) -> Result<DecodedArray, JsValue> {
-    core::decode_ppm_display_owned(data)
-        .map(Into::into)
-        .map_err(js_error)
+pub fn decode_ppm_display_fast(data: Vec<u8>, band: Option<u32>) -> Result<DecodedArray, JsValue> {
+    match band {
+        Some(band) => core::decode_netpbm_band(&data, band),
+        None => core::decode_ppm_display_owned(data),
+    }
+    .map(Into::into)
+    .map_err(js_error)
 }
 
 #[wasm_bindgen]

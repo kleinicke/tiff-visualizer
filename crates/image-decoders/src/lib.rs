@@ -3373,6 +3373,17 @@ pub use decode_png16_fast as decode_png16;
 #[cfg(feature = "netpbm")]
 pub use decode_ppm_fast as decode_netpbm;
 
+/// One band of a PAM with more than four, which `decode_netpbm` shows the
+/// first of; other files decode as they do there.
+///
+/// # Errors
+///
+/// As [`decode_netpbm`].
+#[cfg(feature = "netpbm")]
+pub fn decode_netpbm_band(data: &[u8], band: u32) -> Result<DecodedArray, DecodeError> {
+    formats::netpbm::decode_ppm_band(data, false, band as usize)
+}
+
 // ---------------------------------------------------------------------------
 // Strip-parallel decoding of predictor-3 float TIFFs.
 //
