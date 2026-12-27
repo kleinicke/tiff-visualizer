@@ -265,7 +265,12 @@ export class ImagePreview extends MediaPreview {
 			}
 		}));
 
+		let visible = webviewEditor.visible;
 		this._register(webviewEditor.onDidChangeViewState(() => {
+			if (webviewEditor.visible !== visible) {
+				visible = webviewEditor.visible;
+				void this.postViewerMessage({ type: 'viewVisibility', visible });
+			}
 			if (webviewEditor.active) { this.describeImageToHost(); }
 			this.updateStatusBar();
 

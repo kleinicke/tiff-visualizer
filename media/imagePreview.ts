@@ -96,7 +96,8 @@ import { WebGPULayerCompositor } from './modules/webgpu-layer-compositor.js';
 import { PerfTrace } from './modules/perf-trace.js';
 import { applyDisplayTransform } from './modules/icc-display.js';
 import { ProfileSurface } from './modules/profile-surface.js';
-import { canvasHolds2d, noteCanvas2d, readWebGLCanvasPixels, setWebGLLateFailureHandler } from './modules/webgl2-float-renderer.js';
+import { CanvasResidency } from './modules/canvas-residency.js';
+import { canvasContextLost, canvasHolds2d, noteCanvas2d, readWebGLCanvasPixels, setWebGLLateFailureHandler } from './modules/webgl2-float-renderer.js';
 import { LayerManager } from './modules/layer-manager.js';
 import { importedBlendMode } from './modules/document-blend-modes.js';
 import type { LayerInput } from './modules/layer-manager.js';
@@ -674,21 +675,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 					}
 					context.clearRect(0, 0, width, height);
 					context.drawImage(gpuCanvas, 0, 0);
-					// `primaryImageData` has to reflect what is on screen for its
-					// consumers, but reading it back is a synchronous full GPU
-					// readback. Do it per tick only while the histogram overlay
-					// is open (or nothing has been read yet); otherwise mark it
-					// stale and read once after the slider settles. Consumers
-					// that run earlier call `ensureCompositeReadback()`.
-					compositeReadbackContext = context;
-					if (histogramOverlay.getVisibility() || !primaryImageData) {
-						compositeReadbackDirty = true;
-						ensureCompositeReadback();
-					} else {
-						compositeReadbackDirty = true;
-						if (compositeReadbackTimer) { clearTimeout(compositeReadbackTimer); }
-						compositeReadbackTimer = window.setTimeout(ensureCompositeReadback, 150);
-					}
+					primaryImageData = ON_CANVAS;
 					channelBackend = 'webgpu';
 					return;
 				}
@@ -699,27 +686,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		const context = ensure2dCanvasContext();
 		if (!context) { return; }
 		void renderImageDataToCanvas(imageData, context);
-		primaryImageData = imageData;
-		compositeReadbackDirty = false;
+		primaryImageData = ON_CANVAS;
 		channelBackend = 'cpu';
-	}
-
-	// Lazy GPU readback of the channel composite into `primaryImageData`.
-	let compositeReadbackDirty = false;
-	let compositeReadbackTimer = 0;
-	let compositeReadbackContext: CanvasRenderingContext2D | null = null;
-
-	/** Bring `primaryImageData` up to date with the composite on screen. */
-	function ensureCompositeReadback(): void {
-		if (compositeReadbackTimer) {
-			clearTimeout(compositeReadbackTimer);
-			compositeReadbackTimer = 0;
-		}
-		if (!compositeReadbackDirty) { return; }
-		compositeReadbackDirty = false;
-		const context = compositeReadbackContext;
-		if (!context || !compositeEnabled || channelPlanes.length < 2) { return; }
-		primaryImageData = context.getImageData(0, 0, context.canvas.width, context.canvas.height);
 	}
 
 	function scheduleCompositeRender(): void {
@@ -1755,7 +1723,13 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	let _tiffViewportLoadCount = 0;
 	/** Level-space bounds of the detail currently being requested/displayed. */
 	let _pyramidPatchRegion: { level: number, rect: Rect } | null = null;
+	/**
+	 * Null until something is drawn. The pixels themselves are only here while
+	 * a comparison shows the other image on the canvas: a second copy of what the
+	 * canvas holds took 4 bytes per pixel, 600 MB for a 12288x12288 image.
+	 */
 	let primaryImageData: ImageData | null = null;
+	const ON_CANVAS = new ImageData(1, 1);
 	let peerImageData: ImageData | null = null;
 	let peerRawTiffData: any = null;      // Raw TIFF data for peer image (kept separate from primary)
 	let peerLastStatistics: any = null;   // Statistics for peer TIFF image
@@ -2550,6 +2524,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	// has disabled that path, so draw the current image again on the CPU.
 	setWebGLLateFailureHandler(() => { void updateImageWithNewSettings(); });
 
+	const canvasResidency = new CanvasResidency({
+		canvas: () => canvas,
+		canRelease: () => document.body.classList.contains('ready') && !_imageTransitionActive && !planeLoadInFlight && !datasetLoading,
+		redraw: () => updateImageWithNewSettings(),
+	});
+
 	/**
 	 * Start a detailed trace for a direct image load. Collection switches and
 	 * layer adds have their own labels; this covers initial open and reload.
@@ -2963,7 +2943,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			isCurrent: generation => generation === navigation.generation,
 			install: loaded => { canvas = loaded.canvas; primaryImageData = loaded.imageData; imageElement = loaded.displayElement || canvas; },
 			draw: renderImageDataToCanvas,
-			complete: () => { hasLoadedImage = true; },
+			complete: () => {
+				hasLoadedImage = true;
+				if (!result.canvasAlreadyRendered && !(processor._pendingRenderData)) { primaryImageData &&= ON_CANVAS; }
+			},
 		}, processor, result, gen);
 	}
 
@@ -3689,7 +3672,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 					await renderImageDataToCanvas(imageData, ctx, () =>
 						stateRevision === _layerStateRevision && layerManager.active);
 					if (stateRevision === _layerStateRevision && layerManager.active) {
-						primaryImageData = imageData;
+						primaryImageData = ON_CANVAS;
 					}
 				}
 				scheduleLayerHistogramRefresh(stateRevision, interactive);
@@ -4263,11 +4246,20 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		vscode.postMessage({ type: 'get-initial-data' });
 	}
 
+	/** Requests that read the displayed pixels, also of a hidden image. */
+	const READS_CANVAS = new Set<HostToViewerMessage['type']>([
+		'automationRequest', 'copyImage', 'exportLayerDocument', 'requestHistogram', 'start-comparison', 'restoreComparisonState',
+	]);
+
 	/**
 	 * Handle messages from VS Code
 	 */
 	async function handleVSCodeMessage(message: HostToViewerMessage) {
+		if (canvasResidency.parked && READS_CANVAS.has(message.type)) { await canvasResidency.ensureDrawn(); }
 		switch (message.type) {
+			case 'viewVisibility':
+				canvasResidency.setVisible(message.visible);
+				break;
 			case 'requestRobustRange': {
 				const source = getMeasurementSource();
 				vscode.postMessage({ type: 'robustRange', value: source && robustRange(source) });
@@ -4668,7 +4660,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 							const ctx = ensure2dCanvasContext();
 							if (ctx) {
 								await renderImageDataToCanvas(deferredImageData, ctx);
-								primaryImageData = deferredImageData;
+								primaryImageData = ON_CANVAS;
 							}
 						}
 
@@ -5430,7 +5422,6 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		if (!histogramOverlay.getVisibility()) {
 			return;
 		}
-		ensureCompositeReadback();
 		if (layerManager.active && layerManager.hasCompositeStack()) {
 			scheduleLayerHistogramRefresh();
 			return;
@@ -5553,7 +5544,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			settingsManager.settings, { nanColor: getNanColorObj() }
 		);
 		await renderImageDataToCanvas(imageData, ctx);
-		primaryImageData = imageData;
+		primaryImageData = ON_CANVAS;
 		updateHistogramData();
 	}
 
@@ -5706,7 +5697,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		if (!canvas || (!primaryImageData && !canRenderLazyPng && !processor?.activeImage?.raster)) {
 			return;
 		}
-		if (canRenderLazyPng && pngProcessor.canUseLazyNativeCanvasForSettings(settingsManager.settings)) {
+		// Hidden without its GPU memory: drawn with these settings once shown.
+		if (canvasResidency.parked) { return; }
+		const contextLost = canvasContextLost(canvas);
+		if (!contextLost && canRenderLazyPng && pngProcessor.canUseLazyNativeCanvasForSettings(settingsManager.settings)) {
 			return;
 		}
 
@@ -5736,8 +5730,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		const renderGeneration = navigation.generation;
 		const renderCanvas = canvas;
 		// A CPU render (a colormap on RGB) left a 2D canvas that WebGL cannot draw
-		// on. Offer the GPU renderers a blank one and keep it only if they drew.
-		const gpuCanvas = canvasHolds2d(renderCanvas) ? blankCanvasLike(renderCanvas) : null;
+		// on, and a lost context never draws again. Offer the GPU renderers a blank one and keep it only if they drew.
+		const gpuCanvas = contextLost || canvasHolds2d(renderCanvas) ? blankCanvasLike(renderCanvas) : null;
 		try {
 			// A large JPEG's pixels may still be on their way from the worker
 			// readback; waiting for them keeps the decode off this thread.
@@ -5786,7 +5780,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				if (renderGeneration !== navigation.generation) return;
 			}
 			if (processor === ppmProcessor || imageElement instanceof HTMLImageElement) swapImageElementToCanvas();
-			primaryImageData = newImageData;
+			primaryImageData = ON_CANVAS;
 			updateHistogramData();
 			if (processor === tiffProcessor) void updatePyramidSceneTiles();
 		} catch (error) {
@@ -6227,9 +6221,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				peerRawExrData = tempRawExrData;
 				peerExrStats = tempExrStats;
 
-				ensureCompositeReadback();
-				const imageData = isShowingPeer ? peerImageData : primaryImageData;
 				const ctx = canvas && canvas.getContext('2d');
+				if (ctx && isShowingPeer) { primaryImageData = ctx.getImageData(0, 0, ctx.canvas.width, ctx.canvas.height); }
+				const imageData = isShowingPeer ? peerImageData : primaryImageData;
 				if (ctx && imageData) {
 					await renderImageDataToCanvas(imageData, ctx);
 					updateHistogramData();

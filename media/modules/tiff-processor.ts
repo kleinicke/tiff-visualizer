@@ -20,7 +20,7 @@ import { FileByteSource, MemoryByteSource } from './tiff-byte-source.js';
 import { RangedTiff, type TiffPart } from './ranged-tiff.js';
 import { readFileRange } from './ranged-source.js';
 import { PerfTrace } from './perf-trace.js';
-import { WebGL2FloatRenderer } from './webgl2-float-renderer.js';
+import { WebGL2FloatRenderer, canvasContextLost } from './webgl2-float-renderer.js';
 import { parseAllTagsJson, buildTagsFromGeotiffImage, parseGdalNodata, nodataForSamples, parseBitsPerSample, parseExtraSamplesAreAlpha, TagEntry } from './tiff-tag-utils.js';
 import { chooseOpenLevel, chooseRemoteOpenLevel, levelsForPage, overviewParent, pageOwningIfd, parsePageDirectory, spreadBlocks, tiffPlaneAxes, TiffPageEntry } from './tiff-pages.js';
 import type { TiffLevelHint } from './tiff-pages.js';
@@ -2685,6 +2685,8 @@ export class TiffProcessor {
 			if (preferCanvas && renderChannels === 1
 				&& (!settings.displayColormap || settings.displayColormap === 'none')
 				&& this._regionWebglRenderer.canRender(gpuParams)) {
+				// Taken away by the browser for another tab: only a new canvas draws.
+				if (canvasContextLost(this._regionGpuCanvas)) { this._regionGpuCanvas = null; }
 				this._regionGpuCanvas ||= document.createElement('canvas');
 				if (this._regionWebglRenderer.render(this._regionGpuCanvas, gpuParams)) {
 					const tile = document.createElement('canvas');
