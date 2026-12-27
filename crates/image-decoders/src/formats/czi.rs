@@ -2423,7 +2423,9 @@ pub(crate) fn czi_attachments_json(segment: &[u8]) -> Result<String, DecodeError
     let entries = segment.get(32 + 256..).unwrap_or_default();
     let count = usize::try_from(i32_le(segment, 32)?).unwrap_or(0);
     let list = entries
-        .chunks_exact(ENTRY)
+        .as_chunks::<ENTRY>()
+        .0
+        .iter()
         .take(count)
         // Another entry schema would have its fields elsewhere.
         .filter(|entry| entry.starts_with(b"A1"))

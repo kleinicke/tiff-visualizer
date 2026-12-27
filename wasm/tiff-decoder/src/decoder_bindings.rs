@@ -2717,6 +2717,31 @@ pub fn remote_tiff_page_directory(facts: &[f64]) -> String {
     core::remote_tiff_page_directory(facts)
 }
 
+/// Planes that follow a single directory: how many it says there are, and the
+/// bytes of a strip and of a plane. Empty for an ordinary page.
+#[wasm_bindgen]
+pub fn remote_tiff_stack_planes(
+    header: &[u8],
+    ifd: &[u8],
+    values: &[u8],
+) -> Result<Vec<f64>, JsValue> {
+    let stack = core::remote_tiff_stack_planes(header, ifd, values).map_err(js_error)?;
+    Ok(stack.map_or(Vec::new(), Vec::from))
+}
+
+/// How many planes of that stack the file holds, or 0 when they are not there.
+#[wasm_bindgen]
+pub fn remote_tiff_stack_planes_held(
+    stack: &[f64],
+    offsets: &[f64],
+    counts: &[f64],
+    file_size: f64,
+) -> f64 {
+    stack.try_into().map_or(0.0, |stack| {
+        core::remote_tiff_stack_planes_held(stack, offsets, counts, file_size)
+    })
+}
+
 /// The start of a TIFF holding one page, or a window of its blocks. `window`
 /// is column, row, columns and rows, in blocks; the caller appends the blocks.
 #[wasm_bindgen]
