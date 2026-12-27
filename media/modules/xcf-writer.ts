@@ -1,4 +1,4 @@
-import { droppedBlendMode, exportedSourceMode } from './document-blend-modes.js';
+import { droppedBlendMode, exportedSourceMode, GIMP_MODERN_MODES, gimpCompositing } from './document-blend-modes.js';
 import { isPassThroughGroup, type Layer, type LayerAdjustment } from './layer-compositor.js';
 
 export interface XcfWriteResult { data: Uint8Array; warnings: string[]; }
@@ -34,14 +34,30 @@ class Writer {
 	finish(): Uint8Array { return this.buffer.slice(0, this.length); }
 }
 
-// GimpLayerMode values. Legacy modes match this compositor exactly; GIMP's
-// legacy 5 is its "old broken Overlay" (a soft light), so Overlay and
-// Exclusion use the GIMP 2.10 modes 23 and 52, which blend the same way.
-const XCF_MODE: Record<string, number> = { normal: 0, multiply: 3, screen: 4, overlay: 23, difference: 6, darken: 9, lighten: 10, exclusion: 52 };
+// GimpLayerMode values of GIMP 2.8, for layers that came from such a file. Its
+// Overlay is a soft light and never read as Overlay.
+const LEGACY_MODES: Record<string, number> = { multiply: 3, screen: 4, difference: 6, darken: 9, lighten: 10 };
+
+/** The mode of a layer, and the settings under which GIMP composites it as this viewer does. */
+function xcfMode(layer: Layer): { mode: number; properties: [type: number, value: number][] } {
+	const name = layer.blendMode || 'normal', { linearMix = false, linearBlend = false, keepsAlpha = false, legacyAlpha = false } = layer.compositing ?? {};
+	const mode = layer.kind === 'group' && isPassThroughGroup(layer) && name === 'normal' ? 61
+		: exportedSourceMode(layer, 'xcf') as number | undefined
+			?? (legacyAlpha ? LEGACY_MODES[name] : undefined)
+			?? (name === 'normal' && !linearMix && !keepsAlpha ? 0 : GIMP_MODERN_MODES[name] ?? 0);
+	const defaults = gimpCompositing(mode), properties: [number, number][] = [];
+	if (defaults && mode >= 23) {
+		if (keepsAlpha !== defaults.keepsAlpha) { properties.push([35, keepsAlpha ? 2 : 1]); }
+		if (linearMix !== defaults.linearMix) { properties.push([36, linearMix ? 1 : 2]); }
+		if (linearBlend !== defaults.linearBlend) { properties.push([37, linearBlend ? 1 : 2]); }
+	}
+	return { mode, properties };
+}
 
 function propU32(writer: Writer, type: number, value: number) { writer.u32(type); writer.u32(4); writer.u32(value); }
 function propOffsets(writer: Writer, x: number, y: number) { writer.u32(15); writer.u32(8); writer.i32(x); writer.i32(y); }
-function propPath(writer: Writer, path: number[]) { writer.u32(30); writer.u32(path.length * 4); for (const value of path) { writer.u32(value); } }
+/** Only for layers in a group: GIMP looks for the parent of any layer that has a path, and puts the others upside down if there is none. */
+function propPath(writer: Writer, path: number[]) { if (path.length < 2) { return; } writer.u32(30); writer.u32(path.length * 4); for (const value of path) { writer.u32(value); } }
 function endProps(writer: Writer) { writer.u32(0); writer.u32(0); }
 
 interface OrderedNode { layer: Layer; path: number[]; clipBase?: Layer; }
@@ -278,12 +294,11 @@ export function writeLayerStackAsXcf(layers: Layer[], canvasWidth: number, canva
 		propU32(writer, 6, Math.round(Math.max(0, Math.min(1, layer.opacity ?? 1)) * 255));
 		propU32(writer, 8, layer.visible === false ? 0 : 1);
 		propOffsets(writer, isGroup ? 0 : Math.round(layer.offsetX || 0), isGroup ? 0 : Math.round(layer.offsetY || 0));
-		// 61: GimpLayerMode PASS_THROUGH, kept for groups imported that way.
-		const mode = isGroup && isPassThroughGroup(layer) && (layer.blendMode || 'normal') === 'normal' ? 61
-			: exportedSourceMode(layer, 'xcf') as number | undefined ?? XCF_MODE[layer.blendMode || 'normal'];
+		const { mode, properties } = xcfMode(layer);
 		const dropped = droppedBlendMode(layer, 'xcf');
 		if (dropped !== undefined) { warnings.push(`“${layer.name || 'Layer'}” blend mode ${dropped} was exported as normal`); }
-		propU32(writer, 7, mode ?? 0);
+		propU32(writer, 7, mode);
+		for (const [type, value] of properties) { propU32(writer, type, value); }
 		if (isGroup) { writer.u32(29); writer.u32(0); }
 		propPath(writer, path); endProps(writer);
 		const hierarchyPointer = writer.pointer(); writer.u64(0);

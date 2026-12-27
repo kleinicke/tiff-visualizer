@@ -28,6 +28,7 @@ export interface LayerInput {
 	sourceNodeId?: string;
 	sourceSupport?: Layer['sourceSupport'];
 	sourceBlendMode?: string;
+	compositing?: Layer['compositing'];
 	sourceNumericType?: Layer['sourceNumericType'];
 	kind?: Layer['kind'];
 	adjustment?: LayerAdjustment;
@@ -548,6 +549,7 @@ export class LayerManager {
 		l.sourceNodeId = settings.sourceNodeId ?? input.sourceNodeId;
 		l.sourceSupport = settings.sourceSupport ?? input.sourceSupport;
 		l.sourceBlendMode = settings.sourceBlendMode ?? input.sourceBlendMode;
+		l.compositing = settings.compositing ?? input.compositing;
 		l.kind = settings.kind ?? input.kind ?? 'raster';
 		l.adjustment = settings.adjustment ?? input.adjustment;
 		l.parentId = settings.parentId ?? input.parentId;
@@ -591,6 +593,7 @@ export class LayerManager {
 			sourceNodeId: layer.sourceNodeId,
 			sourceSupport: layer.sourceSupport,
 			sourceBlendMode: layer.sourceBlendMode,
+			compositing: layer.compositing,
 			sourceNumericType: layer.sourceNumericType,
 			kind: layer.kind ?? 'raster',
 			adjustment: layer.adjustment,

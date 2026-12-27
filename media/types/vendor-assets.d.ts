@@ -98,6 +98,7 @@ declare module '*/wasm/tiff-wasm.js' {
     export const decode_ppm_fast: any;
     export const decode_ppm_display_fast: any;
     export const RgbaLayerCompositor: any;
+    export const ExactRgbaComposite: any;
     export const decode_tiff: any;
     export const decode_tiff_fast: any;
 	export const decode_tiff_page: any;

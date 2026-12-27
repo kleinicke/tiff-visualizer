@@ -579,13 +579,16 @@ exactly carry no second copy.
   stepping through planes reads only each new plane.
 
   **Projections.** In CZI, ND2, LIF and FITS files, in volumes (NIfTI, NRRD,
-  MetaImage, MRC) and in NumPy stacks, the right-click menu has
-  **Maximum Projection over Z** (or over T, a detector axis, ...). It shows all
+  MetaImage, MRC), in NumPy stacks and in multi-page TIFFs, the right-click
+  menu has **Maximum Projection over Z** (or over T, a detector axis, ...). For
+  OME-TIFF and ImageJ stacks the axes are those the file names; a plain TIFF
+  whose pages have one size and one channel projects over its pages. It shows all
   planes of the axis as one picture; the axis' slider turns into a list with
   mean, sum and minimum, and **Single planes** to go back. Values, histogram and
   measurements are those of the projection, and a channel composite projects
   every channel. Planes missing from the file are left out and counted in the
-  controls. Mosaics too large to hold whole cannot be projected.
+  controls. Mosaics too large to hold whole, pyramidal TIFFs and TIFFs with a
+  nodata value cannot be projected.
 
 - **CZI** — Zeiss microscopy (ZISRAW). Each plane is stored as its own
   subblock, so the overlay gives one slider per non-spatial axis (Z, C, T, ...)
