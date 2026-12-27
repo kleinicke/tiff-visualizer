@@ -206,6 +206,11 @@ test('WebGL2 display path supports auto-normalization, colormaps, and RGB24 gray
 			{ ...baseSettings, displayColormap: 'viridis' },
 			{ r: 255, g: 0, b: 255 }, true,
 		));
+		const labels = [255, 65535].map(max => read(compositor.render(
+			[{ ...scalar, data: new Uint16Array([0, 3, 258, 40000]), width: 4, typeMax: 65535 }], 4, 1, 1,
+			{ ...baseSettings, displayColormap: 'labels', normalization: { min: 0, max, autoNormalize: false, gammaMode: false } },
+			{ r: 255, g: 0, b: 255 }, true,
+		)));
 		const unknownColormap = read(compositor.render(
 			[{ ...scalar, data: new Uint8Array([0, 255]) }], 2, 1, 1,
 			{ ...baseSettings, displayColormap: 'not-a-colormap' },
@@ -226,11 +231,16 @@ test('WebGL2 display path supports auto-normalization, colormaps, and RGB24 gray
 			{ r: 255, g: 0, b: 255 }, true,
 		));
 		compositor.dispose();
-		return { auto, colormap, unknownColormap, rgb24 };
+		return { auto, colormap, labels, unknownColormap, rgb24 };
 	});
 
 	expect(result.auto).toEqual([0, 0, 0, 255, 255, 255, 255, 255]);
 	expect(result.colormap.slice(0, 3)).not.toEqual([0, 0, 0]);
+	const [zero, three, repeated, large] = [0, 4, 8, 12].map(at => result.labels[0].slice(at, at + 3));
+	expect(zero).toEqual([0, 0, 0]);
+	expect(repeated).toEqual(three);
+	expect(new Set([zero, three, large].map(String)).size).toBe(3);
+	expect(result.labels[1], 'the display range does not change label colours').toEqual(result.labels[0]);
 	expect(result.colormap[0]).not.toEqual(result.colormap[1]);
 	expect(result.colormap.slice(4, 7)).not.toEqual([255, 255, 255]);
 	expect(result.unknownColormap).toEqual([0, 0, 0, 255, 255, 255, 255, 255]);

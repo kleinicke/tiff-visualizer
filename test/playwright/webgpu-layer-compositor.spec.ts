@@ -260,6 +260,15 @@ test('WebGPU preserves every filter, groups, masks, clipping, numeric types, and
 			} catch (error) {
 				output.push({ name: 'nan-propagation-and-display', ok: false, error: error instanceof Error ? error.message : String(error) });
 			} finally { nan.dispose(); }
+			const labels = new Compositor();
+			try {
+				await labels.render([
+					{ id: 'labels', kind: 'raster', data: new Uint16Array([0, 3, 255, 40000]), width: 4, height: 1, channels: 1, typeMax: 65535, visible: true, opacity: 1, blendMode: 'normal' },
+				], 4, 1, 1, { ...settings, displayColormap: 'labels' }, { r: 255, g: 0, b: 255 }, true);
+				output.push({ name: 'label-colors', ok: true });
+			} catch (error) {
+				output.push({ name: 'label-colors', ok: false, error: error instanceof Error ? error.message : String(error) });
+			} finally { labels.dispose(); }
 			return output;
 		});
 		for (const result of results) { skipWhenGpuDied(result.error); }
