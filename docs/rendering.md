@@ -91,8 +91,8 @@ Measurement excludes non-finite samples and reports how many it excluded.
 
 ## Colormaps
 
-Nine colormaps are available: **viridis**, **plasma**, **inferno**, **magma**,
-**turbo**, **jet**, **hot**, **cool** and **gray**.
+Ten colormaps are available: **viridis**, **plasma**, **inferno**, **magma**,
+**turbo**, **jet**, **hot**, **cool**, **gray** and **blue-white-red** (`rdbu`).
 
 **Apply Colormap (Pseudocolor)** colours a single-channel image at render time.
 It is non-destructive, does not touch the data, and works inside the layers
@@ -100,6 +100,11 @@ view. Prefer viridis, plasma, inferno or magma for anything quantitative — the
 are perceptually uniform, so equal steps in value look like equal steps in
 colour. Jet is available because reviewers ask for it, but it invents contrast
 that is not in your data.
+
+Blue-white-red is for signed data: differences, residuals, elevation change or
+anomalies. Combine it with a range centered on zero (**Range Centered on Zero**
+in the normalization menu, **Range centered on zero** in the browser viewer), so that
+zero is white and equal amounts above and below it are equally strong.
 
 ### The color bar
 
