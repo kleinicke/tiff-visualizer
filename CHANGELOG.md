@@ -179,6 +179,9 @@
 - Decode tiled, DWAA, DWAB, ZSTD and multi-part EXR files across the parallel workers as well, and open files with deep parts beside ordinary ones, unusual header attributes or rows stored bottom to top.
 - Find EXR channels by name in any case (`r`, `Red`), read integer ids exactly, and list the header in the Metadata panel in plain words: windows, compression, channel types, time code, frame rate and colour primaries.
 - Open `.apng`, `.dib`, `.cur`, `.icb` and `.vda` files.
+- Show GDAL band names and units as written instead of with XML escapes such as `&amp;`, and name bands of converted netCDF files by their `long_name`.
+- Read OME-TIFF files whose channel names contain `>`, whose RGB pages do not say that they hold three samples, or whose pages refer to their own file by name.
+- Say why a TIFF took too long or needed too much memory, instead of decoding it a second time while the window is blocked. The Metadata panel names the fallback decoder when it was used.
 
 ## 1.11.0 (2026-09-06)
 

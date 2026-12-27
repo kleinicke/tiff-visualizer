@@ -89,7 +89,8 @@ import { importedBlendMode } from './modules/document-blend-modes.js';
 import type { LayerInput } from './modules/layer-manager.js';
 import { LayersPanel } from './modules/layers-panel.js';
 import { PROJECTION_METHODS, PROJECTION_NAMES, readProjection, type PlaneProjection } from './modules/plane-projection.js';
-import { SlidePhotosPanel, type SlidePhoto } from './modules/slide-photos.js';
+import { SlidePhotosPanel } from './modules/slide-photos.js';
+import type { SlidePhoto } from './modules/czi-photos.js';
 import { DecayPanel, type DecaySource } from './modules/decay-panel.js';
 import { loadChannelPlanes, omeChannelAxis, type ChannelAxis } from './modules/channel-axis.js';
 import { OmeAxis, omeCoordinatesToIfd, omeIfdToCoordinates, omeMissingPlaneMessage } from './modules/ome-tiff.js';
@@ -4918,6 +4919,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				'Bits/Sample': String(bitsPerSample),
 				'Sample Format': sampleFormatLabel
 			};
+			if (currentLoadDecodeInfo?.engine.startsWith('geotiff.js')) {
+				fileFields['Decoder'] = 'geotiff.js (fallback; colors, tags and pages may be incomplete)';
+			}
 			const ome = tiffProcessor.omeMetadata;
 			if (ome) {
 				const coordinates = omeIfdToCoordinates(ome, currentTiffPage());

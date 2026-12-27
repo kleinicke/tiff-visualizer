@@ -7,7 +7,7 @@
  */
 import { ArraySceneProcessor, type SceneRect, type SceneRegion } from './array-scene-processor.js';
 import { CziSource, type CziLayout } from './czi-source.js';
-import { photoCanvas, type SlidePhoto } from './slide-photos.js';
+import { photoCanvas, type SlidePhoto } from './czi-photos.js';
 import { DecoderVerdict } from './ranged-source.js';
 import { PerfTrace } from './perf-trace.js';
 
