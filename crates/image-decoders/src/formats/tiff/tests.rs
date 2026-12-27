@@ -1,0 +1,310 @@
+//! Pages built in memory, for the combinations no sample file covers.
+
+use super::decode_tiff_impl;
+use std::io::Write;
+
+/// A one-page TIFF whose values are given as numbers.
+struct Page {
+    little: bool,
+    tags: Vec<(u16, u16, Vec<u64>)>,
+    blocks: Vec<Vec<u8>>,
+}
+
+impl Page {
+    fn put(&self, out: &mut Vec<u8>, value: u64, size: usize) {
+        let bytes = value.to_le_bytes();
+        if self.little {
+            out.extend_from_slice(&bytes[..size]);
+        } else {
+            out.extend(bytes[..size].iter().rev());
+        }
+    }
+
+    fn set(&mut self, tag: u16, kind: u16, values: &[u64]) {
+        self.tags.retain(|entry| entry.0 != tag);
+        self.tags.push((tag, kind, values.to_vec()));
+    }
+
+    /// Lay the blocks out after the header and the directory after them.
+    fn bytes(mut self, offsets_tag: u16, counts_tag: u16) -> Vec<u8> {
+        let mut data = if self.little { b"II" } else { b"MM" }.to_vec();
+        self.put(&mut data, 42, 2);
+        self.put(&mut data, 0, 4);
+        let (mut offsets, mut counts) = (Vec::new(), Vec::new());
+        for block in std::mem::take(&mut self.blocks) {
+            offsets.push(data.len() as u64);
+            counts.push(block.len() as u64);
+            data.extend(block);
+        }
+        if self.tags.iter().all(|entry| entry.0 != offsets_tag) {
+            self.set(offsets_tag, 4, &offsets);
+        }
+        if self.tags.iter().all(|entry| entry.0 != counts_tag) {
+            self.set(counts_tag, 4, &counts);
+        }
+        self.tags.sort_by_key(|entry| entry.0);
+        let mut directory = Vec::new();
+        self.put(&mut directory, self.tags.len() as u64, 2);
+        for (tag, kind, values) in &self.tags {
+            let size = super::directory::value_size(*kind).unwrap();
+            let mut stored = Vec::new();
+            for &value in values {
+                self.put(&mut stored, value, size);
+            }
+            self.put(&mut directory, u64::from(*tag), 2);
+            self.put(&mut directory, u64::from(*kind), 2);
+            self.put(&mut directory, values.len() as u64, 4);
+            if stored.len() > 4 {
+                self.put(&mut directory, data.len() as u64, 4);
+                data.extend(stored);
+            } else {
+                stored.resize(4, 0);
+                directory.extend(stored);
+            }
+        }
+        self.put(&mut directory, 0, 4);
+        let mut start = Vec::new();
+        self.put(&mut start, data.len() as u64, 4);
+        data[4..8].copy_from_slice(&start);
+        data.extend(directory);
+        data
+    }
+}
+
+fn page(little: bool, (width, height): (u64, u64), channels: u64, bits: u64) -> Page {
+    let mut page = Page {
+        little,
+        tags: Vec::new(),
+        blocks: Vec::new(),
+    };
+    page.set(256, 4, &[width]);
+    page.set(257, 4, &[height]);
+    page.set(258, 3, &vec![bits; channels as usize]);
+    page.set(259, 3, &[1]);
+    page.set(262, 3, &[if channels < 3 { 1 } else { 2 }]);
+    page.set(277, 3, &[channels]);
+    page
+}
+
+/// Pack rows of `samples` the way TIFF stores them.
+fn pack(rows: &[Vec<u64>], bits: usize, little: bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    for row in rows {
+        if matches!(bits, 8 | 16 | 24 | 32) {
+            for value in row {
+                let mut bytes = value.to_le_bytes()[..bits / 8].to_vec();
+                if !little {
+                    bytes.reverse();
+                }
+                out.extend(bytes);
+            }
+            continue;
+        }
+        let (mut held, mut count) = (0u64, 0);
+        for value in row {
+            held = (held << bits) | value;
+            count += bits;
+            while count >= 8 {
+                count -= 8;
+                out.push((held >> count) as u8);
+                held &= (1 << count) - 1;
+            }
+        }
+        if count > 0 {
+            out.push((held << (8 - count)) as u8);
+        }
+    }
+    out
+}
+
+fn deflate(data: &[u8]) -> Vec<u8> {
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    encoder.write_all(data).unwrap();
+    encoder.finish().unwrap()
+}
+
+const WIDTH: usize = 19;
+const HEIGHT: usize = 11;
+const TILE: usize = 16;
+
+/// Every integer depth, signed and unsigned, in strips and tiles, interleaved
+/// and in planes, in both byte and bit orders, with and without predictor.
+#[test]
+fn every_integer_depth_and_layout_keeps_its_samples() {
+    for bits in 1..=32usize {
+        let mask = u64::MAX >> (64 - bits);
+        let sample = |x: usize, y: usize, c: usize| {
+            ((x * 7919 + y * 104_729 + c * 1_299_709 + 5) as u64).wrapping_mul(0x9e37_79b9) & mask
+        };
+        for variant in 0..64usize {
+            let on = |bit: usize| variant >> bit & 1 == 1;
+            let (little, tiled, planar, predicted) = (on(0), on(1), on(2), on(3));
+            let (signed, reversed) = (on(4), on(5));
+            let channels = if planar || variant % 3 == 0 { 3 } else { 1 };
+            let mut file = page(
+                little,
+                (WIDTH as u64, HEIGHT as u64),
+                channels as u64,
+                bits as u64,
+            );
+            file.set(284, 3, &[if planar { 2 } else { 1 }]);
+            file.set(339, 3, &vec![if signed { 2 } else { 1 }; channels]);
+            file.set(266, 3, &[if reversed { 2 } else { 1 }]);
+            if predicted {
+                file.set(259, 3, &[8]);
+                file.set(317, 3, &[2]);
+            }
+            let (block_width, block_rows) = if tiled { (TILE, TILE) } else { (WIDTH, 4) };
+            if tiled {
+                file.set(322, 3, &[TILE as u64]);
+                file.set(323, 3, &[TILE as u64]);
+            } else {
+                file.set(278, 3, &[4]);
+            }
+            let planes = if planar { channels } else { 1 };
+            let inner = channels / planes;
+            for plane in 0..planes {
+                for top in (0..HEIGHT).step_by(block_rows) {
+                    let rows_here = if tiled {
+                        TILE
+                    } else {
+                        block_rows.min(HEIGHT - top)
+                    };
+                    for left in (0..WIDTH).step_by(block_width) {
+                        let rows: Vec<Vec<u64>> = (top..top + rows_here)
+                            .map(|y| {
+                                let value = |x: usize, c: usize| sample(x, y, plane + c);
+                                (left..left + block_width)
+                                    .flat_map(|x| (0..inner).map(move |c| (x, c)))
+                                    .map(|(x, c)| {
+                                        if predicted && x > left {
+                                            value(x, c).wrapping_sub(value(x - 1, c)) & mask
+                                        } else {
+                                            value(x, c)
+                                        }
+                                    })
+                                    .collect()
+                            })
+                            .collect();
+                        let mut block = pack(&rows, bits, little);
+                        if predicted {
+                            block = deflate(&block);
+                        }
+                        if reversed {
+                            block
+                                .iter_mut()
+                                .for_each(|byte| *byte = byte.reverse_bits());
+                        }
+                        file.blocks.push(block);
+                    }
+                }
+            }
+            let data = if tiled {
+                file.bytes(324, 325)
+            } else {
+                file.bytes(273, 279)
+            };
+            let result = decode_tiff_impl(&data, true, 0)
+                .unwrap_or_else(|e| panic!("{bits} bits, variant {variant}: {e}"));
+            let size = result.data.len() / (WIDTH * HEIGHT * channels);
+            for (index, stored) in result.data.chunks_exact(size).enumerate() {
+                let (x, y) = (index / channels % WIDTH, index / channels / WIDTH);
+                let mut expected = sample(x, y, index % channels);
+                if bits == 1 && channels == 1 {
+                    expected *= 255;
+                } else if signed && expected >> (bits - 1) == 1 {
+                    expected |= !mask;
+                }
+                assert_eq!(
+                    stored,
+                    &expected.to_le_bytes()[..size],
+                    "{bits} bits, variant {variant}, sample {index}"
+                );
+            }
+        }
+    }
+}
+
+fn gray8(change: impl FnOnce(&mut Page)) -> Result<Vec<u8>, String> {
+    let mut file = page(true, (4, 4), 1, 8);
+    file.set(278, 3, &[2]);
+    file.blocks = vec![(0..8).collect(), (8..16).collect()];
+    change(&mut file);
+    decode_tiff_impl(&file.bytes(273, 279), false, 0)
+        .map(|result| result.data)
+        .map_err(|error| error.to_string())
+}
+
+#[test]
+fn byte_counts_a_writer_left_out_are_worked_out() {
+    let whole: Vec<u8> = (0..16).collect();
+    assert_eq!(gray8(|_| {}).unwrap(), whole);
+    // All zero, all too small, or fewer than there are strips.
+    for counts in [&[0, 0][..], &[1, 1], &[8]] {
+        assert_eq!(gray8(|file| file.set(279, 4, counts)).unwrap(), whole);
+    }
+    // A zero beside other counts is a block that was never written.
+    let sparse = [&whole[..8], &[0; 8]].concat();
+    assert_eq!(gray8(|file| file.set(279, 4, &[8, 0])).unwrap(), sparse);
+    let compressed = gray8(|file| {
+        file.set(259, 3, &[8]);
+        file.set(279, 4, &[0, 0]);
+        file.blocks = whole.chunks(8).map(deflate).collect();
+    });
+    assert_eq!(compressed.unwrap(), whole);
+}
+
+#[test]
+fn a_predictor_without_its_codec_is_ignored() {
+    let whole: Vec<u8> = (0..16).collect();
+    assert_eq!(gray8(|file| file.set(317, 3, &[2])).unwrap(), whole);
+}
+
+#[test]
+fn unusual_pages_are_refused_by_name() {
+    let error = |change: fn(&mut Page)| gray8(change).unwrap_err();
+    assert!(error(|file| file.set(259, 3, &[34661])).contains("JBIG"));
+    assert!(error(|file| file.set(339, 3, &[6])).contains("complex"));
+    assert!(error(|file| file.set(273, 4, &[8])).contains("lists only 1"));
+    assert!(error(|file| file.set(273, 4, &[8, 9_999_999])).contains("out of bounds"));
+}
+
+/// `YCbCrSubSampling` defaults to 2x2, and the coefficients can differ.
+#[test]
+fn subsampled_chroma_covers_its_pixels() {
+    let mut file = page(true, (3, 2), 3, 8);
+    file.set(262, 3, &[6]);
+    file.blocks = vec![vec![10, 20, 30, 40, 128, 128, 50, 60, 70, 80, 128, 228]];
+    let result = decode_tiff_impl(&file.bytes(273, 279), false, 0).unwrap();
+    assert_eq!((result.channels, result.photometric_interpretation), (3, 2));
+    // Red moves by 1.402 * 100 and green by -0.714 * 100, clipped.
+    let expected = [
+        [10, 10, 10],
+        [20, 20, 20],
+        [190, 0, 50], //
+        [30, 30, 30],
+        [40, 40, 40],
+        [210, 0, 70],
+    ];
+    assert_eq!(result.data, expected.concat());
+}
+
+/// A tiled `LogL` page: the run lengths are per tile row.
+#[test]
+fn tiled_logl_decodes_to_luminance() {
+    let mut file = page(false, (17, 16), 1, 16);
+    file.set(262, 3, &[32844]);
+    file.set(259, 3, &[34676]);
+    file.set(339, 3, &[2]);
+    file.set(322, 3, &[16]);
+    file.set(323, 3, &[16]);
+    // 0x4000 is a luminance of about 1 and 0x4100 one of about 2.
+    let tile = |high: u8| [142, high, 142, 0].repeat(16);
+    file.blocks = vec![tile(0x40), tile(0x41)];
+    let result = decode_tiff_impl(&file.bytes(324, 325), false, 0).unwrap();
+    assert_eq!(result.data_f32.len(), 17 * 16);
+    for (index, &value) in result.data_f32.iter().enumerate() {
+        let expected = if index % 17 == 16 { 2.0 } else { 1.0 };
+        assert!((value - expected).abs() < 0.01, "{index}: {value}");
+    }
+}
