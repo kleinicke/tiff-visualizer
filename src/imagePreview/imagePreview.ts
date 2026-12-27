@@ -21,11 +21,11 @@ import type { IImagePreviewManager, LayerExportFormat, LayerExportOption, LayerE
 import type { ImageFormatType, ImageSettings } from './appStateManager';
 import { dicomFrameSeries, findDatasetPlane, omeSeries, planeAt, positionOfFrame, positionOfPage, withPlaneSources, type DatasetManifest, type DatasetPlane } from '../../shared/dataset';
 import { parseOmeDatasetXml, tiffImageDescription } from './omeMetadataFile';
-import { isNpyStack } from '../../media/modules/npy-header';
-import { DATASET_PROBE_BYTES, DATASET_RANGE_MIN_BYTES, readsInRanges } from '../../media/modules/ranged-datasets';
-import { processorModulesFor, resolveFormat, type DecoderKind } from '../../media/modules/format-registry';
+import { isNpyStack, NPZ_END_BYTES, NPZ_RANGE_MIN_BYTES, npzOpensInRanges } from '../../media/modules/npy-header';
+import { DATASET_PROBE_BYTES, DATASET_RANGE_MIN_BYTES, DICOM_PROBE_BYTES, DICOM_RANGE_MIN_BYTES, readsInRanges, TIFF_RANGE_MIN_BYTES, tiffReadsInRanges } from '../../media/modules/ranged-datasets';
+import { isRawVolume, opensUnwrapped, processorModulesFor, resolveFormat, unwrappedPath, volumeFormatOf, type DecoderKind } from '../../media/modules/format-registry';
 import { VIEWER_INBOX_GLOBAL, VIEWER_INBOX_SCRIPT } from '../../shared/viewer-inbox';
-import { canPushSource, readLocalPrefix, PREFETCH_MAX_BYTES, PUSHED_SOURCE_MIN_BYTES, pushSource, pushSourceRange, startRawPreview, readRawRegion, type RawLayout } from './source-push';
+import { canPushSource, readLocalEnd, readLocalPrefix, withLocalFile, PREFETCH_MAX_BYTES, PUSHED_SOURCE_MIN_BYTES, pushSource, pushSourceRange, startRawPreview, readRawRegion, type RawLayout } from './source-push';
 import { decodeWithSystem, hasSystemImageDecoder } from './system-image-decoder';
 
 // Extended settings for webview (includes preview-local display settings).
@@ -48,7 +48,7 @@ interface WebviewImageSettings extends ImageSettings {
 /** Decoded by the general decode worker, which is worth starting with the page. */
 const SCIENTIFIC_ARRAY_KINDS: ReadonlySet<DecoderKind> = new Set<DecoderKind>([
 	'sgi', 'fits', 'dicom', 'netcdf', 'czi', 'nd2', 'lif', 'sdt', 'jxr', 'jp2']);
-/** See `sourceIsReadWhole`; raw NIfTI, though `npy`, is the exception. */
+/** See `sourceIsReadWhole`; raw volumes, though `npy`, are the exception. */
 const READ_WHOLE_KINDS: ReadonlySet<DecoderKind> = new Set<DecoderKind>([
 	'netpbm', 'pfm', 'npy', 'exr', 'hdr', 'tga', 'sgi', 'fits', 'dicom', 'netcdf', 'sdt', 'jxl', 'jxr', 'jp2', 'layered']);
 
@@ -1235,6 +1235,10 @@ export class ImagePreview extends MediaPreview {
 
 	private readonly _imageRangeWaiters: ((range: { min: number; max: number } | undefined) => void)[] = [];
 
+	public applyRobustRange(): void {
+		void this.postViewerMessage({ type: 'requestRobustRange' });
+	}
+
 	public measuredImageRange(): Promise<{ min: number; max: number } | undefined> {
 		if (this._imageRange) { return Promise.resolve(this._imageRange); }
 		return new Promise(resolve => {
@@ -1310,14 +1314,16 @@ export class ImagePreview extends MediaPreview {
 		const formatHint = this._manager.getResourceFormatHint(this.resource);
 		const kind = resolveFormat(this.resource.path, formatHint)?.kind;
 		// A hint names the content, which decides over the name throughout the startup.
-		const lower = formatHint ? `.${formatHint.toLowerCase()}` : this.resource.path.toLowerCase();
+		const lower = formatHint ? `.${formatHint.toLowerCase()}` : unwrappedPath(this.resource.path).toLowerCase();
+		// The page unpacks these before a decoder sees them, so none may start on the compressed bytes.
+		const packed = opensUnwrapped(this.resource.path);
 		const isTiff = kind === 'tiff';
-		const remoteTiffUrl = isTiff && /^(?:https?)$/.test(this.resource.scheme)
+		const remoteTiffUrl = isTiff && !packed && /^(?:https?)$/.test(this.resource.scheme)
 			? this.resource.toString()
 			: undefined;
 		const isPfm = kind === 'pfm';
 		const isNetpbm = /\.(?:ppm|pbm|pnm|pam)$/.test(lower);
-		const isNpy = lower.endsWith('.npy') || lower.endsWith('.npz') || /\.nii(?:\.gz)?$/.test(lower);
+		const isNpy = lower.endsWith('.npy') || lower.endsWith('.npz') || !!volumeFormatOf(lower);
 		const isExr = kind === 'exr';
 		const isHdr = kind === 'hdr';
 		const isScientificArray = !!kind && SCIENTIFIC_ARRAY_KINDS.has(kind);
@@ -1440,11 +1446,12 @@ export class ImagePreview extends MediaPreview {
 		// place; the page starts the Rust worker for other archives.
 		const warmFastRawDecoder = lower.endsWith('.tga') || /\.p[pna]m$/.test(lower) || /\.pf[m4]$/.test(lower) || lower.endsWith('.npy') || lower.endsWith('.npz');
 		// Bitmaps and half floats have no in-place view.
-		const warmGeneralDecoder = isTiff || /\.(?:pbm|phm)$/.test(lower) || lower.endsWith('.npz') || /\.nii(?:\.gz)?$/.test(lower) || isExr || isHdr || isScientificArray;
+		const warmGeneralDecoder = isTiff || /\.(?:pbm|phm)$/.test(lower) || lower.endsWith('.npz') || !!volumeFormatOf(lower) || isExr || isHdr || isScientificArray;
 		const warmDecoderUri = isLayeredDocument ? layeredDecodeWorkerUri : warmFastRawDecoder ? fastRawWorkerUri : warmGeneralDecoder ? decodeWorkerUri : null;
 		const warmDecoderBundleName = !warmDecoderUri ? null : isLayeredDocument ? 'layeredDecodeWorker.bundle.js'
 			: warmFastRawDecoder ? 'fastRawWorker.bundle.js' : 'decodeWorker.bundle.js';
-		const speculativeDecodeFormat = isTiff ? 'tiff'
+		const speculativeDecodeFormat = packed ? null
+			: isTiff ? 'tiff'
 			: lower.endsWith('.tga') ? 'tga'
 			: isNetpbm ? 'ppm'
 			: isPfm ? 'pfm'
@@ -1463,10 +1470,11 @@ export class ImagePreview extends MediaPreview {
 		if (warmSourceRead && (isTiff || pushable)) {
 			try {
 				const { size } = await vscode.workspace.fs.stat(this.resource);
-				streamSourceBytes = isTiff && size >= STREAMED_TIFF_MIN_BYTES ? size : 0;
-				if (pushable && !isTiff && await this.opensInRanges(this.resource, size)) {
+				streamSourceBytes = isTiff && !packed && size >= STREAMED_TIFF_MIN_BYTES ? size : 0;
+				if (pushable && await this.opensInRanges(this.resource, size)) {
 					extendedSettings.rangedNpy = true;
 					warmSourceRead = false;
+					streamSourceBytes = 0;
 				}
 				pushedSourceBytes = warmSourceRead && pushable && size >= PUSHED_SOURCE_MIN_BYTES ? size : 0;
 			} catch { /* stream nothing; the ordinary read still works */ }
@@ -1895,7 +1903,7 @@ export class ImagePreview extends MediaPreview {
 
 	<link rel="stylesheet" href="${escapeAttribute(componentCssUri.toString())}" nonce="${nonce}">
 
-	<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob: ${cspSource}; script-src 'nonce-${nonce}' ${cspSource} 'wasm-unsafe-eval' 'unsafe-eval'; worker-src blob:;style-src ${cspSource} 'nonce-${nonce}'; connect-src ${cspSource} https: http:;">
+	<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob: ${cspSource}; script-src 'nonce-${nonce}' ${cspSource} 'wasm-unsafe-eval' 'unsafe-eval'; worker-src blob:;style-src ${cspSource} 'nonce-${nonce}'; connect-src ${cspSource} blob: https: http:;">
 	<meta id="image-preview-settings" data-settings="${escapeAttribute(JSON.stringify(extendedSettings))}" data-resource="${escapeAttribute(uri.toString())}" data-folder="${escapeAttribute(folderUri.toString())}" data-version="${escapeAttribute(version)}">
 	${modulePreloads}
 </head>
@@ -2041,15 +2049,26 @@ export class ImagePreview extends MediaPreview {
 			// Remote TIFFs are read in ranges.
 			return !/^(?:https?)$/.test(resource.scheme);
 		}
-		// Raw NIfTI, CZI, ND2 and LIF are absent: the page reads only the parts of them a
+		// Raw volumes (NIfTI, NRRD, ...), CZI, ND2 and LIF are absent: the page reads only the parts of them a
 		// plane needs (czi-source.ts, ranged-source.ts), never the whole file.
-		return !!kind && READ_WHOLE_KINDS.has(kind) && !/\.nii$/i.test(formatHint ? `.${formatHint}` : resource.path);
+		return !!kind && READ_WHOLE_KINDS.has(kind) && !isRawVolume(resource.path, formatHint);
 	}
 
 	/** Whether the page reads this file in ranges, one plane at a time, so the host must not push it whole. */
 	private async opensInRanges(resource: vscode.Uri, size: number): Promise<boolean> {
 		if (size >= DATASET_RANGE_MIN_BYTES && /\.(?:fits|fit|fts|fz|nc|nc4|cdf)$/i.test(resource.path)) {
 			return readsInRanges(await readLocalPrefix(resource, DATASET_PROBE_BYTES), size);
+		}
+		if (size >= TIFF_RANGE_MIN_BYTES && resolveFormat(resource.path, this._manager.getResourceFormatHint(resource))?.kind === 'tiff') {
+			return await withLocalFile(resource, read => tiffReadsInRanges(read, size)) ?? false;
+		}
+		// DICOM files often have no extension, or another one.
+		if (size >= DICOM_RANGE_MIN_BYTES && resolveFormat(resource.path, this._manager.getResourceFormatHint(resource))?.kind === 'dicom') {
+			return readsInRanges(await readLocalPrefix(resource, DICOM_PROBE_BYTES), size);
+		}
+		if (/\.npz$/i.test(resource.path)) {
+			return size >= NPZ_RANGE_MIN_BYTES
+				&& npzOpensInRanges(await readLocalPrefix(resource, 10), await readLocalEnd(resource, NPZ_END_BYTES), size);
 		}
 		if (!/\.npy$/i.test(resource.path)) { return false; }
 		return isNpyStack(await readLocalPrefix(resource, 4096), size);

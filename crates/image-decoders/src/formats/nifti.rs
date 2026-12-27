@@ -1,23 +1,12 @@
-//! Scalar and RGB(A) NIfTI-1 and NIfTI-2 volumes. The source is retained so
-//! navigating planes does not inflate a compressed volume or copy its samples
-//! again.
-use super::compression::inflate_checked;
-use super::json_value::{self, JsonValue as J};
-use super::npy::{numeric_info_from_dtype, read_npy_exact, read_npy_samples};
-use super::numpy_dataset::{complex_part_bytes, complex_view, COMPLEX_COMPONENTS};
-use super::scientific_common::{scaled_domain, SparseFile};
-use crate::{DecodeError, DecodedArray};
-use std::io::Read;
+//! The headers of scalar and RGB(A) NIfTI-1 and NIfTI-2 volumes.
+use super::gzip::{gunzip_single, read_members};
+use super::json_value::JsonValue as J;
+use super::raw_volume::{field, orientation, RawVolume, PLANE_AXES};
+use crate::DecodeError;
 
 fn err(s: &str) -> DecodeError {
     DecodeError::new(s)
 }
-fn field(k: &str, v: J) -> (String, J) {
-    (k.into(), v)
-}
-
-/// Selector names of the dimensions after x and y.
-const PLANE_AXES: [&str; 5] = ["Z", "T", "U", "V", "W"];
 
 /// `dtype` markers for the colour datatypes, which have no NumPy code.
 const RGB: &str = "rgb";
@@ -285,76 +274,20 @@ fn intent(code: i32) -> Option<&'static str> {
     })
 }
 
-/// The directions voxel indices i, j and k grow towards, such as "LAS" for
-/// left, anterior, superior: each index gets the world axis it follows most,
-/// strongest first, as nibabel's `aff2axcodes` assigns them.
-fn orientation(affine: &[f64]) -> Option<String> {
-    if affine.len() != 12 {
-        return None;
-    }
-    let mut cosine = [[0f64; 3]; 3];
-    for column in 0..3 {
-        let length = (0..3)
-            .map(|row| affine[row * 4 + column].powi(2))
-            .sum::<f64>()
-            .sqrt();
-        if length <= 0.0 {
-            return None;
-        }
-        for row in 0..3 {
-            cosine[row][column] = affine[row * 4 + column] / length;
-        }
-    }
-    let mut code = ['?'; 3];
-    let (mut rows, mut columns) = ([false; 3], [false; 3]);
-    for _ in 0..3 {
-        let (row, column) = (0..9)
-            .map(|i| (i / 3, i % 3))
-            .filter(|&(r, c)| !rows[r] && !columns[c])
-            .max_by(|&(r, c), &(p, q)| cosine[r][c].abs().total_cmp(&cosine[p][q].abs()))?;
-        rows[row] = true;
-        columns[column] = true;
-        let ends = [['L', 'R'], ['P', 'A'], ['I', 'S']][row];
-        code[column] = ends[usize::from(cosine[row][column] > 0.0)];
-    }
-    Some(code.iter().collect())
-}
-
-pub struct NiftiDataset {
-    source: Vec<u8>,
-    /// File offset just past the last voxel.
-    end: u64,
-    dims: Vec<usize>,
-    /// The dimensions shown as x and y. Storage order: every dimension
-    /// before `axes.0` and between the two has size 1.
-    axes: (usize, usize),
-    dtype: String,
-    /// Bytes per voxel; 3 or 4 interleaved channels for RGB(A).
-    voxel_bytes: usize,
-    offset: u64,
-    slope: f64,
-    intercept: f64,
-    spacing: Vec<f64>,
-    affine: Vec<f64>,
-    spatial_unit: &'static str,
-    /// Further header facts for the metadata panel, in display order.
-    facts: Vec<(String, J)>,
-}
-
 /// Largest compressed volume inflated in memory.
-const INFLATE_LIMIT: usize = 1024 * 1024 * 1024;
+const INFLATE_LIMIT: usize = super::gzip::LIMIT;
 
 /// Everything `source`, one or more gzip members back to back (as bgzip
 /// writes them), holds. Bytes after a member that do not start another one
 /// are padding.
-fn gunzip(source: &[u8]) -> Result<Vec<u8>, DecodeError> {
+pub(super) fn gunzip(source: &[u8]) -> Result<Vec<u8>, DecodeError> {
     let invalid = || err("Invalid NIfTI gzip stream");
     // The header says how long the volume is: reserve that once instead of
     // growing towards it, and refuse one that cannot fit before inflating it.
     let mut prefix = Vec::with_capacity(544);
     read_members(source, 544, &mut prefix).map_err(|_| invalid())?;
     // A header that does not parse is reported by the caller's own parse.
-    let needed = NiftiDataset::parse(prefix, u64::MAX)
+    let needed = parse(&prefix, u64::MAX)
         .map(|volume| volume.end)
         .unwrap_or(0);
     if needed > INFLATE_LIMIT as u64 {
@@ -369,7 +302,7 @@ fn gunzip(source: &[u8]) -> Result<Vec<u8>, DecodeError> {
         return Err(err("Truncated NIfTI voxel data"));
     }
     if needed > 0 {
-        if let Some(out) = gunzip_single(source, needed) {
+        if let Some(out) = gunzip_single(source, needed, INFLATE_LIMIT) {
             return Ok(out);
         }
     }
@@ -383,432 +316,207 @@ fn gunzip(source: &[u8]) -> Result<Vec<u8>, DecodeError> {
     Ok(out)
 }
 
-/// The usual case, a file of exactly one member whose stored length and
-/// checksum both match, through the faster decoder. `None` for anything else.
-fn gunzip_single(source: &[u8], needed: usize) -> Option<Vec<u8>> {
-    // The decoder has read the member's header; what is left is the stream.
-    let reader = flate2::bufread::GzDecoder::new(source);
-    reader.header()?;
-    let body = reader.into_inner();
-    let (stream, trailer) = body.split_at_checked(body.len().checked_sub(8)?)?;
-    let size = u32::from_le_bytes(trailer[4..].try_into().ok()?) as usize;
-    if size < needed || size > INFLATE_LIMIT {
-        return None;
-    }
-    let crc = u32::from_le_bytes(trailer[..4].try_into().ok()?);
-    inflate_checked(stream, size, crc)
+/// Whether the first four bytes are a NIfTI (or Analyze) header's length.
+pub(super) fn is_nifti(first: &[u8]) -> bool {
+    [348i32, 540]
+        .iter()
+        .any(|size| first == size.to_le_bytes() || first == size.to_be_bytes())
 }
 
-/// Append up to `limit` bytes of the gzip members in `source` to `out`.
-fn read_members(mut source: &[u8], limit: usize, out: &mut Vec<u8>) -> std::io::Result<()> {
-    while source.starts_with(&[0x1f, 0x8b]) && out.len() < limit {
-        let mut member = flate2::bufread::GzDecoder::new(source).take((limit - out.len()) as u64);
-        member.read_to_end(out)?;
-        source = member.into_inner().into_inner();
-        let padding = source.iter().take_while(|&&b| b == 0).count();
-        source = &source[padding..];
+/// How many bytes the header starting with `first` takes: the first field says
+/// which version follows, so a NIfTI-1 file is never asked for more.
+pub(super) fn header_length(first: &[u8]) -> usize {
+    let nifti2 = first == 540i32.to_le_bytes() || first == 540i32.to_be_bytes();
+    if nifti2 {
+        544
+    } else {
+        352
     }
-    Ok(())
 }
-impl NiftiDataset {
-    pub fn new(mut source: Vec<u8>) -> Result<Self, DecodeError> {
-        if source.starts_with(&[0x1f, 0x8b]) {
-            source = gunzip(&source)?;
-        }
-        let size = source.len() as u64;
-        Self::parse(source, size)
-    }
 
-    pub(crate) fn decode_ranged(
-        file: &SparseFile<'_>,
-        options_json: &str,
-    ) -> Result<DecodedArray, DecodeError> {
-        // The first field says which header follows, so a NIfTI-1 file is
-        // never asked for bytes past its 352-byte header.
-        let size = file.slice(0, 4, "NIfTI header")?;
-        let nifti2 = size == 540i32.to_le_bytes() || size == 540i32.to_be_bytes();
-        let length = if nifti2 { 544 } else { 352 };
-        let header = file.slice(0, length.min(file.len()), "NIfTI header")?;
-        Self::parse(header.to_vec(), file.size())?.decode_plane(file, options_json)
+pub(super) fn parse(source: &[u8], file_size: u64) -> Result<RawVolume, DecodeError> {
+    let h = Header::read(source)?;
+    let le = h.le;
+    let rank = h.dim[0];
+    if !(1..=7).contains(&rank) {
+        return Err(err("Only NIfTI images of 1 to 7 dimensions are supported"));
     }
-
-    fn parse(source: Vec<u8>, file_size: u64) -> Result<Self, DecodeError> {
-        let h = Header::read(&source)?;
-        let le = h.le;
-        let rank = h.dim[0];
-        if !(1..=7).contains(&rank) {
-            return Err(err("Only NIfTI images of 1 to 7 dimensions are supported"));
+    let mut dims = Vec::new();
+    for i in 0..rank as usize {
+        let n = h.dim[i + 1];
+        if n <= 0 || n > i64::from(i32::MAX) {
+            return Err(err("Invalid NIfTI dimensions"));
         }
-        let mut dims = Vec::new();
-        for i in 0..rank as usize {
-            let n = h.dim[i + 1];
-            if n <= 0 || n > i64::from(i32::MAX) {
-                return Err(err("Invalid NIfTI dimensions"));
-            }
-            dims.push(n as usize);
+        dims.push(n as usize);
+    }
+    if dims.len() == 1 {
+        dims.push(1);
+    }
+    // CIFTI-2 stores a connectivity or time series matrix in dimensions 5
+    // and 6 behind four singleton ones. Show the matrix: x and y are its
+    // two stored dimensions, not the first two.
+    let cifti = (3000..3100).contains(&h.intent_code) && dims.len() >= 6;
+    let axes = if (cifti || dims[0] == 1 && dims[1] == 1) && dims[..2] == [1, 1] {
+        let large: Vec<usize> = (2..dims.len()).filter(|&i| dims[i] > 1).collect();
+        match large[..] {
+            _ if cifti && dims[..4] == [1; 4] => (4, 5),
+            [x, y, ..] => (x, y),
+            [x] if x + 1 < dims.len() => (x, x + 1),
+            [y] => (y - 1, y),
+            [] => (0, 1),
         }
-        if dims.len() == 1 {
-            dims.push(1);
+    } else {
+        (0, 1)
+    };
+    // Dimensions past time (u, v, w: vector and tensor components, as
+    // nibabel reads them) are planes to step through; trailing singleton
+    // ones are dropped.
+    while dims.len() > 4.max(axes.1 + 1) && dims.last() == Some(&1) {
+        dims.pop();
+    }
+    let (kind, size): (&str, usize) = match h.datatype {
+        2 => ("u1", 1),
+        4 => ("i2", 2),
+        8 => ("i4", 4),
+        16 => ("f4", 4),
+        64 => ("f8", 8),
+        // RGB24 and RGBA32: interleaved bytes per voxel, never scaled.
+        128 => (RGB, 3),
+        256 => ("i1", 1),
+        512 => ("u2", 2),
+        768 => ("u4", 4),
+        1024 => ("i8", 8),
+        1280 => ("u8", 8),
+        2304 => (RGBA, 4),
+        32 => ("c8", 8),
+        1792 => ("c16", 16),
+        1536 | 2048 => {
+            return Err(err("NIfTI voxels of 128-bit precision are not supported"));
         }
-        // CIFTI-2 stores a connectivity or time series matrix in dimensions 5
-        // and 6 behind four singleton ones. Show the matrix: x and y are its
-        // two stored dimensions, not the first two.
-        let cifti = (3000..3100).contains(&h.intent_code) && dims.len() >= 6;
-        let axes = if (cifti || dims[0] == 1 && dims[1] == 1) && dims[..2] == [1, 1] {
-            let large: Vec<usize> = (2..dims.len()).filter(|&i| dims[i] > 1).collect();
-            match large[..] {
-                _ if cifti && dims[..4] == [1; 4] => (4, 5),
-                [x, y, ..] => (x, y),
-                [x] if x + 1 < dims.len() => (x, x + 1),
-                [y] => (y - 1, y),
-                [] => (0, 1),
-            }
+        _ => return Err(err("Unsupported NIfTI datatype")),
+    };
+    // `datatype` decides the voxel layout; a wrong `bitpix` is ignored,
+    // as nibabel ignores it.
+    let dtype = format!(
+        "{}{}",
+        if size == 1 || kind == RGB || kind == RGBA {
+            '|'
+        } else if le {
+            '<'
         } else {
-            (0, 1)
-        };
-        // Dimensions past time (u, v, w: vector and tensor components, as
-        // nibabel reads them) are planes to step through; trailing singleton
-        // ones are dropped.
-        while dims.len() > 4.max(axes.1 + 1) && dims.last() == Some(&1) {
-            dims.pop();
+            '>'
+        },
+        kind
+    );
+    let offset_value = h.vox_offset;
+    if !offset_value.is_finite()
+        || offset_value < h.header_size as f64
+        || offset_value.fract() != 0.0
+    {
+        return Err(err("Invalid NIfTI voxel offset"));
+    }
+    let offset = offset_value as u64;
+    let bytes = dims
+        .iter()
+        .try_fold(size as u64, |n, d| n.checked_mul(*d as u64))
+        .and_then(|n| n.checked_add(offset))
+        .ok_or_else(|| err("NIfTI dimensions overflow"))?;
+    if bytes > file_size {
+        return Err(err("Truncated NIfTI voxel data"));
+    }
+    let (slope, intercept) = (h.slope, h.intercept);
+    // As nibabel: a zero or non-finite slope means unscaled samples.
+    let (slope, intercept) = if slope == 0.0 || !slope.is_finite() || kind == RGB || kind == RGBA {
+        (1.0, 0.0)
+    } else if slope.is_finite() && intercept.is_nan() {
+        (slope, 0.0)
+    } else if slope.is_finite() && intercept.is_finite() {
+        (slope, intercept)
+    } else {
+        return Err(err("Invalid NIfTI intensity scaling"));
+    };
+    let spacing = (0..dims.len())
+        .map(|i| h.pixdim.get(i + 1).copied().unwrap_or(1.0))
+        .collect();
+    // The transform and voxel size describe the first three dimensions,
+    // so they say nothing about a matrix stored behind them.
+    let spatial = axes == (0, 1);
+    let spatial_unit = match h.xyzt_units & 7 {
+        _ if !spatial => "unknown",
+        1 => "m",
+        2 => "mm",
+        3 => "µm",
+        _ => "unknown",
+    };
+    let affine = if !spatial {
+        Vec::new()
+    } else if h.sform_code > 0 {
+        h.srow.to_vec()
+    } else if h.qform_code > 0 {
+        let [mut b, mut c, mut d] = h.quatern;
+        let norm = b * b + c * c + d * d;
+        if !norm.is_finite() {
+            return Err(err("Invalid NIfTI qform quaternion"));
         }
-        let (kind, size): (&str, usize) = match h.datatype {
-            2 => ("u1", 1),
-            4 => ("i2", 2),
-            8 => ("i4", 4),
-            16 => ("f4", 4),
-            64 => ("f8", 8),
-            // RGB24 and RGBA32: interleaved bytes per voxel, never scaled.
-            128 => (RGB, 3),
-            256 => ("i1", 1),
-            512 => ("u2", 2),
-            768 => ("u4", 4),
-            1024 => ("i8", 8),
-            1280 => ("u8", 8),
-            2304 => (RGBA, 4),
-            32 => ("c8", 8),
-            1792 => ("c16", 16),
-            1536 | 2048 => {
-                return Err(err("NIfTI voxels of 128-bit precision are not supported"));
-            }
-            _ => return Err(err("Unsupported NIfTI datatype")),
-        };
-        // `datatype` decides the voxel layout; a wrong `bitpix` is ignored,
-        // as nibabel ignores it.
-        let dtype = format!(
-            "{}{}",
-            if size == 1 || kind == RGB || kind == RGBA {
-                '|'
-            } else if le {
-                '<'
-            } else {
-                '>'
-            },
-            kind
-        );
-        let offset_value = h.vox_offset;
-        if !offset_value.is_finite()
-            || offset_value < h.header_size as f64
-            || offset_value.fract() != 0.0
-        {
-            return Err(err("Invalid NIfTI voxel offset"));
-        }
-        let offset = offset_value as u64;
-        let bytes = dims
-            .iter()
-            .try_fold(size as u64, |n, d| n.checked_mul(*d as u64))
-            .and_then(|n| n.checked_add(offset))
-            .ok_or_else(|| err("NIfTI dimensions overflow"))?;
-        if bytes > file_size {
-            return Err(err("Truncated NIfTI voxel data"));
-        }
-        let (slope, intercept) = (h.slope, h.intercept);
-        // As nibabel: a zero or non-finite slope means unscaled samples.
-        let (slope, intercept) =
-            if slope == 0.0 || !slope.is_finite() || kind == RGB || kind == RGBA {
-                (1.0, 0.0)
-            } else if slope.is_finite() && intercept.is_nan() {
-                (slope, 0.0)
-            } else if slope.is_finite() && intercept.is_finite() {
-                (slope, intercept)
-            } else {
-                return Err(err("Invalid NIfTI intensity scaling"));
-            };
-        let spacing = (0..dims.len())
-            .map(|i| h.pixdim.get(i + 1).copied().unwrap_or(1.0))
-            .collect();
-        // The transform and voxel size describe the first three dimensions,
-        // so they say nothing about a matrix stored behind them.
-        let spatial = axes == (0, 1);
-        let spatial_unit = match h.xyzt_units & 7 {
-            _ if !spatial => "unknown",
-            1 => "m",
-            2 => "mm",
-            3 => "µm",
-            _ => "unknown",
-        };
-        let affine = if !spatial {
-            Vec::new()
-        } else if h.sform_code > 0 {
-            h.srow.to_vec()
-        } else if h.qform_code > 0 {
-            let [mut b, mut c, mut d] = h.quatern;
-            let norm = b * b + c * c + d * d;
-            if !norm.is_finite() {
-                return Err(err("Invalid NIfTI qform quaternion"));
-            }
-            let a = if norm > 1.0 {
-                let factor = norm.sqrt().recip();
-                b *= factor;
-                c *= factor;
-                d *= factor;
-                0.0
-            } else {
-                (1.0 - norm).sqrt()
-            };
-            let pixdim = h.pixdim;
-            let dx = pixdim[1].abs();
-            let dy = pixdim[2].abs();
-            let dz = pixdim[3].abs() * if pixdim[0] < 0.0 { -1.0 } else { 1.0 };
-            let qoffset = h.qoffset;
-            vec![
-                (a * a + b * b - c * c - d * d) * dx,
-                2.0 * (b * c - a * d) * dy,
-                2.0 * (b * d + a * c) * dz,
-                qoffset[0],
-                2.0 * (b * c + a * d) * dx,
-                (a * a + c * c - b * b - d * d) * dy,
-                2.0 * (c * d - a * b) * dz,
-                qoffset[1],
-                2.0 * (b * d - a * c) * dx,
-                2.0 * (c * d + a * b) * dy,
-                (a * a + d * d - c * c - b * b) * dz,
-                qoffset[2],
-            ]
+        let a = if norm > 1.0 {
+            let factor = norm.sqrt().recip();
+            b *= factor;
+            c *= factor;
+            d *= factor;
+            0.0
         } else {
-            Vec::new()
+            (1.0 - norm).sqrt()
         };
-        if affine.iter().any(|v| !v.is_finite()) {
-            return Err(err("Invalid NIfTI spatial transform"));
-        }
-        let facts = facts(&h, &affine, (slope, intercept));
-        Ok(Self {
-            source,
-            end: bytes,
-            dims,
-            axes,
-            dtype,
-            voxel_bytes: size,
-            offset,
-            slope,
-            intercept,
-            spacing,
-            affine,
-            spatial_unit,
-            facts,
-        })
+        let pixdim = h.pixdim;
+        let dx = pixdim[1].abs();
+        let dy = pixdim[2].abs();
+        let dz = pixdim[3].abs() * if pixdim[0] < 0.0 { -1.0 } else { 1.0 };
+        let qoffset = h.qoffset;
+        vec![
+            (a * a + b * b - c * c - d * d) * dx,
+            2.0 * (b * c - a * d) * dy,
+            2.0 * (b * d + a * c) * dz,
+            qoffset[0],
+            2.0 * (b * c + a * d) * dx,
+            (a * a + c * c - b * b - d * d) * dy,
+            2.0 * (c * d - a * b) * dz,
+            qoffset[1],
+            2.0 * (b * d - a * c) * dx,
+            2.0 * (c * d + a * b) * dy,
+            (a * a + d * d - c * c - b * b) * dz,
+            qoffset[2],
+        ]
+    } else {
+        Vec::new()
+    };
+    if affine.iter().any(|v| !v.is_finite()) {
+        return Err(err("Invalid NIfTI spatial transform"));
     }
-    pub fn decode(&mut self, options_json: &str) -> Result<DecodedArray, DecodeError> {
-        self.decode_plane(&SparseFile::whole(&self.source), options_json)
-    }
-
-    fn decode_plane(
-        &self,
-        file: &SparseFile<'_>,
-        options_json: &str,
-    ) -> Result<DecodedArray, DecodeError> {
-        let options = json_value::parse(options_json).map_err(|e| err(&e))?;
-        let dims = &self.dims;
-        let coordinate = |name: &str, size: usize| -> usize {
-            options
-                .get("indices")
-                .and_then(|v| v.get(name))
-                .and_then(J::as_num)
-                .filter(|n| n.is_finite() && *n >= 0.0)
-                .map(|n| n as usize)
-                .unwrap_or(0)
-                .min(size - 1)
-        };
-        let (width, height) = (dims[self.axes.0], dims[self.axes.1]);
-        let count = width
-            .checked_mul(height)
-            .ok_or_else(|| err("NIfTI plane overflow"))?;
-        // Every other dimension picks a plane: z, t, then u, v, w. Those
-        // before the shown two have size 1, so a plane is contiguous.
-        let mut plane_index = 0u64;
-        let mut stride = 1u64;
-        let mut coordinates = Vec::new();
-        for (axis, &size) in dims.iter().enumerate().skip(2) {
-            if axis == self.axes.0 || axis == self.axes.1 {
-                continue;
-            }
-            let name = PLANE_AXES[axis - 2];
-            let value = coordinate(name, size);
-            plane_index += value as u64 * stride;
-            stride *= size as u64;
-            coordinates.push((name, size, value));
-        }
-        let size = self.voxel_bytes;
-        let start = self.offset + plane_index * count as u64 * size as u64;
-        let length = count
-            .checked_mul(size)
-            .ok_or_else(|| err("NIfTI plane overflow"))?;
-        let plane = file.slice_at(start, length, length, "NIfTI plane")?;
-        let colour = self.dtype.ends_with(RGB) || self.dtype.ends_with(RGBA);
-        let complex_part = complex_part_bytes(&self.dtype);
-        let (sample_format, bits_per_sample, source_numeric_type, type_min, type_max) =
-            numeric_info_from_dtype(match complex_part {
-                Some(4) => "<f4",
-                Some(_) => "<f8",
-                None if colour => "|u1",
-                None => &self.dtype,
-            });
-        let mut selectors = Vec::new();
-        for &(name, size, value) in &coordinates {
-            if size > 1 {
-                selectors.push(J::Obj(vec![
-                    field("name", J::Str(name.into())),
-                    field("size", J::Num(size as f64)),
-                    field("value", J::Num(value as f64)),
-                ]));
-            }
-        }
-        let component = coordinate("Component", COMPLEX_COMPONENTS.len());
-        if complex_part.is_some() {
-            selectors.push(J::Obj(vec![
-                field("name", J::Str("Component".into())),
-                field("size", J::Num(COMPLEX_COMPONENTS.len() as f64)),
-                field("value", J::Num(component as f64)),
-                field(
-                    "labels",
-                    J::Arr(
-                        COMPLEX_COMPONENTS
-                            .iter()
-                            .map(|&c| J::Str(c.into()))
-                            .collect(),
-                    ),
-                ),
-            ]));
-            coordinates.push(("Component", COMPLEX_COMPONENTS.len(), component));
-        }
-        let mut metadata = vec![
-            field("dtype", J::Str(self.dtype.clone())),
-            field(
-                "shape",
-                J::Arr(dims.iter().map(|n| J::Num(*n as f64)).collect()),
-            ),
-            field("selectors", J::Arr(selectors)),
-            field(
-                "selectedIndices",
-                J::Obj(
-                    coordinates
-                        .iter()
-                        .map(|&(name, _, value)| field(name, J::Num(value as f64)))
-                        .collect(),
-                ),
-            ),
-            field(
-                "spacing",
-                J::Arr(self.spacing.iter().map(|n| J::Num(*n)).collect()),
-            ),
-            field(
-                "voxelToWorld",
-                J::Arr(self.affine.iter().map(|n| J::Num(*n)).collect()),
-            ),
-            field("spatialUnit", J::Str(self.spatial_unit.into())),
-        ];
-        metadata.extend(self.facts.iter().cloned());
-        let metadata = J::Obj(metadata);
-        let scaled = self.slope != 1.0 || self.intercept != 0.0;
-        let mut result = DecodedArray {
-            width: width as u32,
-            height: height as u32,
-            channels: if colour { size as u32 } else { 1 },
-            bits_per_sample,
-            sample_format,
-            source_numeric_type,
-            type_min,
-            type_max,
-            sample_kind: 0,
-            format_label: "NIfTI".into(),
-            metadata_json: json_value::to_json_string(&metadata),
-            data_f32: Vec::new(),
-            data_u8: Vec::new(),
-            data_u16: Vec::new(),
-            data_exact: Vec::new(),
-            packed_len: None,
-            source_data_offset: 0,
-            can_reuse_source: false,
-            taken: false,
-            data_min: 0.0,
-            data_max: 0.0,
-            non_finite_count: 0.0,
-            valid_count: 0.0,
-        };
-        if colour || (!scaled && self.dtype.ends_with("u1")) {
-            result.sample_kind = 1;
-            result.data_u8 = plane.to_vec();
-        } else if !scaled && self.dtype.ends_with("u2") {
-            result.sample_kind = 2;
-            let little = self.dtype.starts_with('<');
-            result.data_u16 = plane
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|b| {
-                    if little {
-                        u16::from_le_bytes([b[0], b[1]])
-                    } else {
-                        u16::from_be_bytes([b[0], b[1]])
-                    }
-                })
-                .collect();
-        } else if let Some(part) = complex_part {
-            result.data_f32 = complex_view(
-                plane,
-                part,
-                self.dtype.starts_with('<'),
-                component,
-                (self.slope, self.intercept),
-            );
-        } else {
-            result.data_f32 = read_npy_samples(plane, 0, count, &self.dtype)?;
-            // Full precision for readouts where float32 rounds: doubles,
-            // 32- and 64-bit integers, and scaled values (scaled in f64, as
-            // nibabel's get_fdata does).
-            let mut exact = read_npy_exact(plane, 0, count, &self.dtype)?;
-            if scaled {
-                if exact.is_empty() {
-                    exact = result.data_f32.iter().map(|v| f64::from(*v)).collect();
-                }
-                // One conversion, from the scaled double: scaling in float32
-                // rounds twice and overflows for extreme slopes.
-                for (v, shown) in exact.iter_mut().zip(&mut result.data_f32) {
-                    *v = *v * self.slope + self.intercept;
-                    *shown = *v as f32;
-                }
-                // The carrier is float32, but the source keeps its dtype: an
-                // integer volume's range is its type's range, scaled (as
-                // DICOM and FITS report rescaled samples).
-                let integer_source = result.sample_format != 3;
-                result.sample_format = 3;
-                result.bits_per_sample = 32;
-                if integer_source {
-                    (result.type_min, result.type_max) =
-                        scaled_domain(result.type_min, result.type_max, self.slope, self.intercept);
-                } else {
-                    result.type_min = f64::from(f32::MIN);
-                    result.type_max = f64::from(f32::MAX);
-                }
-            }
-            result.data_exact = crate::exact_if_rounded(exact, &result.data_f32);
-        }
-        Ok(result.finalize_stats())
-    }
+    let facts = facts(&h, &affine, (slope, intercept));
+    let colour = kind == RGB || kind == RGBA;
+    Ok(RawVolume {
+        format: "NIfTI",
+        end: bytes,
+        plane_names: PLANE_AXES.map(String::from).to_vec(),
+        dims,
+        axes,
+        shown_dtype: dtype.clone(),
+        dtype: if colour { "|u1".into() } else { dtype },
+        channels: if colour { size } else { 1 },
+        components: None,
+        offset,
+        slope,
+        intercept,
+        spacing,
+        affine,
+        spatial_unit,
+        facts,
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::raw_volume::VolumeDataset;
     use super::*;
     use std::io::Write;
     fn volume(big: bool) -> Vec<u8> {
@@ -856,7 +564,7 @@ mod tests {
                 flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
             encoder.write_all(&raw).unwrap();
             for source in [raw, encoder.finish().unwrap()] {
-                let mut dataset = NiftiDataset::new(source).unwrap();
+                let mut dataset = VolumeDataset::new(source).unwrap();
                 let result = dataset.decode(r#"{"indices":{"Z":1,"T":1}}"#).unwrap();
                 assert_eq!(result.data_f32, vec![23.0, 25.0, 27.0, 29.0]);
                 assert!(result.metadata_json.contains("\"name\":\"Z\""));
@@ -869,11 +577,11 @@ mod tests {
     /// get_fdata reports (scaled in f64); one it can needs no copy.
     #[test]
     fn scaled_voxels_keep_an_exact_copy() {
-        let mut dataset = NiftiDataset::new(volume(false)).unwrap();
+        let mut dataset = VolumeDataset::new(volume(false)).unwrap();
         assert!(dataset.decode("{}").unwrap().data_exact.is_empty());
         let mut raw = volume(false);
         raw[112..116].copy_from_slice(&0.1f32.to_le_bytes());
-        let mut dataset = NiftiDataset::new(raw).unwrap();
+        let mut dataset = VolumeDataset::new(raw).unwrap();
         let result = dataset.decode("{}").unwrap();
         let want: Vec<f64> = (0..4)
             .map(|v| f64::from(v) * f64::from(0.1f32) - 1.0)
@@ -884,7 +592,7 @@ mod tests {
     fn rejects_truncated_voxels() {
         let mut b = volume(false);
         b.pop();
-        assert!(NiftiDataset::new(b).is_err());
+        assert!(VolumeDataset::new(b).is_err());
     }
 
     #[test]
@@ -896,22 +604,22 @@ mod tests {
         b[252..254].copy_from_slice(&1i16.to_le_bytes());
         b[76..80].copy_from_slice(&(-1.0f32).to_le_bytes());
         b[268..272].copy_from_slice(&12.0f32.to_le_bytes());
-        let dataset = NiftiDataset::new(b.clone()).unwrap();
-        assert_eq!(dataset.dims, vec![2, 2, 2, 2]);
-        assert_eq!(dataset.spatial_unit, "mm");
+        let dataset = VolumeDataset::new(b.clone()).unwrap();
+        assert_eq!(dataset.volume.dims, vec![2, 2, 2, 2]);
+        assert_eq!(dataset.volume.spatial_unit, "mm");
         assert_eq!(
-            dataset.affine,
+            dataset.volume.affine,
             vec![1.0, 0.0, 0.0, 12.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0]
         );
         b[254..256].copy_from_slice(&1i16.to_le_bytes());
         b[280..284].copy_from_slice(&3.0f32.to_le_bytes());
-        assert_eq!(NiftiDataset::new(b.clone()).unwrap().affine[0], 3.0);
+        assert_eq!(VolumeDataset::new(b.clone()).unwrap().volume.affine[0], 3.0);
         // A second vector component needs a second volume of voxels.
         b[50..52].copy_from_slice(&2i16.to_le_bytes());
-        assert!(NiftiDataset::new(b.clone()).is_err());
+        assert!(VolumeDataset::new(b.clone()).is_err());
         b.extend((16..32i16).flat_map(i16::to_le_bytes));
-        let mut dataset = NiftiDataset::new(b).unwrap();
-        assert_eq!(dataset.dims, vec![2, 2, 2, 2, 2]);
+        let mut dataset = VolumeDataset::new(b).unwrap();
+        assert_eq!(dataset.volume.dims, vec![2, 2, 2, 2, 2]);
         let result = dataset
             .decode(r#"{"indices":{"Z":1,"T":0,"U":1}}"#)
             .unwrap();
@@ -926,7 +634,7 @@ mod tests {
         let mut b = volume(false);
         b[72..74].copy_from_slice(&0i16.to_le_bytes());
         b[112..116].copy_from_slice(&f32::INFINITY.to_le_bytes());
-        let mut dataset = NiftiDataset::new(b).unwrap();
+        let mut dataset = VolumeDataset::new(b).unwrap();
         let result = dataset.decode("{}").unwrap();
         assert_eq!(result.data_f32, vec![0.0, 1.0, 2.0, 3.0]);
     }
@@ -965,15 +673,15 @@ mod tests {
     #[test]
     fn nifti2_matches_its_nifti1_twin() {
         for big in [false, true] {
-            let mut dataset = NiftiDataset::new(volume2(big)).unwrap();
+            let mut dataset = VolumeDataset::new(volume2(big)).unwrap();
             let result = dataset.decode(r#"{"indices":{"Z":1,"T":1}}"#).unwrap();
             assert_eq!(result.data_f32, vec![23.0, 25.0, 27.0, 29.0]);
-            assert_eq!(dataset.spatial_unit, "mm");
-            assert_eq!(dataset.affine[3], 12.0);
+            assert_eq!(dataset.volume.spatial_unit, "mm");
+            assert_eq!(dataset.volume.affine[3], 12.0);
         }
         let mut short = volume2(false);
         short.truncate(500);
-        assert!(NiftiDataset::new(short).is_err());
+        assert!(VolumeDataset::new(short).is_err());
     }
 
     #[test]
@@ -988,7 +696,7 @@ mod tests {
             for (i, v) in b[352..].iter_mut().enumerate() {
                 *v = i as u8;
             }
-            let mut dataset = NiftiDataset::new(b).unwrap();
+            let mut dataset = VolumeDataset::new(b).unwrap();
             let result = dataset.decode(r#"{"indices":{"Z":1}}"#).unwrap();
             assert_eq!(result.channels, channels as u32);
             assert_eq!(result.sample_kind, 1);
@@ -1014,17 +722,17 @@ mod tests {
             source.extend(gz(&raw[cut..]));
             source.extend([0; 7]);
             assert_eq!(
-                NiftiDataset::new(source).unwrap().source,
+                VolumeDataset::new(source).unwrap().source,
                 raw,
                 "cut at {cut}"
             );
         }
         let mut source = gz(&raw);
         source.extend(b"tail");
-        assert_eq!(NiftiDataset::new(source.clone()).unwrap().source, raw);
+        assert_eq!(VolumeDataset::new(source.clone()).unwrap().source, raw);
         let crc = source.len() - 4 - 8;
         source[crc] ^= 1;
-        assert!(NiftiDataset::new(source).is_err());
+        assert!(VolumeDataset::new(source).is_err());
     }
 
     #[test]
@@ -1033,14 +741,14 @@ mod tests {
         for i in 0..4 {
             raw[42 + i * 2..44 + i * 2].copy_from_slice(&512i16.to_le_bytes());
         }
-        let message = NiftiDataset::new(gz(&raw)).err().unwrap().to_string();
+        let message = VolumeDataset::new(gz(&raw)).err().unwrap().to_string();
         assert!(message.contains("128.0 GiB"), "{message}");
         assert!(message.contains("uncompressed"), "{message}");
         // A size the file cannot hold is a short file, not a reservation.
         for i in 0..4 {
             raw[42 + i * 2..44 + i * 2].copy_from_slice(&128i16.to_le_bytes());
         }
-        assert!(NiftiDataset::new(gz(&raw)).is_err());
+        assert!(VolumeDataset::new(gz(&raw)).is_err());
     }
 
     #[test]
@@ -1048,10 +756,10 @@ mod tests {
         let mut raw = volume(false);
         raw.truncate(348);
         raw[344..348].copy_from_slice(b"ni1\0");
-        let message = NiftiDataset::new(raw.clone()).err().unwrap().to_string();
+        let message = VolumeDataset::new(raw.clone()).err().unwrap().to_string();
         assert!(message.contains(".img file"), "{message}");
         raw[344..348].fill(0);
-        let message = NiftiDataset::new(raw).err().unwrap().to_string();
+        let message = VolumeDataset::new(raw).err().unwrap().to_string();
         assert!(message.contains("Analyze"), "{message}");
     }
 
@@ -1096,7 +804,7 @@ mod tests {
         for (at, value) in [(280, -2f32), (300, 2.0), (320, 2.0)] {
             raw[at..at + 4].copy_from_slice(&value.to_le_bytes());
         }
-        let result = NiftiDataset::new(raw).unwrap().decode("{}").unwrap();
+        let result = VolumeDataset::new(raw).unwrap().decode("{}").unwrap();
         for fact in [
             r#""axisCodes":"LAS""#,
             r#""transform":"sform","space":"MNI 152""#,

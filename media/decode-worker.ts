@@ -16,12 +16,13 @@
  * transferred back so the caller can decode locally without refetching.
  */
 
+import { gunzipNative } from './modules/gunzip.js';
 import { scalarRange } from './modules/scalar-range.js';
 import { takeTiffExactSamples, tiffFormatTypeFor } from './modules/tiff-format-utils.js';
 import { isPackedTiffRgb, nativeTiffRaster } from './modules/native-tiff.js';
 import { tiffMetadataBytes } from './modules/tiff-stream-prefix.js';
 import { planHdr } from './modules/hdr-plan.js';
-import initTiffWasm, { decode_tga_rgba, decode_bmp_rgba, decode_sgi_fast, decode_czi_fast, decode_nd2_ranged, decode_fits_ranged, decode_netcdf_ranged, decode_npy_ranged, decode_nifti_ranged, decode_lif_ranged, czi_layout, czi_region_plan, decode_czi_region, decode_czi_tile, decode_lif_fast, decode_nd2_fast, decode_sdt_fast, decode_dicom_fast, decode_exr_channels, exr_zip_f32_plan_channels, decode_fits_plane, decode_hdr_fast, hdr_scanline_plan, decode_netcdf_fast, decode_npy_display_fast, decode_pfm_display_fast, decode_png16_fast, decode_ppm_display_fast, decode_tiff, decode_tiff_fast, decode_tiff_page, decode_tiff_page_fast, decode_tiff_region, decode_tiff_preview, tiff_preview_reduction, TiffRegionDecoder, NumpyDataset, NiftiDataset, tiff_float_strip_plan, tiff_strip_metadata, swap_sample_bytes, tiff_page_count, tiff_page_directory } from './wasm/tiff-wasm.js';
+import initTiffWasm, { decode_tga_rgba, decode_bmp_rgba, decode_sgi_fast, decode_czi_fast, decode_nd2_ranged, decode_fits_ranged, gunzip, decode_netcdf_ranged, decode_npy_ranged, decode_volume_ranged, decode_lif_ranged, czi_layout, czi_region_plan, decode_czi_region, decode_czi_tile, decode_lif_fast, decode_nd2_fast, decode_sdt_fast, decode_dicom_fast, dicom_jpeg2000_frame, dicom_jpeg2000_frame_ranged, decode_dicom_ranged, decode_exr_channels, exr_zip_f32_plan_channels, decode_fits_plane, decode_hdr_fast, hdr_scanline_plan, decode_netcdf_fast, decode_npy_display_fast, decode_pfm_display_fast, decode_png16_fast, decode_ppm_display_fast, decode_tiff, decode_tiff_fast, decode_tiff_page, decode_tiff_page_fast, decode_tiff_region, decode_tiff_preview, tiff_preview_reduction, TiffRegionDecoder, NumpyDataset, VolumeDataset, SdtViews, tiff_float_strip_plan, tiff_strip_metadata, swap_sample_bytes, tiff_page_count, tiff_page_directory } from './wasm/tiff-wasm.js';
 // The JPEG XL decoder is its own wasm-pack module. Importing the glue costs a
 // few KB of bundle; the ~2.2 MB payload is fetched by `initJxlWasm` below only
 // for standalone JXL worker jobs. Embedded JXL takes the main-thread module
@@ -29,7 +30,7 @@ import initTiffWasm, { decode_tga_rgba, decode_bmp_rgba, decode_sgi_fast, decode
 import initJxlWasm, { decode_jxl_fast } from './wasm/jxl-wasm.js';
 import initCodecWasm, {
 	czi_layout as codec_czi_layout, czi_region_plan as codec_czi_region_plan, decode_czi_region as codec_decode_czi_region, decode_czi_tile as codec_decode_czi_tile,
-	decode_czi_fast as codec_decode_czi_fast, decode_dicom_fast as codec_decode_dicom_fast,
+	decode_czi_fast as codec_decode_czi_fast, decode_dicom_fast as codec_decode_dicom_fast, decode_dicom_ranged as codec_decode_dicom_ranged,
 	decode_exr_channels as codec_decode_exr_channels, decode_jpeg2000_fast, decode_jpeg_lossless_fast, decode_jpegxr_fast,
 	decode_netcdf_fast as codec_decode_netcdf_fast, decode_netcdf_ranged as codec_decode_netcdf_ranged, decode_tiff as codec_decode_tiff,
 	decode_tiff_page as codec_decode_tiff_page, decode_tiff_preview as codec_decode_tiff_preview,
@@ -38,10 +39,10 @@ import initCodecWasm, {
 import { takeTiffRegion, decodeHdrWithWasm, decodeRgbaRasterWithWasm, decodeSgiWithWasm, decodeCziWithWasm, decodeCziRegionWithWasm, decodeRangedWithWasm, decodeLifWithWasm, decodeNd2WithWasm, decodeSdtWithWasm, decodeDicomWithWasm, decodeExrWithWasm, exrChannelGroup, exrChannelLabel, parseExrChannelMetadata, decodeFitsWithWasm, decodeCodedJpegWithWasm, decodeJpeg2000WithWasm, decodeJpegxrWithWasm, decodeJxlWithWasm, decodeNetcdfWithWasm, decodeNpyWithWasm, decodeNumpySelectedWithWasm, decodePfmWithWasm, decodePpmWithWasm, decodeCziTileWithWasm } from './modules/wasm-decoders.js';
 import { MIN_PARALLEL_TIFF_PIXELS, MIN_PARALLEL_TIFF_STRIPS, shouldUseParallelTiffPlan } from './modules/tiff-parallel-policy.js';
 import { chooseOpenLevel, parsePageDirectory } from './modules/tiff-pages.js';
-import { linkSubIfdOverviews } from './modules/scene/tiff-subifd.js';
+import { inspectTiffRoot } from './modules/scene/tiff-subifd.js';
 import { externalCodecName } from './modules/external-codec.js';
 import { requireSampleCount } from './modules/sample-count.js';
-import { CodecModuleError, DecoderUnavailableError, decodeFailure, failureMessage } from './modules/decode-failure.js';
+import { DecoderUnavailableError, decodeFailure, failureMessage } from './modules/decode-failure.js';
 
 // This file runs as a Web Worker entry point. The "dom" lib (see
 // media/tsconfig.json) types `self` as `Window & typeof globalThis`, which
@@ -422,6 +423,10 @@ function hdrWorthParallel(buffer: ArrayBuffer): boolean {
 }
 
 async function decodeTiffSpeculatively(buffer: ArrayBuffer, pageIndex = 0, rangeFormats?: string[]) {
+	// The viewer reads the levels of a SubIFD pyramid by themselves.
+	if (inspectTiffRoot(new Uint8Array(buffer))?.subIfdOffsets.length) {
+		return { deferToParallelTiff: true, width: 0, height: 0, stripCount: 0, decodeTimings: [] };
+	}
 	const metadata = await tiffMetadataBytes(new Uint8Array(buffer));
 	if (pageIndex === 0) {
 		if (tiffWasmInitPromise) {
@@ -644,38 +649,17 @@ async function decodeJp2(_buffer: ArrayBuffer): Promise<never> {
 		'[external-codec:JPEG 2000] a .jp2 file needs the JPEG 2000 decoder, which is not in this build');
 }
 
-/** Largest file `gunzipSource` keeps uncompressed; the decoders apply the same limit. */
-const GUNZIP_MAX_BYTES = 1024 * 1024 * 1024;
-
-/**
- * A gzip-compressed source without its compression. Null when it is not
- * gzip, or when the decoder has to deal with it: several members in one
- * file, damaged data, or more than the limit.
- */
-async function gunzipSource(buffer: ArrayBuffer): Promise<ArrayBuffer | null> {
-	const head = new Uint8Array(buffer, 0, Math.min(2, buffer.byteLength));
-	if (head[0] !== 0x1f || head[1] !== 0x8b || typeof DecompressionStream === 'undefined') { return null; }
-	const reader = new Blob([buffer]).stream().pipeThrough(new DecompressionStream('gzip')).getReader();
-	const chunks: Uint8Array[] = [];
-	let length = 0;
-	try {
-		for (;;) {
-			const { done, value } = await reader.read();
-			if (done) { break; }
-			length += value.length;
-			if (length > GUNZIP_MAX_BYTES) { void reader.cancel(); return null; }
-			chunks.push(value);
-		}
-	} catch { return null; }
-	const plain = new Uint8Array(length);
-	let at = 0;
-	for (const chunk of chunks) { plain.set(chunk, at); at += chunk.length; }
-	return plain.buffer;
+/** The file inside a gzip-compressed one (`modules/gzip-source.ts`). */
+async function decodeGzip(buffer: ArrayBuffer): Promise<{ data: ArrayBuffer }> {
+	const plain = await gunzipNative(buffer);
+	if (plain) { return { data: plain }; }
+	await requireWasm('gzip');
+	return { data: gunzip(new Uint8Array(buffer)).buffer };
 }
 
 async function decodeFits(buffer: ArrayBuffer, options: Record<string, any>) {
 	await requireWasm('FITS');
-	const plain = await gunzipSource(buffer);
+	const plain = await gunzipNative(buffer);
 	// Every further plane then starts from the uncompressed file.
 	if (plain && sourceCache?.buffer === buffer) { sourceCache.buffer = plain; }
 	return decodeFitsWithWasm(decode_fits_plane, plain || buffer, options, 'worker');
@@ -707,7 +691,10 @@ async function decodeLif(buffer: ArrayBuffer, options: Record<string, any>) {
 
 async function decodeSdt(buffer: ArrayBuffer, options: Record<string, any>) {
 	await requireWasm('SDT');
-	return decodeSdtWithWasm(decode_sdt_fast, buffer, options, 'worker');
+	const key = String(options.sourceCacheKey || '');
+	if (!key) { return decodeSdtWithWasm(decode_sdt_fast, buffer, options, 'worker'); }
+	sdtViews ??= { key, decoder: new SdtViews() };
+	return decodeSdtWithWasm((bytes, json) => sdtViews!.decoder.decode(bytes, json), buffer, options, 'worker');
 }
 
 async function decodeCzi(buffer: ArrayBuffer, options: Record<string, any>) {
@@ -793,7 +780,7 @@ async function cziTile(buffer: ArrayBuffer, options: Record<string, any>) {
  * across the strip pool, and asks for this decode with `codec` if it cannot.
  * It asks for the JPEGs no browser draws (`jpeg-lossless`) the same way.
  */
-const CODEC_FORMATS = new Set(['tiff', 'exr', 'dicom', 'netcdf', 'netcdf-ranged', 'czi', 'jxr']);
+const CODEC_FORMATS = new Set(['tiff', 'exr', 'dicom', 'dicom-ranged', 'netcdf', 'netcdf-ranged', 'czi', 'jxr']);
 /** The cached source (`sourceCacheKey`) known to need the codec module. */
 let codecSourceKey = '';
 /** Decodes waiting for the page to hand over the codec module. */
@@ -810,6 +797,7 @@ async function decodeWithCodecModule(format: string, buffer: ArrayBuffer, option
 		case 'tiff': return decodeTiffWasm(buffer, Number(options.pageIndex || 0), options.levelHint, await tiffMetadataBytes(new Uint8Array(buffer)), true);
 		case 'exr': return decodeExrWithWasm(codec_decode_exr_channels, buffer, options, 'worker');
 		case 'dicom': return decodeDicomWithWasm(codec_decode_dicom_fast, buffer, Number(options.frameIndex || 0), 'worker');
+		case 'dicom-ranged': return decodeRangedWithWasm(codec_decode_dicom_ranged, 'dicom', buffer, options, 'worker');
 		case 'netcdf': return decodeNetcdfWithWasm(codec_decode_netcdf_fast, buffer, options, 'worker');
 		case 'netcdf-ranged': return decodeRangedWithWasm(codec_decode_netcdf_ranged, 'netcdf', buffer, options, 'worker');
 		case 'czi': return decodeCziWithWasm(codec_decode_czi_fast, buffer, options, 'worker');
@@ -840,6 +828,10 @@ async function decodeAnyCodec(id: number, format: string, source: ArrayBuffer, o
 			const codec = externalCodecName(error);
 			// JPEG XL has a module of its own.
 			if (!codec || codec === 'JPEG XL' || !suppliesCodec || !CODEC_FORMATS.has(format)) { throw error; }
+			if (codec === 'JPEG 2000' && (format === 'dicom' || format === 'dicom-ranged') && options?.jpeg2000SharesMinBytes !== undefined) {
+				const frame = dicomJpeg2000Frame(source, options);
+				if (frame) { return frame; }
+			}
 			missing = error;
 		}
 	}
@@ -867,14 +859,24 @@ async function decodeAnyCodec(id: number, format: string, source: ArrayBuffer, o
 		if (ranged) { throw error; }
 		// JPEG XL is in neither module; the page has a path for it.
 		if (externalCodecName(error)) { throw missing ?? error; }
-		throw new CodecModuleError(error);
+		throw error;
 	}
 }
 
+/** A large JPEG 2000 frame for the page to decode in several workers. */
+function dicomJpeg2000Frame(source: ArrayBuffer, options: Record<string, any>) {
+	const frameIndex = Number(options.frameIndex || 0);
+	const minBytes = Number(options.jpeg2000SharesMinBytes);
+	const frame = options.rangedOffsets
+		? dicom_jpeg2000_frame_ranged(new Uint8Array(source), new Float64Array(options.rangedOffsets), new Uint32Array(options.rangedLengths), options.fileSize, frameIndex, minBytes)
+		: dicom_jpeg2000_frame(new Uint8Array(source), frameIndex, minBytes);
+	if (!frame) { return null; }
+	const jpeg2000Frame = { header: frame.take_header(), codestream: frame.take_codestream(), frameIndex };
+	frame.free();
+	return { jpeg2000Frame };
+}
+
 async function decodeFormat(format: string, buffer: ArrayBuffer, options: Record<string, any> = {}) {
-	// A SubIFD pyramid joins the IFD chain in this worker's copy of the file,
-	// so its levels are selectable pages for the open level and for regions.
-	if (format === 'tiff' || format === 'tiff-region') { linkSubIfdOverviews(new Uint8Array(buffer)); }
 	switch (format) {
 		case 'tiff':
 			return options.preferParallelTiff
@@ -890,14 +892,21 @@ async function decodeFormat(format: string, buffer: ArrayBuffer, options: Record
 			if (options?.numpyDataset) {
 				if (!numpyDataset || numpyDataset.key !== options.sourceCacheKey) {
 					numpyDataset?.decoder.free();
-					numpyDataset = { key: options.sourceCacheKey, decoder: options.niftiDataset ? new NiftiDataset(new Uint8Array(buffer)) : new NumpyDataset(new Uint8Array(buffer)) };
+					numpyDataset = null;
+					if (options.volumeFormat) {
+						const volume = openVolume(buffer, options.sourceCacheKey);
+						numpyDataset = { key: options.sourceCacheKey, decoder: volume };
+						unpackBetweenRequests(numpyDataset, volume);
+					} else {
+						numpyDataset = { key: options.sourceCacheKey, decoder: new NumpyDataset(new Uint8Array(buffer)) };
+					}
 				}
 				const decoded: any = decodeNumpySelectedWithWasm(json => numpyDataset!.decoder.decode(json), options, 'worker');
 				// The dataset keeps a copy of the file in this heap for the next
 				// slice, array, layout or component. With none of those to choose
 				// there is no next request, so release it and say so.
 				const selectors = decoded?.metadata?.selectors;
-				if (!options.niftiDataset && Array.isArray(selectors) && selectors.length === 0
+				if (!options.volumeFormat && Array.isArray(selectors) && selectors.length === 0
 					&& (decoded.metadata.arrays?.length ?? 1) <= 1) {
 					numpyDataset.decoder.free();
 					numpyDataset = null;
@@ -932,6 +941,8 @@ async function decodeFormat(format: string, buffer: ArrayBuffer, options: Record
 			return decodeJp2(buffer);
 		case 'fits':
 			return decodeFits(buffer, options);
+		case 'gzip':
+			return decodeGzip(buffer);
 		case 'dicom':
 			return decodeDicom(buffer, Number(options.frameIndex || 0));
 		case 'netcdf':
@@ -949,15 +960,18 @@ async function decodeFormat(format: string, buffer: ArrayBuffer, options: Record
 		case 'npy-ranged':
 			await requireWasm('NumPy');
 			return decodeRangedWithWasm(decode_npy_ranged, 'npy', buffer, options, 'worker');
-		case 'nifti-ranged':
-			await requireWasm('NIfTI');
-			return decodeRangedWithWasm(decode_nifti_ranged, 'nifti', buffer, options, 'worker');
+		case 'volume-ranged':
+			await requireWasm('volume');
+			return decodeRangedWithWasm(decode_volume_ranged, 'volume', buffer, options, 'worker');
 		case 'nd2-ranged':
 			await requireWasm('ND2');
 			return decodeRangedWithWasm(decode_nd2_ranged, 'nd2', buffer, options, 'worker');
 		case 'fits-ranged':
 			await requireWasm('FITS');
 			return decodeRangedWithWasm(decode_fits_ranged, 'fits', buffer, options, 'worker');
+		case 'dicom-ranged':
+			await requireWasm('DICOM');
+			return decodeRangedWithWasm(decode_dicom_ranged, 'dicom', buffer, options, 'worker');
 		case 'netcdf-ranged':
 			await requireWasm('NetCDF');
 			return decodeRangedWithWasm(decode_netcdf_ranged, 'netcdf', buffer, options, 'worker');
@@ -1016,8 +1030,46 @@ function collectTransferables(value: any, buffers: Set<ArrayBuffer> = new Set(),
  * the user steps Z, and refetching plus re-transferring it dominates the decode
  * itself. Only one entry is kept, so a different file simply evicts it.
  */
-let numpyDataset: { key: string, decoder: NumpyDataset | NiftiDataset } | null = null;
+let numpyDataset: { key: string, decoder: NumpyDataset | VolumeDataset } | null = null;
+/** The last compressed volume that turned out damaged after its first plane was shown. */
+let damagedVolume = '';
+/** About 25 ms of work, the longest a request waits for it. */
+const UNPACK_STEP_BYTES = 4 * 1024 * 1024;
+
+function openVolume(buffer: ArrayBuffer, key: string): VolumeDataset {
+	const volume = new VolumeDataset(new Uint8Array(buffer));
+	if (key === damagedVolume) {
+		// The damage is behind the first planes: look there before showing them.
+		try {
+			volume.unpack_more(0xffffffff);
+		} catch (error) {
+			volume.free();
+			throw error;
+		}
+	}
+	return volume;
+}
+
+/**
+ * Unpack the rest of a large compressed volume while no request waits, so
+ * that any later plane is there at once.
+ */
+function unpackBetweenRequests(dataset: { key: string }, volume: VolumeDataset): void {
+	setTimeout(() => {
+		if (dataset !== numpyDataset) { return; }
+		try {
+			if (volume.unpack_more(UNPACK_STEP_BYTES)) { unpackBetweenRequests(dataset, volume); }
+		} catch {
+			// The next request sends the file again and is told what is wrong.
+			damagedVolume = dataset.key;
+			volume.free();
+			numpyDataset = null;
+		}
+	}, 0);
+}
 let sourceCache: { key: string, buffer: ArrayBuffer } | null = null;
+/** The open SDT file's last block, decompressed for the next time bin or mode. */
+let sdtViews: { key: string, decoder: SdtViews } | null = null;
 let tiffRegionDecoder: { key: string, decoder: TiffRegionDecoder } | null = null;
 
 self.onmessage = async (event: MessageEvent<any>) => {
@@ -1050,6 +1102,10 @@ self.onmessage = async (event: MessageEvent<any>) => {
 		if (numpyDataset && (format !== 'npy' || !options?.numpyDataset || numpyDataset.key !== cacheKey || buffer?.byteLength)) {
 			numpyDataset.decoder.free();
 			numpyDataset = null;
+		}
+		if (sdtViews && (format !== 'sdt' || sdtViews.key !== cacheKey || buffer?.byteLength)) {
+			sdtViews.decoder.free();
+			sdtViews = null;
 		}
 		const cachedNumpy = format === 'npy' && options?.numpyDataset && numpyDataset?.key === cacheKey;
 		const cachedTiffRegion = format === 'tiff-region'
@@ -1113,7 +1169,7 @@ self.onmessage = async (event: MessageEvent<any>) => {
 	} catch (error) {
 		const message = failureMessage(error);
 		const reason = decodeFailure(error);
-		const failure = { id, ok: false, error: message, reason, codecModule: error instanceof CodecModuleError };
+		const failure = { id, ok: false, error: message, reason };
 		// WASM memory never shrinks. A corrupt header can make a decoder reserve
 		// hundreds of MB before it fails; keeping that heap for the life of the
 		// worker would cost it for every later file. Retire the worker instead,
@@ -1124,6 +1180,8 @@ self.onmessage = async (event: MessageEvent<any>) => {
 		if (cacheKey) {
 			numpyDataset?.decoder.free();
 			numpyDataset = null;
+			sdtViews?.decoder.free();
+			sdtViews = null;
 			sourceCache = null;
 			if (tiffRegionDecoder?.key === cacheKey) {
 				tiffRegionDecoder.decoder.free();

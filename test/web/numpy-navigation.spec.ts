@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { writeFile } from 'node:fs/promises';
 const { npy, npz, researchEntries } = require('../lib/numpy-dataset-fixtures.cjs');
 
 async function pixel(page: Page) {
@@ -427,4 +428,50 @@ test('the JetBrains host leaves a large NPY stack to its ranged reads', async ({
   await slider.dispatchEvent('input');
   await expect.poll(() => pixel(page)).toEqual([60039]);
   expect(Math.max(...served)).toBeLessThan(file.length / 4);
+});
+
+test('a large archive reads its directory and one plane at a time', async ({ page }, testInfo) => {
+  const raw = (shape: number[], value: (plane: number) => number) => {
+    const plane = shape.slice(-2).reduce((a, b) => a * b, 1);
+    const data = Buffer.alloc(shape.reduce((a, b) => a * b, 1));
+    for (let i = 0; i * plane < data.length; i++) { data.fill(value(i), i * plane, (i + 1) * plane); }
+    const header = npy([1], { dtype: '|u1' }).subarray(0, 8);
+    const text = `{'descr': '|u1', 'fortran_order': False, 'shape': (${shape.join(', ')}), }`.padEnd(117) + '\n';
+    return Buffer.concat([header, Buffer.from([118, 0]), Buffer.from(text, 'latin1'), data]);
+  };
+  const path = testInfo.outputPath('large.npz');
+  await writeFile(path, npz([['first', raw([40, 1000, 1000], i => i + 1)], ['second', raw([40, 1000, 1000], i => i + 101)]]));
+  await page.goto('/');
+  await page.locator('#web-file-input').setInputFiles(path);
+  await expect(page.locator('body')).toHaveClass(/ready/);
+  await expect.poll(() => pixel(page)).toEqual([1]);
+  const overlay = page.locator('.dataset-overlay');
+  const slider = overlay.locator('input[type=range]').last();
+  await slider.fill('39'); await slider.dispatchEvent('input');
+  await expect.poll(() => pixel(page)).toEqual([40]);
+  await overlay.locator('select').first().selectOption('1');
+  await expect.poll(() => pixel(page)).toEqual([140]);
+  const sent = await page.evaluate(() => (window as any).__numpyRequests.map((request: { bytes: number }) => request.bytes));
+  expect(Math.max(...sent)).toBeLessThan(1_200_000);
+});
+
+test('a Fortran-order matrix too large for a canvas opens the right way round', async ({ page }) => {
+  // Wider than a canvas may be, so it opens in pieces; stored column by column.
+  const matrix = npy([60, 40000], { dtype: '<u2', fortran: true, value: (_, [y, x]) => y * 1000 + x % 1000 });
+  await page.goto('/');
+  await page.locator('#web-file-input').setInputFiles({ name: 'columns.npy', mimeType: 'application/octet-stream', buffer: matrix });
+  await expect(page.locator('#web-status-size')).toContainText('40000x60');
+  const at = (x: number, y: number) => page.evaluate(([x, y]) => new Promise<number[]>((resolve, reject) => {
+    const id = crypto.randomUUID();
+    window.addEventListener('__numpyMessage', event => {
+      const message = (event as CustomEvent).detail;
+      if (message.type !== 'automationResult' || message.id !== id) return;
+      if (message.error) reject(new Error(message.error)); else resolve(message.result.values);
+    });
+    window.postMessage({ type: 'automationRequest', id, operation: 'pixel', args: { x, y } }, location.origin);
+  }), [x, y]);
+  await expect(page.locator('body')).toHaveClass(/ready/);
+  expect(await at(0, 0)).toEqual([0]);
+  // Coordinates of the overview, which holds every second row and column.
+  expect(await at(6173, 29)).toEqual([58346]);
 });

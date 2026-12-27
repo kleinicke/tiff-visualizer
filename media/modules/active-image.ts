@@ -5,6 +5,8 @@ import type { LayerInput } from './layer-manager';
 
 /** The decoded image exposed to consumers, independent of its file container. */
 export interface ActiveImage {
+  /** The colour filter pattern the file names for its raw samples, as displayed. */
+  cfaPattern?: string;
   /** Label numbers that `raster` holds only as palette colours; what measurements read. */
   labels?: ActiveImage['raster'];
   raster: Pick<LayerInput, 'data' | 'width' | 'height' | 'channels' | 'isFloat' | 'typeMax' | 'sourceNumericType'> | null;

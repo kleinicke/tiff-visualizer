@@ -114,6 +114,19 @@ test('dedicated layer compositor worker returns full and scaled surfaces', async
 			: layer);
 		const blueOnlyJavascript = await compose(8, 1, [], blueOnlyLayers, 'javascript');
 		const blueOnlyWasm = await compose(9, 1, [], blueOnlyLayers, 'wasm');
+		// A pass-through group with opacity and mask, as resolvePassThroughGroups hands it over.
+		const mixingLayers = [
+			baseLayer,
+			{ ...common, key: 'mixing', signature: 'mixing-v1', id: 'mixing', kind: 'group', width: 2, height: 2, opacity: 0.6, mixesBackdrop: true,
+				rasterMask: { dataAssetId: 901, width: 2, height: 2, channels: 1, typeMax: 255 } },
+			{ ...baseLayer, key: 'mixing-child', signature: 'mixing-child-v1', id: 'mixing-child', dataAssetId: 900, parentId: 'mixing', blendMode: 'multiply' },
+			{ ...filter('mixing-invert', { type: 'invert' }), width: 2, height: 2, parentId: 'mixing', clipped: false },
+		];
+		const mixingJavascript = await compose(900, 1, [
+			{ id: 900, data: new Uint8Array([90, 30, 200, 255, 10, 250, 60, 128, 255, 255, 40, 200, 77, 88, 99, 255]) },
+			{ id: 901, data: new Uint8Array([255, 0, 90, 200]) },
+		], mixingLayers, 'javascript');
+		const mixingWasm = await compose(901, 1, [], mixingLayers, 'wasm');
 		const directPixels = new Uint8Array([
 			64, 128, 192, 255, 192, 64, 128, 192,
 			24, 220, 96, 128, 240, 96, 16, 64,
@@ -300,6 +313,7 @@ test('dedicated layer compositor worker returns full and scaled surfaces', async
 				wasm: Array.from(groupedWasm.result?.data || []),
 				backend: groupedWasm.backend, type: groupedWasm.type,
 			},
+			mixing: { typescript: Array.from(mixingJavascript.result.data as Float32Array), wasm: Array.from(mixingWasm.result.data as Float32Array), backend: mixingWasm.backend },
 			numericResults,
 			scientificResults,
 		};
@@ -326,7 +340,7 @@ test('dedicated layer compositor worker returns full and scaled surfaces', async
 	expect(results.strictWasmEmpty.data.every((value: number) => Number.isNaN(value))).toBe(true);
 	expect(results.psdStack.type).toBe('composite-result');
 	expect(results.psdStack.backend).toBe('rust-wasm');
-	const psdExpected = [17.745607, 2.977995, 16.243607, 209.079453];
+	const psdExpected = [17.452677, 2.936449, 16.016996, 209.079453];
 	for (let channel = 0; channel < 4; channel++) {
 		expect(Math.abs(results.psdStack.data[channel] - psdExpected[channel])).toBeLessThan(0.02);
 	}
@@ -344,6 +358,9 @@ test('dedicated layer compositor worker returns full and scaled surfaces', async
 			expect(Math.abs(result.wasm[value] - result.typescript[value])).toBeLessThan(0.025);
 		}
 	}
+	expect(results.mixing.backend).toBe('rust-wasm');
+	expect(results.mixing.typescript.slice(4, 8)).toEqual(results.full.data.slice(4, 8));
+	results.mixing.wasm.forEach((value, index) => expect(Math.abs(value - results.mixing.typescript[index])).toBeLessThan(0.02));
 	expect(results.grouped.type).toBe('composite-result');
 	expect(results.grouped.backend).toBe('rust-wasm');
 	expect(results.grouped.wasm).toHaveLength(results.grouped.typescript.length);

@@ -373,6 +373,14 @@ async function main() {
 			}
 		}
 
+		// The end of an archive, by which the host decides how the page reads it.
+		const { readLocalEnd } = loadSourcePush();
+		const ending = path.join(directory, 'ending.npz');
+		fs.writeFileSync(ending, Buffer.from('directory at the end'));
+		assert.equal(Buffer.from(await readLocalEnd({ scheme: 'file', fsPath: ending }, 7)).toString(), 'the end');
+		assert.equal(await readLocalEnd({ scheme: 'file', fsPath: ending }, 21), undefined, 'a file shorter than its end record');
+		assert.equal(await readLocalEnd({ scheme: 'vscode-vfs', fsPath: ending }, 7), undefined);
+
 	} finally {
 		fs.rmSync(directory, { recursive: true, force: true });
 	}

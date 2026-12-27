@@ -432,6 +432,50 @@ export class DemosaicResult {
 if (Symbol.dispose) DemosaicResult.prototype[Symbol.dispose] = DemosaicResult.prototype.free;
 
 /**
+ * A JPEG 2000 frame of a DICOM file to decode in several workers; see
+ * `core::dicom_jpeg2000_frame`.
+ */
+export class DicomJpeg2000Frame {
+    static __wrap(ptr) {
+        const obj = Object.create(DicomJpeg2000Frame.prototype);
+        obj.__wbg_ptr = ptr;
+        DicomJpeg2000FrameFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        DicomJpeg2000FrameFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_dicomjpeg2000frame_free(ptr, 0);
+    }
+    /**
+     * One-shot.
+     * @returns {Uint8Array}
+     */
+    take_codestream() {
+        const ret = wasm.dicomjpeg2000frame_take_codestream(this.__wbg_ptr);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+    /**
+     * The file up to its Pixel Data. One-shot.
+     * @returns {Uint8Array}
+     */
+    take_header() {
+        const ret = wasm.dicomjpeg2000frame_take_header(this.__wbg_ptr);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+}
+if (Symbol.dispose) DicomJpeg2000Frame.prototype[Symbol.dispose] = DicomJpeg2000Frame.prototype.free;
+
+/**
  * One RGBA `compositePrepared` call: the canvas accumulates layer by layer.
  */
 export class ExactRgbaComposite {
@@ -444,6 +488,74 @@ export class ExactRgbaComposite {
     free() {
         const ptr = this.__destroy_into_raw();
         wasm.__wbg_exactrgbacomposite_free(ptr, 0);
+    }
+    /**
+     * `add_blended_u8` for a float layer.
+     *
+     * # Errors
+     *
+     * Fails when the layer's length does not match `width` × `height` × 4.
+     * @param {Float32Array | number[]} source
+     * @param {number} width
+     * @param {number} height
+     * @param {number} offset_x
+     * @param {number} offset_y
+     * @param {number} mode
+     * @param {number} opacity
+     * @param {number} value_scale
+     * @param {number} alpha_divisor
+     * @param {boolean} clipped
+     */
+    add_blended_f32(source, width, height, offset_x, offset_y, mode, opacity, value_scale, alpha_divisor, clipped) {
+        const val2 = +width;
+        const val3 = +height;
+        const val4 = +offset_x;
+        const val5 = +offset_y;
+        const val6 = +mode;
+        const val7 = +opacity;
+        const val8 = +value_scale;
+        const val9 = +alpha_divisor;
+        const val10 = +clipped;
+        const ptr0 = passArrayF32ToWasm0(source, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.exactrgbacomposite_add_blended_f32(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8, val9, val10);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * Blend an 8-bit layer that has a mask, a clipping base or a place of its own.
+     *
+     * # Errors
+     *
+     * Fails when the layer's length does not match `width` × `height` × 4.
+     * @param {Uint8Array | number[]} source
+     * @param {number} width
+     * @param {number} height
+     * @param {number} offset_x
+     * @param {number} offset_y
+     * @param {number} mode
+     * @param {number} opacity
+     * @param {number} value_scale
+     * @param {number} alpha_divisor
+     * @param {boolean} clipped
+     */
+    add_blended_u8(source, width, height, offset_x, offset_y, mode, opacity, value_scale, alpha_divisor, clipped) {
+        const val2 = +width;
+        const val3 = +height;
+        const val4 = +offset_x;
+        const val5 = +offset_y;
+        const val6 = +mode;
+        const val7 = +opacity;
+        const val8 = +value_scale;
+        const val9 = +alpha_divisor;
+        const val10 = +clipped;
+        const ptr0 = passArray8ToWasm0(source, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.exactrgbacomposite_add_blended_u8(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8, val9, val10);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
     }
     /**
      * `add_document_u8` for a float layer.
@@ -576,11 +688,11 @@ export class ExactRgbaComposite {
         }
     }
     /**
-     * A levels/curves adjustment: three 256-entry tables (red, green, blue).
+     * A per-channel adjustment: tables for red, green and blue of one length.
      *
      * # Errors
      *
-     * Fails unless `tables` holds 768 values.
+     * Fails unless `tables` holds three tables.
      * @param {Float32Array | number[]} tables
      * @param {number} opacity
      * @param {boolean} clipped
@@ -600,6 +712,12 @@ export class ExactRgbaComposite {
      */
     clear_clip() {
         wasm.exactrgbacomposite_clear_clip(this.__wbg_ptr);
+    }
+    /**
+     * The next layers have no mask.
+     */
+    clear_mask() {
+        wasm.exactrgbacomposite_clear_mask(this.__wbg_ptr);
     }
     /**
      * Make a float layer's alpha the clipping base.
@@ -710,6 +828,37 @@ export class ExactRgbaComposite {
         this.__wbg_ptr = ret[0];
         ExactRgbaCompositeFinalization.register(this, this.__wbg_ptr, this);
         return this;
+    }
+    /**
+     * The mask for the next layer or adjustment, until `clear_mask`. Its first
+     * channel counts.
+     *
+     * # Errors
+     *
+     * Fails when the mask is shorter than its size says.
+     * @param {Uint8Array | number[]} data
+     * @param {number} width
+     * @param {number} height
+     * @param {number} channels
+     * @param {number} type_max
+     * @param {number} offset_x
+     * @param {number} offset_y
+     * @param {boolean} invert
+     */
+    set_mask(data, width, height, channels, type_max, offset_x, offset_y, invert) {
+        const val2 = +width;
+        const val3 = +height;
+        const val4 = +channels;
+        const val5 = +type_max;
+        const val6 = +offset_x;
+        const val7 = +offset_y;
+        const val8 = +invert;
+        const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.exactrgbacomposite_set_mask(this.__wbg_ptr, ptr0, len0, val2, val3, val4, val5, val6, val7, val8);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
     }
     /**
      * The composite's samples (moved out; call once, after `finish`).
@@ -1671,51 +1820,6 @@ export class LowBitPngJs {
     }
 }
 if (Symbol.dispose) LowBitPngJs.prototype[Symbol.dispose] = LowBitPngJs.prototype.free;
-
-/**
- * Persistent NIfTI source. Take ownership of wasm-bindgen's input allocation
- * so a raw volume does not need a second full-size copy in linear memory.
- */
-export class NiftiDataset {
-    __destroy_into_raw() {
-        const ptr = this.__wbg_ptr;
-        this.__wbg_ptr = 0;
-        NiftiDatasetFinalization.unregister(this);
-        return ptr;
-    }
-    free() {
-        const ptr = this.__destroy_into_raw();
-        wasm.__wbg_niftidataset_free(ptr, 0);
-    }
-    /**
-     * @param {string} options_json
-     * @returns {DecodedArray}
-     */
-    decode(options_json) {
-        const ptr0 = passStringToWasm0(options_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.niftidataset_decode(this.__wbg_ptr, ptr0, len0);
-        if (ret[2]) {
-            throw takeFromExternrefTable0(ret[1]);
-        }
-        return DecodedArray.__wrap(ret[0]);
-    }
-    /**
-     * @param {Uint8Array | number[]} data
-     */
-    constructor(data) {
-        const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.niftidataset_new(ptr0, len0);
-        if (ret[2]) {
-            throw takeFromExternrefTable0(ret[1]);
-        }
-        this.__wbg_ptr = ret[0];
-        NiftiDatasetFinalization.register(this, this.__wbg_ptr, this);
-        return this;
-    }
-}
-if (Symbol.dispose) NiftiDataset.prototype[Symbol.dispose] = NiftiDataset.prototype.free;
 
 /**
  * Persistent NumPy source: index once, inflate the active member once.
@@ -2686,9 +2790,9 @@ export class RgbaLayerCompositor {
     /**
      * Apply the remaining pixel-local document adjustments. The operation
      * codes and compact parameter layouts are defined by the layer worker:
-     * 2 brightness/contrast, 3 exposure, 4 invert, 5 channel mixer,
-     * 6 color balance, 7 black & white, 8 threshold, 9 posterize,
-     * 10 gradient-map LUT.
+     * 5 channel mixer, 6 color balance, 7 black & white, 8 threshold,
+     * 9 posterize, 10 gradient-map LUT; `directAdjustment` in
+     * layer-adjustment-math.ts lists the numbers of each.
      * @param {number} operation
      * @param {Float32Array | number[]} parameters
      * @param {number} amount
@@ -2704,20 +2808,21 @@ export class RgbaLayerCompositor {
         }
     }
     /**
-     * @param {number} hue_degrees
-     * @param {number} saturation_delta
-     * @param {number} lightness_delta
-     * @param {boolean} colorize
+     * Apply a hue/saturation adjustment; `Hue::read` documents `parameters`.
+     * @param {Float64Array | number[]} parameters
      * @param {number} amount
      */
-    isolated_apply_hue(hue_degrees, saturation_delta, lightness_delta, colorize, amount) {
-        const ret = wasm.rgbalayercompositor_isolated_apply_hue(this.__wbg_ptr, hue_degrees, saturation_delta, lightness_delta, colorize, amount);
+    isolated_apply_hue(parameters, amount) {
+        const val2 = +amount;
+        const ptr0 = passArrayF64ToWasm0(parameters, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.rgbalayercompositor_isolated_apply_hue(this.__wbg_ptr, ptr0, len0, val2);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
     }
     /**
-     * Apply three 256-entry channel LUTs to the active isolated surface.
+     * Apply one LUT per channel, all of one length, to the active isolated surface.
      * Values in the LUT use the compositor's native value range.
      * @param {Float32Array | number[]} tables
      * @param {number} amount
@@ -2727,22 +2832,6 @@ export class RgbaLayerCompositor {
         const ptr0 = passArrayF32ToWasm0(tables, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.rgbalayercompositor_isolated_apply_lut(this.__wbg_ptr, ptr0, len0, val2);
-        if (ret[1]) {
-            throw takeFromExternrefTable0(ret[0]);
-        }
-    }
-    /**
-     * Apply master plus six selective hue/saturation ranges. `parameters`
-     * contains master H/S/L followed by six records of
-     * a/b/c/d/H/S/L for red, yellow, green, cyan, blue, and magenta.
-     * @param {Float32Array | number[]} parameters
-     * @param {number} amount
-     */
-    isolated_apply_selective_hue(parameters, amount) {
-        const val2 = +amount;
-        const ptr0 = passArrayF32ToWasm0(parameters, wasm.__wbindgen_malloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.rgbalayercompositor_isolated_apply_selective_hue(this.__wbg_ptr, ptr0, len0, val2);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -2967,6 +3056,52 @@ export class RgbaRasterResult {
     }
 }
 if (Symbol.dispose) RgbaRasterResult.prototype[Symbol.dispose] = RgbaRasterResult.prototype.free;
+
+/**
+ * Views of one SDT file, which keep its last block decompressed.
+ */
+export class SdtViews {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        SdtViewsFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_sdtviews_free(ptr, 0);
+    }
+    /**
+     * @param {Uint8Array | number[]} data
+     * @param {string} options_json
+     * @returns {DecodedArray}
+     */
+    decode(data, options_json) {
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(options_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.sdtviews_decode(this.__wbg_ptr, ptr0, len0, ptr1, len1);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return DecodedArray.__wrap(ret[0]);
+    }
+    constructor() {
+        const ret = wasm.sdtviews_new();
+        this.__wbg_ptr = ret;
+        SdtViewsFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+}
+if (Symbol.dispose) SdtViews.prototype[Symbol.dispose] = SdtViews.prototype.free;
 
 /**
  * Object count / area-fraction as a function of threshold, for the stability
@@ -3934,6 +4069,64 @@ export class TiffStripMetadataJs {
 if (Symbol.dispose) TiffStripMetadataJs.prototype[Symbol.dispose] = TiffStripMetadataJs.prototype.free;
 
 /**
+ * Persistent NIfTI source. Take ownership of wasm-bindgen's input allocation
+ * so a raw volume does not need a second full-size copy in linear memory.
+ */
+export class VolumeDataset {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        VolumeDatasetFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_volumedataset_free(ptr, 0);
+    }
+    /**
+     * @param {string} options_json
+     * @returns {DecodedArray}
+     */
+    decode(options_json) {
+        const ptr0 = passStringToWasm0(options_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.volumedataset_decode(this.__wbg_ptr, ptr0, len0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return DecodedArray.__wrap(ret[0]);
+    }
+    /**
+     * @param {Uint8Array | number[]} data
+     */
+    constructor(data) {
+        const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.volumedataset_new(ptr0, len0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        this.__wbg_ptr = ret[0];
+        VolumeDatasetFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
+     * Unpack up to `length` further bytes of a large compressed volume, of
+     * which `decode` unpacks only what it needs. False once all are.
+     * @param {number} length
+     * @returns {boolean}
+     */
+    unpack_more(length) {
+        const ret = wasm.volumedataset_unpack_more(this.__wbg_ptr, length);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return ret[0] !== 0;
+    }
+}
+if (Symbol.dispose) VolumeDataset.prototype[Symbol.dispose] = VolumeDataset.prototype.free;
+
+/**
  * Apply one auto-threshold method to a 256-bin histogram. Returns a bin
  * index, or -1 on failure. Unknown method names fall back to Otsu.
  * @param {Int32Array | number[]} counts
@@ -4276,6 +4469,77 @@ export function decode_dicom_fast(data, frame_index) {
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
     const ret = wasm.decode_dicom_fast(ptr0, len0, val2);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return DecodedArray.__wrap(ret[0]);
+}
+
+/**
+ * Finish such a frame from every worker's share, concatenated in `part`
+ * order; the result equals `decode_dicom_fast`'s. Codec module only.
+ * @param {Uint8Array | number[]} header
+ * @param {Uint8Array | number[]} codestream
+ * @param {number} frame_index
+ * @param {Float32Array | number[]} coefficients
+ * @param {Uint32Array | number[]} part_lengths
+ * @returns {DecodedArray}
+ */
+export function decode_dicom_from_parts(header, codestream, frame_index, coefficients, part_lengths) {
+    const val5 = +frame_index;
+    let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
+    try {
+        ptr0 = passArray8ToWasm0(header, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArray8ToWasm0(codestream, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passArrayF32ToWasm0(coefficients, wasm.__wbindgen_malloc);
+        len2 = WASM_VECTOR_LEN;
+        ptr3 = passArray32ToWasm0(part_lengths, wasm.__wbindgen_malloc);
+        len3 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 4, 4); }
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 4, 4); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.decode_dicom_from_parts(ptr0, len0, ptr1, len1, val5, ptr2, len2, ptr3, len3);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return DecodedArray.__wrap(ret[0]);
+}
+
+/**
+ * `decode_dicom_fast` on a partially read file; see `decode_nd2_ranged`.
+ * @param {Uint8Array | number[]} blob
+ * @param {Float64Array | number[]} offsets
+ * @param {Uint32Array | number[]} lengths
+ * @param {number} file_size
+ * @param {string} options_json
+ * @returns {DecodedArray}
+ */
+export function decode_dicom_ranged(blob, offsets, lengths, file_size, options_json) {
+    const val5 = +file_size;
+    let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
+    try {
+        ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArrayF64ToWasm0(offsets, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passArray32ToWasm0(lengths, wasm.__wbindgen_malloc);
+        len2 = WASM_VECTOR_LEN;
+        ptr3 = passStringToWasm0(options_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len3 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 1, 1); }
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 4, 4); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 8, 8); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.decode_dicom_ranged(ptr0, len0, ptr1, len1, ptr2, len2, val5, ptr3, len3);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -4903,40 +5167,6 @@ export function decode_netcdf_ranged(blob, offsets, lengths, file_size, options_
         throw e;
     }
     const ret = wasm.decode_netcdf_ranged(ptr0, len0, ptr1, len1, ptr2, len2, val5, ptr3, len3);
-    if (ret[2]) {
-        throw takeFromExternrefTable0(ret[1]);
-    }
-    return DecodedArray.__wrap(ret[0]);
-}
-
-/**
- * @param {Uint8Array | number[]} blob
- * @param {Float64Array | number[]} offsets
- * @param {Uint32Array | number[]} lengths
- * @param {number} file_size
- * @param {string} options_json
- * @returns {DecodedArray}
- */
-export function decode_nifti_ranged(blob, offsets, lengths, file_size, options_json) {
-    const val5 = +file_size;
-    let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
-    try {
-        ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
-        len0 = WASM_VECTOR_LEN;
-        ptr1 = passArrayF64ToWasm0(offsets, wasm.__wbindgen_malloc);
-        len1 = WASM_VECTOR_LEN;
-        ptr2 = passArray32ToWasm0(lengths, wasm.__wbindgen_malloc);
-        len2 = WASM_VECTOR_LEN;
-        ptr3 = passStringToWasm0(options_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        len3 = WASM_VECTOR_LEN;
-    } catch (e) {
-        if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 1, 1); }
-        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 4, 4); }
-        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 8, 8); }
-        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
-        throw e;
-    }
-    const ret = wasm.decode_nifti_ranged(ptr0, len0, ptr1, len1, ptr2, len2, val5, ptr3, len3);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -5742,6 +5972,40 @@ export function decode_tiff_strip_range_raw_stats(blob, counts, first_strip, wid
 }
 
 /**
+ * @param {Uint8Array | number[]} blob
+ * @param {Float64Array | number[]} offsets
+ * @param {Uint32Array | number[]} lengths
+ * @param {number} file_size
+ * @param {string} options_json
+ * @returns {DecodedArray}
+ */
+export function decode_volume_ranged(blob, offsets, lengths, file_size, options_json) {
+    const val5 = +file_size;
+    let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
+    try {
+        ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArrayF64ToWasm0(offsets, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passArray32ToWasm0(lengths, wasm.__wbindgen_malloc);
+        len2 = WASM_VECTOR_LEN;
+        ptr3 = passStringToWasm0(options_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len3 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 1, 1); }
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 4, 4); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 8, 8); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.decode_volume_ranged(ptr0, len0, ptr1, len1, ptr2, len2, val5, ptr3, len3);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return DecodedArray.__wrap(ret[0]);
+}
+
+/**
  * @param {Float32Array | number[]} data
  * @param {number} width
  * @param {number} height
@@ -5787,6 +6051,60 @@ export function demosaic(data, width, height, pattern, algorithm, offset_x, offs
         throw takeFromExternrefTable0(ret[1]);
     }
     return DemosaicResult.__wrap(ret[0]);
+}
+
+/**
+ * Undefined for frames that are not JPEG 2000 or are below `min_bytes`.
+ * @param {Uint8Array | number[]} data
+ * @param {number} frame_index
+ * @param {number} min_bytes
+ * @returns {DicomJpeg2000Frame | undefined}
+ */
+export function dicom_jpeg2000_frame(data, frame_index, min_bytes) {
+    const val2 = +frame_index;
+    const val3 = +min_bytes;
+    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.dicom_jpeg2000_frame(ptr0, len0, val2, val3);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return ret[0] === 0 ? undefined : DicomJpeg2000Frame.__wrap(ret[0]);
+}
+
+/**
+ * `dicom_jpeg2000_frame` on a partially read file.
+ * @param {Uint8Array | number[]} blob
+ * @param {Float64Array | number[]} offsets
+ * @param {Uint32Array | number[]} lengths
+ * @param {number} file_size
+ * @param {number} frame_index
+ * @param {number} min_bytes
+ * @returns {DicomJpeg2000Frame | undefined}
+ */
+export function dicom_jpeg2000_frame_ranged(blob, offsets, lengths, file_size, frame_index, min_bytes) {
+    const val4 = +file_size;
+    const val5 = +frame_index;
+    const val6 = +min_bytes;
+    let ptr0, len0, ptr1, len1, ptr2, len2;
+    try {
+        ptr0 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArrayF64ToWasm0(offsets, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passArray32ToWasm0(lengths, wasm.__wbindgen_malloc);
+        len2 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 4, 4); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 8, 8); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.dicom_jpeg2000_frame_ranged(ptr0, len0, ptr1, len1, ptr2, len2, val4, val5, val6);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return ret[0] === 0 ? undefined : DicomJpeg2000Frame.__wrap(ret[0]);
 }
 
 /**
@@ -6001,6 +6319,23 @@ export function global_threshold_mask_fast(plane, low, high) {
 }
 
 /**
+ * The file inside a gzip stream of one or more members.
+ * @param {Uint8Array | number[]} data
+ * @returns {Uint8Array}
+ */
+export function gunzip(data) {
+    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.gunzip(ptr0, len0);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v2 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    return v2;
+}
+
+/**
  * @returns {Float32Array}
  */
 export function hdr_exponent_scales() {
@@ -6075,6 +6410,25 @@ export function jpeg2000_code_block_part(data, part, parts, view) {
     var v5 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
     wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
     return v5;
+}
+
+/**
+ * @param {Uint8Array | number[]} data
+ * @returns {string}
+ */
+export function jpeg_damage_note(data) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.jpeg_damage_note(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
 }
 
 /**
@@ -6346,11 +6700,9 @@ export function remote_tiff_page_directory(facts) {
  * @param {Uint8Array | number[]} values
  * @param {Uint32Array | number[]} window
  * @param {Float64Array | number[]} counts
- * @param {boolean} keep_orientation
  * @returns {Uint8Array}
  */
-export function remote_tiff_page_head(header, ifd, values, window, counts, keep_orientation) {
-    const val6 = +keep_orientation;
+export function remote_tiff_page_head(header, ifd, values, window, counts) {
     let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4;
     try {
         ptr0 = passArray8ToWasm0(header, wasm.__wbindgen_malloc);
@@ -6371,13 +6723,13 @@ export function remote_tiff_page_head(header, ifd, values, window, counts, keep_
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
         throw e;
     }
-    const ret = wasm.remote_tiff_page_head(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, val6);
+    const ret = wasm.remote_tiff_page_head(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4);
     if (ret[3]) {
         throw takeFromExternrefTable0(ret[2]);
     }
-    var v7 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    var v6 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
     wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
-    return v7;
+    return v6;
 }
 
 /**
@@ -6737,6 +7089,9 @@ const DecodedArrayFinalization = (typeof FinalizationRegistry === 'undefined')
 const DemosaicResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_demosaicresult_free(ptr, 1));
+const DicomJpeg2000FrameFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_dicomjpeg2000frame_free(ptr, 1));
 const ExactRgbaCompositeFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_exactrgbacomposite_free(ptr, 1));
@@ -6770,9 +7125,6 @@ const LabelResultFinalization = (typeof FinalizationRegistry === 'undefined')
 const LowBitPngJsFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_lowbitpngjs_free(ptr, 1));
-const NiftiDatasetFinalization = (typeof FinalizationRegistry === 'undefined')
-    ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_niftidataset_free(ptr, 1));
 const NumpyDatasetFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_numpydataset_free(ptr, 1));
@@ -6797,6 +7149,9 @@ const RgbaLayerCompositorFinalization = (typeof FinalizationRegistry === 'undefi
 const RgbaRasterResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_rgbarasterresult_free(ptr, 1));
+const SdtViewsFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_sdtviews_free(ptr, 1));
 const StabilityCurveResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_stabilitycurveresult_free(ptr, 1));
@@ -6821,6 +7176,9 @@ const TiffResultFinalization = (typeof FinalizationRegistry === 'undefined')
 const TiffStripMetadataJsFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_tiffstripmetadatajs_free(ptr, 1));
+const VolumeDatasetFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_volumedataset_free(ptr, 1));
 
 function addToExternrefTable0(obj) {
     const idx = wasm.__externref_table_alloc();

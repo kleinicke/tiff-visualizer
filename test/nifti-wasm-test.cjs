@@ -8,7 +8,7 @@ const { fixture } = require('./lib/nifti-fixtures.cjs');
   await wasm.default({ module_or_path: fs.readFileSync('media/wasm/tiff-wasm.wasm') });
   for (const big of [false, true]) for (const compressed of [false, true]) {
     const source = fixture(big);
-    const dataset = new wasm.NiftiDataset(compressed ? zlib.gzipSync(source) : source);
+    const dataset = new wasm.VolumeDataset(compressed ? zlib.gzipSync(source) : source);
     try {
       for (const [z,t,expected] of [[0,0,[-1,1,3,5]], [1,1,[23,25,27,29]], [0,1,[15,17,19,21]]]) {
         const image = dataset.decode(JSON.stringify({indices:{Z:z,T:t}}));
@@ -25,7 +25,7 @@ const { fixture } = require('./lib/nifti-fixtures.cjs');
           const opts = JSON.stringify({indices:{Z:z,T:t}});
           const start = 352 + (t * 2 + z) * 8;
           const header = source.subarray(0, 352);
-          const ranged = (bytes, offsets, lengths, size = source.length) => wasm.decode_nifti_ranged(
+          const ranged = (bytes, offsets, lengths, size = source.length) => wasm.decode_volume_ranged(
             bytes, new Float64Array(offsets), new Uint32Array(lengths), size, opts);
           assert.throws(() => ranged(header, [0], [352]), e => String(e).includes(`[need-range:${start}:8]`));
           assert.throws(() => ranged(header, [0], [352], source.length - 1), /Truncated/);
@@ -38,11 +38,11 @@ const { fixture } = require('./lib/nifti-fixtures.cjs');
       }
     } finally { dataset.free(); }
   }
-  assert.throws(() => new wasm.NiftiDataset(fixture().subarray(0, 360)), /Truncated/);
+  assert.throws(() => new wasm.VolumeDataset(fixture().subarray(0, 360)), /Truncated/);
   for (const pos of [4, 8]) {
     const corrupt = zlib.gzipSync(fixture());
     corrupt.writeUInt32LE(0xffffffff, corrupt.length - pos);
-    assert.throws(() => new wasm.NiftiDataset(corrupt), /Invalid NIfTI gzip/);
+    assert.throws(() => new wasm.VolumeDataset(corrupt), /Invalid NIfTI gzip/);
   }
   console.log('NIfTI WASM: endian, gzip, 4D navigation, scaling and truncation passed.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

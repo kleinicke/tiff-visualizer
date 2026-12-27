@@ -248,7 +248,8 @@ function assembleCached<T extends Float32Array | Uint8Array | Uint16Array>(
 ) {
 	const cached = !!options?.sourceCacheKey;
 	const metadata = cached ? JSON.parse(result.metadata_json) : null;
-	const steps = metadata?.selectors?.length > 0 || metadata?.variables?.length > 1;
+	// `imageSize`: a picture too large to decode whole, read region by region.
+	const steps = metadata?.selectors?.length > 0 || metadata?.variables?.length > 1 || !!metadata?.imageSize;
 	const decoded = assembleDecoded<T>(result, format, context, startedAt, true, steps ? undefined : buffer);
 	return cached && !steps ? { ...decoded, sourceRetained: false } : decoded;
 }
@@ -417,6 +418,20 @@ export function decodeDicomWithWasm(
 ) {
 	const startedAt = performance.now();
 	const result = decodeDicomFast(new Uint8Array(buffer), frameIndex >>> 0);
+	return assembleDecoded<ScientificSamples>(result, 'dicom', context, startedAt);
+}
+
+/** Finishes a JPEG 2000 frame whose code blocks other workers decoded. */
+export function decodeDicomFromPartsWithWasm(
+	decodeFromParts: (header: Uint8Array, codestream: Uint8Array, frameIndex: number, coefficients: Float32Array, lengths: Uint32Array) => any,
+	frame: { header: Uint8Array; frameIndex: number },
+	codestream: ArrayBuffer,
+	coefficients: Float32Array,
+	lengths: Uint32Array,
+	context: DecodeContext,
+	startedAt: number,
+) {
+	const result = decodeFromParts(frame.header, new Uint8Array(codestream), frame.frameIndex, coefficients, lengths);
 	return assembleDecoded<ScientificSamples>(result, 'dicom', context, startedAt);
 }
 
@@ -732,7 +747,7 @@ export function decodeNumpySelectedWithWasm(
 ) {
     const startedAt = performance.now();
     return assembleDecoded<Float32Array | Uint8Array | Uint16Array>(
-        decode(JSON.stringify(options)), options.niftiDataset ? 'nifti' : 'npy', context, startedAt);
+        decode(JSON.stringify(options)), options.volumeFormat ? 'volume' : 'npy', context, startedAt);
 }
 
 /** Copy the owned samples out once and release the small WASM result too. */

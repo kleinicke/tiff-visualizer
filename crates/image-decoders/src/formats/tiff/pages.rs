@@ -18,14 +18,10 @@
 //!
 //! Not covered: overviews hung off tag 330 (SubIFDs) instead of the main IFD
 //! chain. They are reported as present (`sub_ifd_count`) but cannot be selected
-//! — the `tiff` crate addresses images by chain index and exposes no way to
-//! make an arbitrary IFD offset the current image. GDAL's COG driver writes the
-//! main chain, which is the case this serves.
+//! — pages are addressed by their index in the chain. GDAL's COG driver writes
+//! the main chain, which is the case this serves.
 
-use std::io::Cursor;
-use tiff::decoder::Decoder;
-use tiff::tags::Tag;
-
+use super::directory::{self as tag, TiffFile};
 use crate::formats::metadata::json_escape;
 
 /// NewSubfileType bit 0: this image is a reduced-resolution version of another
@@ -253,51 +249,28 @@ const MAX_LEVEL_SEARCH: usize = 256;
 /// every open. A file whose chain cannot be walked yields what was read before
 /// the failure rather than an error: a partial directory still beats none.
 pub fn page_directory(data: &[u8]) -> Vec<TiffPageInfo> {
-    if super::ifd_guard::check_ifd_value_counts(data).is_err() {
+    let Ok(file) = TiffFile::open(data) else {
         return Vec::new();
-    }
-    let cfa_patched = crate::cfa_safe_bytes(data);
-    let raw: &[u8] = cfa_patched.as_ref();
-    let mut decoder = match Decoder::new(Cursor::new(raw)) {
-        Ok(decoder) => decoder.with_limits(super::decoder_limits()),
-        Err(_) => return Vec::new(),
     };
-
-    let mut facts: Vec<TiffPageFacts> = Vec::new();
-    while let Ok((width, height)) = decoder.dimensions() {
-        let mut number = |tag: Tag, absent: u64| decoder.get_tag_u64(tag).unwrap_or(absent);
-        let subfile_type = number(Tag::NewSubfileType, 0);
-        let samples_per_pixel = number(Tag::SamplesPerPixel, 1) as u32;
-        let photometric = number(Tag::PhotometricInterpretation, 1) as u32;
-        let tile_width = number(Tag::TileWidth, 0) as u32;
-        let tile_length = number(Tag::TileLength, 0) as u32;
-        let rows_per_strip = number(Tag::RowsPerStrip, 0) as u32;
-        let bits_per_sample = decoder
-            .get_tag_u64_vec(Tag::BitsPerSample)
-            .ok()
-            .and_then(|bits| bits.first().copied())
-            .unwrap_or(1) as u32;
-        let sub_ifd_count = decoder
-            .get_tag_u64_vec(Tag::Unknown(330))
-            .map(|offsets| offsets.len() as u32)
-            .unwrap_or(0);
-        facts.push(TiffPageFacts {
-            width,
-            height,
-            samples_per_pixel,
-            bits_per_sample,
-            photometric,
-            subfile_type,
-            tile_width,
-            tile_length,
-            rows_per_strip,
-            sub_ifd_count,
+    let facts: Vec<TiffPageFacts> = file
+        .pages()
+        .map(|page| TiffPageFacts {
+            width: page.number(tag::IMAGE_WIDTH, 0),
+            height: page.number(tag::IMAGE_LENGTH, 0),
+            samples_per_pixel: page.number(tag::SAMPLES_PER_PIXEL, 1),
+            bits_per_sample: page.number(tag::BITS_PER_SAMPLE, 1),
+            photometric: page.number(tag::PHOTOMETRIC, 1),
+            subfile_type: page.uint(tag::NEW_SUBFILE_TYPE).unwrap_or(0),
+            tile_width: page.number(tag::TILE_WIDTH, 0),
+            tile_length: page.number(tag::TILE_LENGTH, 0),
+            rows_per_strip: page.number(tag::ROWS_PER_STRIP, 0),
+            sub_ifd_count: page
+                .uints(tag::SUB_IFDS)
+                .map_or(0, |offsets| offsets.len() as u32),
             parent: None,
-        });
-        if !decoder.more_images() || decoder.next_image().is_err() {
-            break;
-        }
-    }
+        })
+        .take_while(|facts| facts.width > 0 && facts.height > 0)
+        .collect();
     classify_pages(&facts)
 }
 

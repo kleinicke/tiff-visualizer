@@ -31,7 +31,10 @@
 //! Held equal to the frozen goldens by `test/rust-scientific-conformance-test.js`.
 
 use super::json_value::{push_opt, to_json_string, JsonValue};
-use super::scientific_common::{ascii, get_slice, js_number, ScientificParsed};
+use super::scientific_common::{
+    ascii, channel_colors_json, get_slice, js_number, micrometres_text, rounded, seconds_text,
+    ScientificParsed,
+};
 use super::xml::{parse_xml, Node};
 use crate::DecodeError;
 use std::collections::HashMap;
@@ -147,6 +150,30 @@ fn pixel_type_info(id: i32) -> Option<PixelTypeInfo> {
             type_max: 255.0,
             source_numeric_type: "uint8",
         }),
+        // Complex samples, a pair of float32; shown by their magnitude.
+        10 => Some(PixelTypeInfo {
+            name: "Gray64ComplexFloat (magnitude)",
+            channels: 1,
+            bgr: false,
+            bytes_per_channel: 8,
+            bits_per_sample: 32,
+            sample_format: 3,
+            type_min: 0.0,
+            type_max: 1.0,
+            source_numeric_type: "float32",
+        }),
+        // Complex samples, a pair of float32; shown by their magnitude.
+        11 => Some(PixelTypeInfo {
+            name: "Bgr192ComplexFloat (magnitude)",
+            channels: 3,
+            bgr: true,
+            bytes_per_channel: 8,
+            bits_per_sample: 32,
+            sample_format: 3,
+            type_min: 0.0,
+            type_max: 1.0,
+            source_numeric_type: "float32",
+        }),
         12 => Some(PixelTypeInfo {
             name: "Gray32",
             channels: 1,
@@ -177,6 +204,12 @@ fn pixel_type_info(id: i32) -> Option<PixelTypeInfo> {
     }
 }
 
+/// The magnitude of a complex sample: its real and imaginary part as float32.
+fn magnitude(bytes: [u8; 8]) -> f32 {
+    let [a, b, c, d, e, f, g, h] = bytes;
+    f32::from_le_bytes([a, b, c, d]).hypot(f32::from_le_bytes([e, f, g, h]))
+}
+
 /// Mirrors TS `pixelType.read(view, offset)`: reads one raw sample as f64,
 /// little-endian, at `offset`. `pixel_type_id` must be one already validated
 /// by [`pixel_type_info`].
@@ -193,6 +226,12 @@ fn read_sample(data: &[u8], pixel_type_id: i32, offset: usize) -> Result<f64, De
         2 | 8 => {
             let b = get_slice(data, offset, 4, "CZI")?;
             Ok(f32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64)
+        }
+        10 | 11 => {
+            let b = get_slice(data, offset, 8, "CZI")?;
+            Ok(f64::from(magnitude([
+                b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+            ])))
         }
         12 => {
             let b = get_slice(data, offset, 4, "CZI")?;
@@ -389,9 +428,14 @@ fn decode_czi_subblock(
                 pixel_type.channels
             )));
         }
+        let width = image.width() as usize;
+        let rows = (image.height() - image.missing_rows) as usize;
+        let mut pixels = image.take_data_as_u8();
+        // Rows a cut-off stream lacks are missing, not grey.
+        pixels.truncate(rows * width * pixel_type.channels as usize);
         return Ok(DecodedCziSubblock {
-            width: image.width() as usize,
-            pixels: image.take_data_as_u8(),
+            width,
+            pixels,
             rgb_order: pixel_type.channels >= 3,
         });
     }
@@ -767,11 +811,12 @@ fn scaling_distance(metadata: &Node, axis: &str) -> Option<f64> {
 }
 
 /// The dye, or else the name, of every channel of the image in the order of
-/// the `C` axis; `None` where the file names neither.
+/// the `C` axis, and the colour it is displayed in; `None` where the file has
+/// neither.
 ///
 /// Only the image's own channel list counts. The experiment settings list
 /// channels too, including ones that were switched off.
-fn channel_names(metadata: &Node) -> Vec<Option<String>> {
+fn channel_names(metadata: &Node) -> Vec<(Option<String>, Option<[u8; 3]>)> {
     let list = |path: &[&str]| -> Vec<&Node> {
         metadata.path(path).map_or_else(Vec::new, |channels| {
             channels.children_named("Channel").collect()
@@ -787,6 +832,15 @@ fn channel_names(metadata: &Node) -> Vec<Option<String>> {
         let name = node?.attribute("Name")?.trim();
         (!name.is_empty()).then(|| name.to_string())
     };
+    // `#AARRGGBB` or `#RRGGBB`; black would hide the channel.
+    let color = |node: Option<&Node>| -> Option<[u8; 3]> {
+        let text = text(node, "Color")?;
+        let digits = text.strip_prefix('#')?;
+        let digits = digits.get(digits.len().checked_sub(6)?..)?;
+        let [_, red, green, blue] = u32::from_str_radix(digits, 16).ok()?.to_be_bytes();
+        (red | green | blue != 0).then_some([red, green, blue])
+    };
+    let mut colors = Vec::new();
     let mut names: Vec<(Option<String>, Option<String>)> = Vec::new();
     for at in 0..image.len().max(display.len()) {
         let channel = image.get(at).copied();
@@ -816,6 +870,7 @@ fn channel_names(metadata: &Node) -> Vec<Option<String>> {
             .or_else(|| text(shown, "ShortName"))
             .or_else(|| text(channel, "Name"));
         names.push((dye, name));
+        colors.push(color(shown).or_else(|| color(channel)));
     }
     // Two channels of one dye are told apart by their names.
     let repeated =
@@ -829,7 +884,108 @@ fn channel_names(metadata: &Node) -> Vec<Option<String>> {
             (Some(dye), _) => Some(dye.clone()),
             (None, name) => name.clone(),
         })
+        .zip(colors)
         .collect()
+}
+
+/// How the picture was taken, for the Metadata panel: groups of `[name, value]`.
+fn acquisition(metadata: &Node, names: &[Option<String>]) -> Option<JsonValue> {
+    let text = |node: Option<&Node>, path: &[&str]| -> Option<String> {
+        let text = node?.path(path)?.text.trim();
+        (!text.is_empty()).then(|| text.to_string())
+    };
+    let group = |name: String, entries: Vec<(&str, Option<String>)>| -> Option<JsonValue> {
+        let entries: Vec<JsonValue> = entries
+            .into_iter()
+            .filter_map(|(name, value)| {
+                let pair = [name.to_string(), value?].map(JsonValue::Str);
+                Some(JsonValue::Arr(pair.to_vec()))
+            })
+            .collect();
+        (!entries.is_empty()).then(|| {
+            JsonValue::Obj(vec![
+                ("group".to_string(), JsonValue::Str(name)),
+                ("entries".to_string(), JsonValue::Arr(entries)),
+            ])
+        })
+    };
+    let information = metadata.child("Information");
+    let image = information.and_then(|node| node.child("Image"));
+    // The objective in use is named by its Id among those on the microscope.
+    let used = image
+        .and_then(|image| image.path(&["ObjectiveSettings", "ObjectiveRef"]))
+        .and_then(|used| used.attribute("Id"));
+    let objective = information
+        .and_then(|node| node.path(&["Instrument", "Objectives"]))
+        .and_then(|list| {
+            let mut all = list.children_named("Objective");
+            match used {
+                Some(id) => all.find(|objective| objective.attribute("Id") == Some(id)),
+                None => all.next().filter(|_| all.next().is_none()),
+            }
+        });
+    let objective_name = text(objective, &["Manufacturer", "Model"]).or_else(|| {
+        let name = objective?.attribute("Name")?.trim();
+        (!name.is_empty()).then(|| name.to_string())
+    });
+    let application = information.and_then(|node| node.child("Application"));
+    let software: Vec<String> = [&["Name"], &["Version"]]
+        .into_iter()
+        .filter_map(|path| text(application, path))
+        .collect();
+    let document = information.and_then(|node| node.child("Document"));
+    let mut groups = Vec::new();
+    groups.extend(group(
+        "Acquisition".to_string(),
+        vec![
+            (
+                "Acquired",
+                text(image, &["AcquisitionDateAndTime"])
+                    .or_else(|| text(document, &["CreationDate"])),
+            ),
+            ("Objective", objective_name),
+            (
+                "Magnification",
+                text(objective, &["NominalMagnification"]).map(|value| format!("{value}x")),
+            ),
+            ("Numerical aperture", text(objective, &["LensNA"])),
+            ("Immersion", text(objective, &["Immersion"])),
+            (
+                "Software",
+                (!software.is_empty()).then(|| software.join(" ")),
+            ),
+            ("Description", text(document, &["Description"])),
+            ("Comment", text(document, &["Comment"])),
+        ],
+    ));
+    let channels = image.and_then(|image| image.path(&["Dimensions", "Channels"]));
+    let channels = channels.map_or_else(Vec::new, |list| list.children_named("Channel").collect());
+    for (at, channel) in channels.into_iter().enumerate() {
+        let number = |name: &str| -> Option<f64> {
+            let value = text(Some(channel), &[name])?.parse::<f64>().ok()?;
+            (value.is_finite() && value > 0.0).then_some(value)
+        };
+        let nanometres = |name: &str| number(name).map(|value| format!("{} nm", rounded(value)));
+        let name = match names.get(at) {
+            Some(Some(name)) => format!("Channel {name}"),
+            _ => format!("Channel {}", at + 1),
+        };
+        groups.extend(group(
+            name,
+            vec![
+                // Nanoseconds in the file.
+                (
+                    "Exposure",
+                    number("ExposureTime").map(|value| format!("{} ms", rounded(value / 1e6))),
+                ),
+                ("Excitation", nanometres("ExcitationWavelength")),
+                ("Emission", nanometres("EmissionWavelength")),
+                ("Mode", text(Some(channel), &["AcquisitionMode"])),
+                ("Illumination", text(Some(channel), &["IlluminationType"])),
+            ],
+        ));
+    }
+    (!groups.is_empty()).then_some(JsonValue::Arr(groups))
 }
 
 /// Scene names by their index, e.g. the well "B3".
@@ -860,7 +1016,9 @@ fn scene_names(metadata: &Node) -> Vec<(i64, String)> {
 #[derive(Default)]
 struct XmlMetadata {
     fields: Vec<(String, JsonValue)>,
-    channels: Vec<Option<String>>,
+    channels: Vec<(Option<String>, Option<[u8; 3]>)>,
+    /// Seconds between the time points of a regular series.
+    time_step: Option<f64>,
     scenes: Vec<(i64, String)>,
 }
 
@@ -896,9 +1054,23 @@ fn czi_xml_metadata(xml: &str) -> XmlMetadata {
         .and_then(|bits| bits.text.trim().parse::<f64>().ok())
         .filter(|bits| (1.0..=64.0).contains(bits));
     push_opt(&mut fields, "significantBits", bits.map(JsonValue::Num));
+    let channels = metadata.map(channel_names).unwrap_or_default();
+    let names: Vec<_> = channels.iter().map(|(name, _)| name.clone()).collect();
+    push_opt(
+        &mut fields,
+        "attributes",
+        metadata.and_then(|metadata| acquisition(metadata, &names)),
+    );
     XmlMetadata {
         fields,
-        channels: metadata.map(channel_names).unwrap_or_default(),
+        channels,
+        time_step: metadata
+            .and_then(|m| {
+                let time = ["Information", "Image", "Dimensions", "T", "Positions"];
+                m.path(&time)?.path(&["Interval", "Increment"])
+            })
+            .and_then(|step| step.text.trim().parse::<f64>().ok())
+            .filter(|step| step.is_finite() && *step > 0.0),
         scenes: metadata.map(scene_names).unwrap_or_default(),
     }
 }
@@ -1486,6 +1658,7 @@ fn row_converter(pixel_type_id: i32) -> Option<RowConverter> {
         0 | 3 | 9 => |src, dst| run::<1>(src, dst, |c| f32::from(c[0])),
         1 | 4 => |src, dst| run::<2>(src, dst, |c| f32::from(u16::from_le_bytes(c))),
         2 | 8 => |src, dst| run::<4>(src, dst, f32::from_le_bytes),
+        10 | 11 => |src, dst| run::<8>(src, dst, magnitude),
         // i32 -> f64 is exact, so a direct i32 -> f32 rounds identically.
         #[allow(clippy::cast_precision_loss)]
         12 => |src, dst| run::<4>(src, dst, |c| i32::from_le_bytes(c) as f32),
@@ -1819,7 +1992,7 @@ fn plane_metadata(
     let channel_count = axes.get("C").map_or(1, |(min, max)| max - min + 1);
     let channel_label = |at: i64| -> Option<String> {
         let position = usize::try_from(first_channel.checked_add(at)?).ok()?;
-        xml.channels.get(position)?.clone()
+        xml.channels.get(position)?.0.clone()
     };
     let channel_labels: Option<Vec<String>> = (0..channel_count)
         .any(|at| channel_label(at).is_some())
@@ -1844,7 +2017,35 @@ fn plane_metadata(
     let selected_channel = requested.get("C").map_or(0, |value| value - first_channel);
     let channel_name = channel_label(selected_channel);
 
+    let channel_colors: Vec<Option<[u8; 3]>> = (0..channel_count)
+        .map(|at| {
+            let position = usize::try_from(first_channel.checked_add(at)?).ok()?;
+            xml.channels.get(position)?.1
+        })
+        .collect();
+    let z_step = xml
+        .fields
+        .iter()
+        .find(|(name, _)| name == "scalingZUm")
+        .and_then(|(_, value)| value.as_num());
+    let time_step = xml.time_step;
+    // What the selected step stands for, beside its slider.
+    let reading = |name: &str, value: i64| -> Option<String> {
+        #[allow(clippy::cast_precision_loss)] // steps are far below 2^53
+        let value = value as f64;
+        match name {
+            "Z" => z_step.map(|step| micrometres_text(step * value)),
+            "T" => time_step.map(|step| seconds_text(step * value)),
+            _ => None,
+        }
+    };
+
     let mut fields: Vec<(String, JsonValue)> = xml.fields;
+    push_opt(
+        &mut fields,
+        "channelColors",
+        channel_colors_json(&channel_colors),
+    );
     if let Some(names) = &channel_labels {
         fields.push((
             "channelNames".to_string(),
@@ -1913,6 +2114,11 @@ fn plane_metadata(
                             JsonValue::Arr(labels.iter().cloned().map(JsonValue::Str).collect()),
                         ));
                     }
+                    push_opt(
+                        &mut entry,
+                        "valueLabel",
+                        reading(name, *value).map(JsonValue::Str),
+                    );
                     JsonValue::Obj(entry)
                 })
                 .collect(),
@@ -2981,8 +3187,9 @@ mod tests {
     #[test]
     fn compose_region_matches_per_sample_oracle() {
         let mut seed = 0x9e37_79b9;
-        // Gray8, Gray16, Gray32Float, Bgr24, Bgr48, Bgr96Float, Gray32, Gray64, Bgra32.
-        for type_id in [0, 1, 2, 3, 4, 8, 12, 13, 9] {
+        // Gray8, Gray16, Gray32Float, Bgr24, Bgr48, Bgr96Float, Gray32, Gray64, Bgra32,
+        // and the complex types.
+        for type_id in [0, 1, 2, 3, 4, 8, 12, 13, 9, 10, 11] {
             // Overlapping full-resolution mosaic tiles; later ones win.
             let tiles = vec![
                 tile(type_id, (0, 0, 20, 12), (20, 12), &mut seed),
@@ -3165,6 +3372,9 @@ mod tests {
                  </DisplaySetting></Metadata></ImageDocument>"
             ))
             .channels
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect::<Vec<_>>()
         };
         let some = |name: &str| Some(name.to_string());
         assert_eq!(
@@ -3185,5 +3395,53 @@ mod tests {
             [some("Cy5 (Low)"), some("Cy5 (High)")]
         );
         assert_eq!(names("", ""), [] as [Option<String>; 0]);
+    }
+
+    #[test]
+    fn acquisition_details_name_the_objective_in_use() {
+        let xml = "<ImageDocument><Metadata><Information><Image>\
+             <AcquisitionDateAndTime>2024-05-06T07:08:09Z</AcquisitionDateAndTime>\
+             <ObjectiveSettings><ObjectiveRef Id=\"Objective:2\"/></ObjectiveSettings>\
+             <Dimensions><Channels><Channel><Fluor>DAPI</Fluor><ExposureTime>25500000</ExposureTime>\
+             <EmissionWavelength>465</EmissionWavelength></Channel><Channel/></Channels></Dimensions>\
+             </Image><Instrument><Objectives>\
+             <Objective Id=\"Objective:1\" Name=\"5x\"><LensNA>0.16</LensNA></Objective>\
+             <Objective Id=\"Objective:2\" Name=\"Plan-Apochromat 63x\"><LensNA>1.4</LensNA>\
+             <NominalMagnification>63</NominalMagnification><Immersion>Oil</Immersion></Objective>\
+             </Objectives></Instrument></Information></Metadata></ImageDocument>";
+        let fields = super::czi_xml_metadata(xml).fields;
+        let (_, attributes) = fields
+            .iter()
+            .find(|(name, _)| name == "attributes")
+            .unwrap();
+        assert_eq!(
+            super::to_json_string(attributes),
+            "[{\"group\":\"Acquisition\",\"entries\":[[\"Acquired\",\"2024-05-06T07:08:09Z\"],\
+             [\"Objective\",\"Plan-Apochromat 63x\"],[\"Magnification\",\"63x\"],\
+             [\"Numerical aperture\",\"1.4\"],[\"Immersion\",\"Oil\"]]},\
+             {\"group\":\"Channel DAPI\",\"entries\":[[\"Exposure\",\"25.5 ms\"],[\"Emission\",\"465 nm\"]]}]"
+        );
+    }
+
+    #[test]
+    fn channels_carry_the_colour_they_are_displayed_in() {
+        let xml = "<ImageDocument><Metadata><Information><Image><Dimensions><Channels>\
+             <Channel Id=\"Channel:0\"><Color>#FFFF0000</Color></Channel>\
+             <Channel Id=\"Channel:1\"><Color>#0000FF</Color></Channel>\
+             <Channel Id=\"Channel:2\"/><Channel Id=\"Channel:3\"/></Channels></Dimensions>\
+             </Image></Information><DisplaySetting><Channels>\
+             <Channel Id=\"Channel:0\"><Color>#FF00FF33</Color></Channel>\
+             <Channel Id=\"Channel:2\"><Color>#FF000000</Color></Channel>\
+             <Channel Id=\"Channel:3\"><Color>red</Color></Channel>\
+             </Channels></DisplaySetting></Metadata></ImageDocument>";
+        let colors: Vec<_> = super::czi_xml_metadata(xml)
+            .channels
+            .into_iter()
+            .map(|(_, color)| color)
+            .collect();
+        assert_eq!(
+            colors,
+            [Some([0, 255, 0x33]), Some([0, 0, 255]), None, None]
+        );
     }
 }

@@ -492,6 +492,7 @@ const EXTENDED_TIFF_COMPRESSIONS = new Set([
 	34925, // LZMA
 	34712, 33003, 33004, 33005, // JPEG 2000 variants
 	34934, 22610, // JPEG XR variants
+	50001, // WebP
 ]);
 
 /** Use the extended build for the same codecs at every resolution. */
@@ -1224,6 +1225,20 @@ export async function cziTilePool(codec: boolean): Promise<{ size: number, decod
 	};
 }
 
+/**
+ * The pool for the bands of one tile-compressed FITS picture (fits-bands.ts),
+ * or null when it is unavailable. `done` ends the picture: a large one leaves
+ * expanded heaps, which are released before the upload as for TIFF.
+ */
+export async function fitsBandPool() {
+	if (!await pool.ensure() || pool.size < 2) { return null; }
+	return {
+		size: pool.size,
+		run: (job: Record<string, unknown>, transfer: Transferable[], index: number) => pool.run({ kind: 'fits-band', ...job }, transfer, index),
+		done: (bytes: number) => { if (bytes >= 32 * 1024 * 1024) { pool.retire(); } },
+	};
+}
+
 /** Whether the JPEG 2000 decoder named a reason, rather than its worker failing. */
 export const isJpeg2000Refusal = (error: unknown): boolean =>
 	/^(?:JPEG 2000|Not a JPEG 2000)/.test(error instanceof Error ? error.message : String(error));
@@ -1231,8 +1246,14 @@ export const isJpeg2000Refusal = (error: unknown): boolean =>
 /** Below this a JPEG 2000 decodes faster in one go than the pool boots. */
 const MIN_PARALLEL_JPEG2000_BYTES = 1024 * 1024;
 
+/** The threshold in use; tests lower it to run the committed (small) samples this way. */
+export function minParallelJpeg2000Bytes(): number {
+	return (globalThis as any).__tiffVisualizerJp2SharesMinBytes ?? MIN_PARALLEL_JPEG2000_BYTES;
+}
+
 /**
- * Decode a standalone JPEG 2000 on the codec pool.
+ * Decode a standalone JPEG 2000 on the codec pool, or with `dicom` the frame
+ * of a DICOM file, whose header then says what the samples mean.
  *
  * Tier-1 decoding is nearly all of the time and every code block is
  * independent, so worker `k` of `n` decodes the blocks at positions `k`, `k +
@@ -1246,15 +1267,13 @@ const MIN_PARALLEL_JPEG2000_BYTES = 1024 * 1024;
  * decodes in one call. What the decoder itself refuses is thrown, because the
  * one call would only refuse it again.
  */
-export async function decodeJpeg2000BlocksParallel(buffer: ArrayBuffer, view?: number): Promise<{
+export async function decodeJpeg2000BlocksParallel(buffer: ArrayBuffer, view?: number, dicom?: { header: Uint8Array; frameIndex: number }): Promise<{
 	decoded: any;
 	workers: number;
 	slowestWorkerMs: number;
 	finishMs: number;
 } | null> {
-	// Tests lower the threshold to run the committed (small) samples this way.
-	const minBytes = (globalThis as any).__tiffVisualizerJp2SharesMinBytes ?? MIN_PARALLEL_JPEG2000_BYTES;
-	if (buffer.byteLength < minBytes) { return null; }
+	if (buffer.byteLength < minParallelJpeg2000Bytes()) { return null; }
 	try {
 		const { codecWasmModule } = await import('./codec-wasm-wrapper.js');
 		if (!await codecPool.ensure(await codecWasmModule())) { return null; }
@@ -1288,7 +1307,7 @@ export async function decodeJpeg2000BlocksParallel(buffer: ArrayBuffer, view?: n
 		// The shares move on to the finishing worker without a copy here.
 		const blob = buffer.slice(0);
 		const shareBuffers = shares.map(share => share.coefficients.buffer);
-		finished = await codecPool.run({ kind: 'jp2-finish', blob, parts: shareBuffers, view }, [blob, ...shareBuffers], 0);
+		finished = await codecPool.run({ kind: 'jp2-finish', blob, parts: shareBuffers, view, dicom }, [blob, ...shareBuffers], 0);
 	} catch (error) {
 		if (isJpeg2000Refusal(error)) { throw error; }
 		console.warn('[StripPool] JPEG 2000 finish failed, decoding in one call:', error);

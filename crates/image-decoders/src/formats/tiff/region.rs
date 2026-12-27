@@ -137,7 +137,7 @@ impl TiffRegionSource {
 pub fn region_decode_supported(plan: &FloatStripPlan) -> bool {
     plan.planar_configuration == 1
         && plan.orientation == 1
-        && plan.bits_per_sample.is_multiple_of(8)
+        && plan.bits_per_sample as usize == plan.sample_bytes() * 8
 }
 
 /// Decode `region` of the page described by `plan`.
@@ -159,7 +159,7 @@ pub fn decode_region(
         .ok_or_else(|| DecodeError::new("Region decode: the region is outside the image"))?;
 
     let channels = plan.channels as usize;
-    let bytes_per_sample = plan.bits_per_sample as usize / 8;
+    let bytes_per_sample = plan.sample_bytes();
     // Check both the packed raster and its eventual Float32 conversion.
     // On wasm32 even a valid full-page request can exceed the address space.
     let overflow = || DecodeError::new("Region decode: raster size overflow");

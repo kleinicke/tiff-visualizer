@@ -619,6 +619,11 @@ pub fn demosaic(
 }
 
 #[wasm_bindgen]
+pub fn jpeg_damage_note(data: &[u8]) -> String {
+    core::jpeg_damage_note(data)
+}
+
+#[wasm_bindgen]
 pub fn decode_jpeg_fast(data: &[u8]) -> Result<JpegResult, JsValue> {
     prepare();
     core::decode_jpeg_fast(data)
@@ -1807,6 +1812,13 @@ pub fn decode_fits_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
         .map_err(js_error)
 }
 
+/// The file inside a gzip stream of one or more members.
+#[wasm_bindgen]
+pub fn gunzip(data: &[u8]) -> Result<Vec<u8>, JsValue> {
+    prepare();
+    core::gunzip(data).map_err(js_error)
+}
+
 /// A FITS cube's plane: `{"indices":{"Axis 3":k,...}}`.
 #[wasm_bindgen]
 pub fn decode_fits_plane(data: &[u8], options_json: &str) -> Result<DecodedArray, JsValue> {
@@ -1847,6 +1859,87 @@ pub fn decode_dicom_fast(data: &[u8], frame_index: u32) -> Result<DecodedArray, 
         .map_err(js_error)
 }
 
+/// A JPEG 2000 frame of a DICOM file to decode in several workers; see
+/// `core::dicom_jpeg2000_frame`.
+#[wasm_bindgen]
+pub struct DicomJpeg2000Frame {
+    inner: core::DicomJpeg2000Frame,
+}
+
+#[wasm_bindgen]
+impl DicomJpeg2000Frame {
+    /// The file up to its Pixel Data. One-shot.
+    pub fn take_header(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.inner.header)
+    }
+
+    /// One-shot.
+    pub fn take_codestream(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.inner.codestream)
+    }
+}
+
+/// `decode_dicom_fast` on a partially read file; see `decode_nd2_ranged`.
+#[wasm_bindgen]
+pub fn decode_dicom_ranged(
+    blob: &[u8],
+    offsets: &[f64],
+    lengths: &[u32],
+    file_size: f64,
+    options_json: &str,
+) -> Result<DecodedArray, JsValue> {
+    prepare();
+    core::decode_dicom_ranged(blob, offsets, lengths, file_size, options_json)
+        .map(Into::into)
+        .map_err(js_error)
+}
+
+/// `dicom_jpeg2000_frame` on a partially read file.
+#[wasm_bindgen]
+pub fn dicom_jpeg2000_frame_ranged(
+    blob: &[u8],
+    offsets: &[f64],
+    lengths: &[u32],
+    file_size: f64,
+    frame_index: u32,
+    min_bytes: usize,
+) -> Result<Option<DicomJpeg2000Frame>, JsValue> {
+    prepare();
+    core::dicom_jpeg2000_frame_ranged(blob, offsets, lengths, file_size, frame_index, min_bytes)
+        .map(|frame| frame.map(|inner| DicomJpeg2000Frame { inner }))
+        .map_err(js_error)
+}
+
+/// Undefined for frames that are not JPEG 2000 or are below `min_bytes`.
+#[wasm_bindgen]
+pub fn dicom_jpeg2000_frame(
+    data: &[u8],
+    frame_index: u32,
+    min_bytes: usize,
+) -> Result<Option<DicomJpeg2000Frame>, JsValue> {
+    prepare();
+    core::dicom_jpeg2000_frame(data, frame_index, min_bytes)
+        .map(|frame| frame.map(|inner| DicomJpeg2000Frame { inner }))
+        .map_err(js_error)
+}
+
+/// Finish such a frame from every worker's share, concatenated in `part`
+/// order; the result equals `decode_dicom_fast`'s. Codec module only.
+#[wasm_bindgen]
+pub fn decode_dicom_from_parts(
+    header: &[u8],
+    codestream: &[u8],
+    frame_index: u32,
+    coefficients: Vec<f32>,
+    part_lengths: &[u32],
+) -> Result<DecodedArray, JsValue> {
+    prepare();
+    let lengths: Vec<usize> = part_lengths.iter().map(|&length| length as usize).collect();
+    core::decode_dicom_from_parts(header, codestream, frame_index, coefficients, &lengths)
+        .map(Into::into)
+        .map_err(js_error)
+}
+
 /// Every data element of a DICOM file as JSON, for the Metadata panel. Runs
 /// only when the panel asks; see `formats/dicom_tags.rs` for the shape.
 #[wasm_bindgen]
@@ -1883,7 +1976,7 @@ pub fn decode_npy_ranged(
 }
 
 #[wasm_bindgen]
-pub fn decode_nifti_ranged(
+pub fn decode_volume_ranged(
     blob: &[u8],
     offsets: &[f64],
     lengths: &[u32],
@@ -1891,7 +1984,7 @@ pub fn decode_nifti_ranged(
     options_json: &str,
 ) -> Result<DecodedArray, JsValue> {
     prepare();
-    core::decode_nifti_ranged(blob, offsets, lengths, file_size, options_json)
+    core::decode_volume_ranged(blob, offsets, lengths, file_size, options_json)
         .map(Into::into)
         .map_err(js_error)
 }
@@ -2057,6 +2150,29 @@ pub fn decode_sdt_fast(data: &[u8], options_json: &str) -> Result<DecodedArray, 
     core::decode_sdt_fast(data, options_json)
         .map(Into::into)
         .map_err(js_error)
+}
+
+/// Views of one SDT file, which keep its last block decompressed.
+#[wasm_bindgen]
+#[derive(Default)]
+pub struct SdtViews {
+    inner: core::SdtViews,
+}
+
+#[wasm_bindgen]
+impl SdtViews {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> SdtViews {
+        prepare();
+        Self::default()
+    }
+
+    pub fn decode(&mut self, data: &[u8], options_json: &str) -> Result<DecodedArray, JsValue> {
+        self.inner
+            .decode(data, options_json)
+            .map(Into::into)
+            .map_err(js_error)
+    }
 }
 
 // --- Parallel decoding, one strip or tile ROW per unit of work -------------
@@ -2582,7 +2698,6 @@ pub fn remote_tiff_page_head(
     values: &[u8],
     window: &[u32],
     counts: &[f64],
-    keep_orientation: bool,
 ) -> Result<Vec<u8>, JsValue> {
     let &[column, row, columns, rows] = window else {
         return Err(JsValue::from_str("Invalid TIFF block window"));
@@ -2593,8 +2708,7 @@ pub fn remote_tiff_page_head(
         columns,
         rows,
     };
-    core::remote_tiff_page_head(header, ifd, values, window, counts, keep_orientation)
-        .map_err(js_error)
+    core::remote_tiff_page_head(header, ifd, values, window, counts).map_err(js_error)
 }
 
 /// A TIFF without pixels describing one page, after the page it reduces when
@@ -2687,17 +2801,22 @@ pub fn decode_sgi_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
 /// Persistent NIfTI source. Take ownership of wasm-bindgen's input allocation
 /// so a raw volume does not need a second full-size copy in linear memory.
 #[wasm_bindgen]
-pub struct NiftiDataset {
-    inner: core::NiftiDataset,
+pub struct VolumeDataset {
+    inner: core::VolumeDataset,
 }
 #[wasm_bindgen]
-impl NiftiDataset {
+impl VolumeDataset {
     #[wasm_bindgen(constructor)]
-    pub fn new(data: Vec<u8>) -> Result<NiftiDataset, JsValue> {
+    pub fn new(data: Vec<u8>) -> Result<VolumeDataset, JsValue> {
         prepare();
         Ok(Self {
-            inner: core::NiftiDataset::new(data).map_err(js_error)?,
+            inner: core::VolumeDataset::new(data).map_err(js_error)?,
         })
+    }
+    /// Unpack up to `length` further bytes of a large compressed volume, of
+    /// which `decode` unpacks only what it needs. False once all are.
+    pub fn unpack_more(&mut self, length: usize) -> Result<bool, JsValue> {
+        self.inner.unpack_more(length).map_err(js_error)
     }
     pub fn decode(&mut self, options_json: &str) -> Result<DecodedArray, JsValue> {
         self.inner

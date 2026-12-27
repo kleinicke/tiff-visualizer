@@ -371,8 +371,9 @@ async function main() {
 			layer({ data: new Uint8Array([...pixel, 255]), width: 1, height: 1, channels: 4, typeMax: 255 }),
 			layer({ kind: 'adjustment', adjustment, width: 1, height: 1, channels: 4, typeMax: 255 }),
 		], 1, 1).data;
-		assert.ok(apply([64, 64, 64], { type: 'brightness/contrast', brightness: 10, contrast: 0 })[0] > 88);
-		assert.ok(approx(apply([64, 64, 64], { type: 'exposure', exposure: 1, offset: 0, gamma: 1 })[0], 128, 0.01));
+		// The values against Photoshop are in psd-adjustments-test.js.
+		assert.ok(apply([64, 64, 64], { type: 'brightness/contrast', brightness: 10, contrast: 0 })[0] > 66);
+		assert.ok(approx(apply([64, 64, 64], { type: 'exposure', exposure: 1, offset: 0, gamma: 1 })[0], 64 * 2 ** (1 / 2.2), 0.01), 'exposure works in linear light');
 		assert.deepStrictEqual(Array.from(apply([10, 20, 30], { type: 'invert' })), [245, 235, 225, 255]);
 		const mixed = apply([10, 20, 30], { type: 'channel mixer', red: { blue: 100 }, green: { green: 100 }, blue: { red: 100 } });
 		assert.deepStrictEqual(Array.from(mixed), [30, 20, 10, 255]);
@@ -544,6 +545,10 @@ async function main() {
 		assert.deepStrictEqual(Array.from(composite([base, group], 2, 1).data), expected, 'an empty group draws nothing');
 		assert.deepStrictEqual(Array.from(composite([base, group, hiddenChild], 2, 1).data), expected, 'a group of hidden layers draws nothing');
 		assert.deepStrictEqual(Array.from(composite([base, group, hiddenChild, clipped], 2, 1).data), expected, 'layers clipped to an empty group draw nothing');
+		const hiddenBase = [layer({ ...hiddenChild, id: 'hidden-base' }), layer({ ...hiddenChild, id: 'visible-clip', visible: true, clipped: true })];
+		assert.deepStrictEqual(Array.from(composite([base, group, ...hiddenBase], 2, 1).data), expected, 'layers clipped to a hidden layer in a group draw nothing');
+		const gray = layer({ id: 'small-gray', data: new Uint8Array([90]), width: 1, height: 1, channels: 1, typeMax: 255 });
+		assert.deepStrictEqual(Array.from(composite([base, gray, layer({ ...clipped, id: 'hidden-clip', visible: false })], 2, 1).data.slice(4)), expected.slice(4), 'a hidden clipped layer does not change what its base covers');
 		console.log('✅ Empty and all-hidden groups leave the stack below untouched');
 	}
 
@@ -568,8 +573,28 @@ async function main() {
 		const adjusted = composite([base, group({}), layer({ id: 'pt-adjust', kind: 'adjustment', adjustment: invert, parentId: 'pt-group', width: 1, height: 1, channels: 4 })], 4, 2);
 		const adjustedFlat = composite([base, layer({ id: 'pt-adjust', kind: 'adjustment', adjustment: invert, width: 1, height: 1, channels: 4 })], 4, 2);
 		assert.deepStrictEqual(Array.from(adjusted.data), Array.from(adjustedFlat.data), 'adjustments in a pass-through group reach the layers below');
-		// Partial opacity, a changed blend mode, hidden groups and clipping keep the isolated surface.
-		for (const props of [{ opacity: 0.5 }, { blendMode: 'screen' }, { visible: false }]) {
+		// An edit changes the layer in place; its moved copy must follow.
+		const edited = shade({ parentId: 'pt-group' }), editedStack = [base, group({}), edited];
+		composite(editedStack, 4, 2);
+		edited.blendMode = 'normal'; edited.opacity = 0.25;
+		assert.deepStrictEqual(Array.from(composite(editedStack, 4, 2).data), Array.from(composite([base, shade({ blendMode: 'normal', opacity: 0.25 })], 4, 2).data), 'edits reach layers in a pass-through group');
+		// Partial opacity and a mask mix the finished group with what lies below it.
+		const gray = value => ({ data: Uint8Array.from({ length: 8 }, (_, i) => value(i)), width: 4, height: 2, channels: 1, typeMax: 255 });
+		const half = composite([base, group({ opacity: 0.5 }), shade({ parentId: 'pt-group' })], 4, 2);
+		const halfFlat = composite([base, shade({ opacity: 0.5 })], 4, 2);
+		half.data.forEach((value, i) => assert.ok(approx(value, halfFlat.data[i], 1e-3), 'the opacity of a group around one layer is that of the layer'));
+		const adjustment = props => layer({ id: 'pt-adjust', kind: 'adjustment', adjustment: invert, width: 1, height: 1, channels: 4, ...props });
+		const mask = gray(i => i * 36);
+		const masked = composite([base, group({ opacity: 0.5, rasterMask: mask }), adjustment({ parentId: 'pt-group' })], 4, 2);
+		const maskedFlat = composite([base, adjustment({ opacity: 0.5, rasterMask: mask })], 4, 2);
+		masked.data.forEach((value, i) => assert.ok(approx(value, maskedFlat.data[i], 1e-3), 'a mask limits the adjustments in a group'));
+		const inner = composite([base, group({ opacity: 0.5, offsetX: 1 }), group({ id: 'pt-inner', parentId: 'pt-group', opacity: 0.5 }), shade({ parentId: 'pt-inner', offsetX: 0 })], 4, 2);
+		const innerFlat = composite([base, shade({ opacity: 0.25 })], 4, 2);
+		inner.data.forEach((value, i) => assert.ok(approx(value, innerFlat.data[i], 1e-3), 'nested groups mix one after the other'));
+		const normalOnly = [base, group({ opacity: 0.5 }), shade({ parentId: 'pt-group', blendMode: 'normal' })];
+		assert.ok(!resolvePassThroughGroups(normalOnly).some(item => item.mixesBackdrop), 'Normal layers alone need no backdrop');
+		// A changed blend mode, hidden groups and clipping keep the isolated surface.
+		for (const props of [{ blendMode: 'screen' }, { visible: false }]) {
 			const stack = [base, group(props), shade({ parentId: 'pt-group' })];
 			assert.ok(resolvePassThroughGroups(stack).some(item => item.id === 'pt-group'), `kept isolated for ${JSON.stringify(props)}`);
 		}
