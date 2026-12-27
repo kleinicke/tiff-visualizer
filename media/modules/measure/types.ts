@@ -141,7 +141,9 @@ export interface Calibration {
 	pixelDepth?: number;
 	unit: string;
 	/** Where these numbers came from, shown in the panel and exported. */
-	origin: 'none' | 'tiff-resolution' | 'ome' | 'dicom' | 'dicom-detector' | 'dicom-scanned' | 'czi' | 'nd2' | 'lif' | 'nifti' | 'manual' | 'imported';
+	origin: 'none' | 'tiff-resolution' | 'ome' | 'dicom' | 'dicom-detector' | 'dicom-scanned' | 'czi' | 'nd2' | 'lif' | 'volume' | 'manual' | 'imported';
+	/** The file format's name, for a `volume` origin. */
+	format?: string;
 }
 
 export const UNCALIBRATED: Calibration = {

@@ -84,12 +84,15 @@ filter layers, and GIMP 3 XCF layer effects are approximated. PSD cached raster
 and group layers, ORA layers, Krita paint layers and common XCF rasters compose
 properly.
 
-Layers keep their blend mode when it is Normal, Multiply, Screen, Overlay,
-Darken, Lighten, Difference or Exclusion. Any other document mode (dodge, burn,
-the light modes, Divide, Subtract, Hue/Color and the like) renders as Normal and
-is badged approximated, with the mode named in the warnings.
-Exporting keeps such a mode where the target format has it, and names it
-otherwise.
+All of Photoshop's blend modes except Dissolve are drawn as Photoshop draws
+them, and so are the same modes in GIMP, Krita and OpenRaster files. Dissolve
+and modes that only Krita or GIMP has render as Normal. GIMP's variants of Hue,
+Saturation, Color, Luminosity and Soft Light use the nearest of these modes.
+Both cases are badged approximated, with the mode named in the warnings.
+**Subtract (Photoshop)** and **Divide (Photoshop)** stay within the image's
+range. The plain Subtract and Divide are the viewer's own arithmetic, which
+keeps negative and large results.
+Exporting keeps a mode where the target format has it, and names it otherwise.
 
 A Photoshop file saved without "Maximize Compatibility", or a Krita or
 OpenRaster file without a merged image, has no finished picture inside. The
@@ -103,12 +106,14 @@ open.
 Pass-through groups (Photoshop's and GIMP's default group mode, Krita's
 pass-through toggle, and OpenRaster stacks without `isolation="isolate"`) let
 their layers' blend modes and adjustments act on everything below the group, as
-the source application does. A pass-through group with partial opacity or a
-group mask is still approximated by an isolated group and carries the badge.
+the source application does. The opacity and mask of a pass-through group mix
+that result with what lies below. Krita instead gives the opacity to every
+layer in the group and ignores the mask, and so does the viewer for its files.
 Exports keep the pass-through mode.
 
 GIMP 2.10 and later layer modes (Normal, Multiply, Screen, Overlay, Difference,
-Darken only, Lighten only, Exclusion) keep their blend. GIMP composites them in
+Darken only, Lighten only, Exclusion, Addition, Subtract, Divide) keep their
+blend. GIMP composites them in
 linear light, which this viewer does not reproduce, so they are badged
 **approximated**, except Normal layers with hard-edged opaque pixels, which
 match exactly. Legacy modes match GIMP.

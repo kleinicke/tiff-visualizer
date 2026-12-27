@@ -58,7 +58,7 @@ export interface ScientificArrayProcessorConfig {
 	 * `<ranged>-ranged` format: only the parts of the file a plane needs are
 	 * read. Falls back to reading the file whole when ranges are unavailable.
 	 */
-	ranged?: 'nd2' | 'lif' | 'fits' | 'netcdf';
+	ranged?: 'nd2' | 'lif' | 'fits' | 'netcdf' | 'dicom';
 	/**
 	 * Let several workers share a large JPEG 2000 frame. DICOM only: the
 	 * decode worker hands such a frame over instead of decoding it alone.
@@ -131,7 +131,7 @@ export class ScientificArrayProcessor extends PfmProcessor {
           display: this._lastRaw ? { channels: this._lastRaw.channels, isFloat: true, inverted: !!this._displayMirror(this.numericDomain.typeMin, this.numericDomain.typeMax) } : undefined,
           ...(this._labels ? { labels: imageRaster({ ...this._lastRaw!, data: this._labels, channels: 1 }, { isFloat: false, typeMax: 65535, sourceNumericType: 'uint16' }) } : {}),
           raster: imageRaster(this._lastRaw && { ...this._lastRaw, data: this._labels ? this._lastRaw.data : this._lastRaw.exactData ?? this._lastRaw.data }, { isFloat: true, typeMax: this.numericDomain.typeMax, sourceNumericType: this.numericDomain.sourceNumericType }),
-          readPixel: (x, y, width, height) => this.getColorAtPixel(x, y, width, height), pixelDisplay: 'float' };
+          readPixel: (x, y, width, height) => this.getColorAtPixel(x, y, width, height), pixelDisplay: 'float', cfaPattern: this.metadata.cfaPattern };
   }
 
 	config: ScientificArrayProcessorConfig;
@@ -203,7 +203,7 @@ export class ScientificArrayProcessor extends PfmProcessor {
 	async load(src: string, decodeOptions: Record<string, any> = {}) {
 		const decoded = await this._decodePlane(src, decodeOptions);
 		this._loadedSrc = src;
-		return this._adoptDecoded(decoded);
+		return this.finishLoad(decoded, decodeOptions);
 	}
 
 	/**
@@ -238,6 +238,27 @@ export class ScientificArrayProcessor extends PfmProcessor {
 			const decoded = await this._loadRanged(src, decodeOptions);
 			if (decoded) { return decoded; }
 		}
+		return this._decodeWhole(src, decodeOptions, signal);
+	}
+
+	/** Show what `load` decoded. A subclass may read more of the picture first. */
+	protected async finishLoad(decoded: ScientificDecodedImage, _decodeOptions: Record<string, any>) {
+		return this._adoptDecoded(decoded);
+	}
+
+	/** Decode the loaded file with other options, reading it as `load` did. Keeps nothing. */
+	protected async decodeAgain(decodeOptions: Record<string, any>, signal?: AbortSignal): Promise<ScientificDecodedImage> {
+		return this._rangedFile && this.decodeWorker
+			? this._rangedFile.decode(this.decodeWorker, this.config.ranged!, decodeOptions, signal, false)
+			: this._decodeWhole(this._loadedSrc, decodeOptions, signal);
+	}
+
+	/** Decode on several workers, leaving `buffer` as it is, or null to use one. */
+	protected async decodeInParts(_buffer: ArrayBuffer, _decodeOptions: Record<string, any>, _signal?: AbortSignal): Promise<ScientificDecodedImage | null> {
+		return null;
+	}
+
+	private async _decodeWhole(src: string, decodeOptions: Record<string, any>, signal?: AbortSignal): Promise<ScientificDecodedImage> {
 		// When the worker still holds this file, send no bytes at all: refetching
 		// a large stack per plane costs far more than the decode does. On a miss
 		// the worker fails the request and decodeWithFallback refetches.
@@ -249,6 +270,11 @@ export class ScientificArrayProcessor extends PfmProcessor {
 			? new ArrayBuffer(0)
 			: await DecodeWorkerClient.fetchArrayBuffer(src, signal, this.config.workerFormat);
 		if (signal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
+		const split = reuseWorkerSource ? null : await this.decodeInParts(buffer, decodeOptions, signal);
+		if (split) {
+			this._workerCachedSource = '';
+			return split;
+		}
 		const options = cacheKey ? { ...decodeOptions, sourceCacheKey: cacheKey } : decodeOptions;
 		const decode = (bytes: ArrayBuffer, extra: Record<string, any> = {}) => DecodeWorkerClient.decodeWithFallback(
 			this.decodeWorker,
@@ -289,14 +315,19 @@ export class ScientificArrayProcessor extends PfmProcessor {
 			this._rangedTried = src;
 			// A file the host already sends whole needs no reads of its own.
 			this._rangedFile = this.config.ranged === 'nd2' || this.config.ranged === 'lif' ? await RangedFile.open(src, signal)
-				: isSourceOffered(src) ? null : await RangedFile.openDataset(src, signal);
+				: isSourceOffered(src) ? null : await (this.config.ranged === 'dicom' ? RangedFile.openDicom(src, signal) : RangedFile.openDataset(src, signal));
 		}
 		const file = this._rangedFile;
 		if (!file) { return null; }
 		const started = performance.now();
 		const readBefore = file.bytesRead;
 		try {
-			const decoded = await file.decode(worker, this.config.ranged!, decodeOptions, signal);
+			const decode = (extra: Record<string, any> = {}) => file.decode(worker, this.config.ranged!, { ...decodeOptions, ...extra }, signal);
+			let decoded = await decode(this.config.sharesJpeg2000 ? { jpeg2000SharesMinBytes: minParallelJpeg2000Bytes() } : {});
+			if (decoded.jpeg2000Frame) {
+				decoded = await decodeJpeg2000Frame(decoded.jpeg2000Frame) ?? await decode();
+				signal?.throwIfAborted();
+			}
 			PerfTrace.detail(`${this.config.ranged}-ranged-read+decode`, performance.now() - started);
 			PerfTrace.note(`${this.config.ranged}-ranged-bytes`, `${((file.bytesRead - readBefore) / 1048576).toFixed(1)}MB of ${(file.size / 1048576).toFixed(0)}MB in ${file.lastRoundTrips} reads`);
 			this._workerCachedSource = '';

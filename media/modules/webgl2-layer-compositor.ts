@@ -1,8 +1,9 @@
 "use strict";
 
 import type { ImageSettings } from './settings-manager.js';
+import { LABEL_COLORMAP } from './colormap-choices.js';
 import { adjustmentTables, adjustmentTableSize, directAdjustment, gradientTables } from './layer-adjustment-math.js';
-import { compositeRegion, type Layer, type LayerAdjustment } from './layer-compositor.js';
+import { compositeRegion, DOCUMENT_MODE_NUMBERS, resolvePassThroughGroups, type Layer, type LayerAdjustment } from './layer-compositor.js';
 import { getColormapLut } from './colormaps.js';
 
 type SupportedPixels =
@@ -31,14 +32,7 @@ type IsolatedStackCacheEntry = {
 };
 
 const GPU_BLEND_MODES = new Map<string, number>([
-	['normal', 0],
-	['multiply', 1],
-	['screen', 2],
-	['overlay', 3],
-	['darken', 4],
-	['lighten', 5],
-	['difference', 6],
-	['exclusion', 7],
+	...DOCUMENT_MODE_NUMBERS,
 	['add', 8],
 	['subtract', 9],
 	['raw-difference', 10],
@@ -48,6 +42,8 @@ const GPU_BLEND_MODES = new Map<string, number>([
 	['max', 14],
 	['average', 15],
 	['mask', 16],
+	// Not a layer's mode: how a `mixesBackdrop` group returns to the stack.
+	['mix', 35],
 ]);
 
 /**
@@ -171,7 +167,7 @@ export class WebGL2LayerCompositor {
 			if (width > maximumTextureSize || height > maximumTextureSize) {
 				throw new Error(`document surface ${width}×${height} exceeds MAX_TEXTURE_SIZE ${maximumTextureSize}`);
 			}
-			const renderLayers = this.foldGroupOffsets(layers);
+			const renderLayers = this.foldGroupOffsets(resolvePassThroughGroups(layers));
 			this.pruneTextureCache(new Set(
 				renderLayers.flatMap(layer => [
 					...(layer.data && this.isSupportedPixels(layer.data) ? [layer.data as object] : []),
@@ -293,12 +289,16 @@ export class WebGL2LayerCompositor {
 		});
 	}
 
-	private drawStack(layers: Layer[], parentId: string | undefined, scale: number, depth: number, ancestors: Set<string>): number {
+	private drawStack(layers: Layer[], parentId: string | undefined, scale: number, depth: number, ancestors: Set<string>, below?: number): number {
 		const first = depth * 2, second = first + 1;
 		// Every destination pass covers the complete surface; only the initial
 		// transparent "below" surface must be cleared.
 		this.clearSurface(first);
 		let previous = first;
+		if (below !== undefined) {
+			this.drawSurfaceLayer((this.outputTextures as WebGLTexture[])[below], first, second, 1, 'normal');
+			previous = second;
+		}
 		const siblings = layers.filter(layer => (layer.parentId || undefined) === parentId);
 		for (let index = 0; index < siblings.length;) {
 			const layer = siblings[index];
@@ -310,8 +310,14 @@ export class WebGL2LayerCompositor {
 				const id = layer.id || '';
 				if (!id || ancestors.has(id)) { index = end; continue; }
 				const nextAncestors = new Set(ancestors); nextAncestors.add(id);
-				const childSurface = this.drawStack(layers, id, scale, depth + 1, nextAncestors);
-				previous = this.drawIsolatedSurfaceStack(layer, effects, childSurface, scale, previous);
+				const childSurface = this.drawStack(layers, id, scale, depth + 1, nextAncestors, layer.mixesBackdrop ? previous : undefined);
+				if (layer.mixesBackdrop) {
+					const destination = previous === first ? second : first;
+					this.drawSurfaceLayer((this.outputTextures as WebGLTexture[])[childSurface], previous, destination, layer.opacity ?? 1, 'mix', 0, 0, layer, scale);
+					previous = destination;
+				} else {
+					previous = this.drawIsolatedSurfaceStack(layer, effects, childSurface, scale, previous);
+				}
 			} else if (layer.data) {
 				if (effects.length) {
 					previous = this.drawIsolatedStack(layer, effects, scale, previous);
@@ -691,6 +697,7 @@ export class WebGL2LayerCompositor {
 			blendMode: layer.blendMode || 'normal',
 			visible: layer.visible !== false,
 			clipped: !!layer.clipped,
+			mixesBackdrop: !!layer.mixesBackdrop,
 			maskCondition: layer.maskCondition,
 			rasterMask: layer.rasterMask ? {
 				data: this.objectId(layer.rasterMask.data as object),
@@ -1181,6 +1188,7 @@ export class WebGL2LayerCompositor {
 		gl.uniform1f(gl.getUniformLocation(program, 'u_exposure'), settings.brightness?.offset ?? 0);
 		gl.uniform3f(gl.getUniformLocation(program, 'u_nanColor'), nanColor.r / 255, nanColor.g / 255, nanColor.b / 255);
 		gl.uniform1i(gl.getUniformLocation(program, 'u_useDisplayColormap'), this.colormapName !== 'none' && !!this.colormapTexture ? 1 : 0);
+		gl.uniform1i(gl.getUniformLocation(program, 'u_labels'), colormapName === LABEL_COLORMAP && !!this.colormapTexture ? 1 : 0);
 		gl.uniform1i(gl.getUniformLocation(program, 'u_rgb24'), rgb24 ? 1 : 0);
 		gl.uniform1f(gl.getUniformLocation(program, 'u_rgb24Maximum'), outputTypeMax);
 		gl.uniform1f(gl.getUniformLocation(program, 'u_rgb24Divisor'), outputTypeMax > 255 ? 257 : 1);
@@ -1269,6 +1277,22 @@ export class WebGL2LayerCompositor {
 	}
 }
 
+/** Shared by the blend and the adjustment shader. */
+const DOCUMENT_COLOR_SHADER = `// The luminosity of Photoshop and of the PDF blend modes, on encoded values.
+float documentLuminosity(vec3 color) {
+	return dot(color, vec3(0.3, 0.59, 0.11));
+}
+// A color moved to a luminosity, desaturated as far as it leaves the range.
+vec3 withLuminosity(vec3 color, float luminosity) {
+	vec3 shifted = color + vec3(luminosity - documentLuminosity(color));
+	float low = min(shifted.r, min(shifted.g, shifted.b)), high = max(shifted.r, max(shifted.g, shifted.b));
+	float scale = 1.0;
+	if (low < 0.0) { scale = min(scale, luminosity / (luminosity - low)); }
+	if (high > 1.0) { scale = min(scale, (1.0 - luminosity) / (high - luminosity)); }
+	return vec3(luminosity) + (shifted - vec3(luminosity)) * scale;
+}
+`;
+
 const VERTEX_SHADER = `#version 300 es
 layout(location = 0) in vec2 a_position;
 void main() { gl_Position = vec4(a_position, 0.0, 1.0); }`;
@@ -1341,6 +1365,37 @@ float maskFactor(ivec2 outputPixel, int logicalY) {
 	float factor = isinf(value.r) || isnan(value.r) ? 0.0 : clamp(value.r * u_maskValueScale, 0.0, 1.0);
 	return u_maskInvert == 1 ? 1.0 - factor : factor;
 }
+${DOCUMENT_COLOR_SHADER}// One channel of the modes that divide or work by halves: blendUnitValue in layer-compositor.ts.
+float blendUnit(float b, float s) {
+	switch (u_blendMode) {
+		case 17: return b >= 1.0 ? 1.0 : s <= 0.0 ? 0.0 : 1.0 - min(1.0, (1.0 - b) / s);
+		case 18: return max(0.0, b + s - 1.0);
+		case 20: return b <= 0.0 ? 0.0 : s >= 1.0 ? 1.0 : min(1.0, b / (1.0 - s));
+		case 21: return min(1.0, b + s);
+		case 23: {
+			if (s <= 0.5) { return b - (1.0 - 2.0 * s) * b * (1.0 - b); }
+			float lifted = b <= 0.25 ? ((16.0 * b - 12.0) * b + 4.0) * b : sqrt(b);
+			return b + (2.0 * s - 1.0) * (lifted - b);
+		}
+		case 24: return s <= 0.5 ? 2.0 * b * s : 1.0 - 2.0 * (1.0 - b) * (1.0 - s);
+		case 25:
+			if (s <= 0.0) { return 0.0; }
+			if (s >= 1.0) { return 1.0; }
+			return s <= 0.5 ? 1.0 - min(1.0, (1.0 - b) / (2.0 * s)) : min(1.0, b / (2.0 * (1.0 - s)));
+		case 26: return clamp(b + 2.0 * s - 1.0, 0.0, 1.0);
+		case 27: return s <= 0.5 ? min(b, 2.0 * s) : max(b, 2.0 * s - 1.0);
+		case 28: return b + s > 1.0 + 1e-5 || (b + s >= 1.0 - 1e-5 && b > 0.5) ? 1.0 : 0.0;
+		case 29: return max(0.0, b - s);
+		case 30: return s <= 0.0 ? (b <= 0.0 ? 0.0 : 1.0) : min(1.0, b / s);
+	}
+	return s;
+}
+float saturationOf(vec3 color) { return max(color.r, max(color.g, color.b)) - min(color.r, min(color.g, color.b)); }
+// A color with its spread of channels set, darkest channel at zero.
+vec3 withSaturation(vec3 color, float saturation) {
+	float low = min(color.r, min(color.g, color.b)), spread = saturationOf(color);
+	return spread > 0.0 ? (color - vec3(low)) * (saturation / spread) : vec3(0.0);
+}
 vec3 blendValue(vec3 below, vec3 source) {
 	if (u_blendMode == 1) { return below * source; }
 	if (u_blendMode == 2) { return vec3(1.0) - (vec3(1.0) - below) * (vec3(1.0) - source); }
@@ -1365,6 +1420,13 @@ vec3 blendValue(vec3 below, vec3 source) {
 	if (u_blendMode == 13) { return min(below, source); }
 	if (u_blendMode == 14) { return max(below, source); }
 	if (u_blendMode == 15) { return (below + source) * 0.5; }
+	if (u_blendMode == 19) { return documentLuminosity(source) < documentLuminosity(below) ? source : below; }
+	if (u_blendMode == 22) { return documentLuminosity(source) > documentLuminosity(below) ? source : below; }
+	if (u_blendMode == 31) { return withLuminosity(withSaturation(source, saturationOf(below)), documentLuminosity(below)); }
+	if (u_blendMode == 32) { return withLuminosity(withSaturation(below, saturationOf(source)), documentLuminosity(below)); }
+	if (u_blendMode == 33) { return withLuminosity(source, documentLuminosity(below)); }
+	if (u_blendMode == 34) { return withLuminosity(below, documentLuminosity(source)); }
+	if (u_blendMode >= 17) { return vec3(blendUnit(below.r, source.r), blendUnit(below.g, source.g), blendUnit(below.b, source.b)); }
 	return source;
 }
 bool keepMask(float value) {
@@ -1399,6 +1461,14 @@ void main() {
 		return;
 	}
 	if (isnan(source.a) || isinf(source.a)) { outColor = vec4(vec3(nanValue()), 1.0); return; }
+	if (u_blendMode == 35) {
+		// mixPassThrough in layer-compositor.ts.
+		float amount = clamp(u_opacity * maskFactor(outputPixel, logicalY), 0.0, 1.0);
+		float kept = below.a * (1.0 - amount), added = source.a * amount, alpha = kept + added;
+		vec3 total = (kept > 0.0 ? below.rgb * kept : vec3(0.0)) + (added > 0.0 ? source.rgb * added : vec3(0.0));
+		outColor = alpha > 0.0 ? vec4(total / alpha, alpha) : vec4(0.0);
+		return;
+	}
 	float clipAlpha = u_hasClip == 1 ? texelFetch(u_clipSurface, outputPixel, 0).a : 1.0;
 	float sourceAlpha = clamp(source.a * u_opacity * maskFactor(outputPixel, logicalY) * clipAlpha, 0.0, 1.0);
 	if (sourceAlpha <= 0.0) { outColor = below; return; }
@@ -1500,20 +1570,7 @@ vec3 hslToRgb(vec3 hsl) {
 float luminance(vec3 color) {
 	return dot(color, vec3(0.2126, 0.7152, 0.0722));
 }
-// The luminosity of Photoshop and of the PDF blend modes, on encoded values.
-float documentLuminosity(vec3 color) {
-	return dot(color, vec3(0.3, 0.59, 0.11));
-}
-// A color moved to a luminosity, desaturated as far as it leaves the range.
-vec3 withLuminosity(vec3 color, float luminosity) {
-	vec3 shifted = color + vec3(luminosity - documentLuminosity(color));
-	float low = min(shifted.r, min(shifted.g, shifted.b)), high = max(shifted.r, max(shifted.g, shifted.b));
-	float scale = 1.0;
-	if (low < 0.0) { scale = min(scale, luminosity / (luminosity - low)); }
-	if (high > 1.0) { scale = min(scale, (1.0 - luminosity) / (high - luminosity)); }
-	return vec3(luminosity) + (shifted - vec3(luminosity)) * scale;
-}
-// The hue, saturation and lightness steps of Hue::apply in exact.rs.
+${DOCUMENT_COLOR_SHADER}// The hue, saturation and lightness steps of Hue::apply in exact.rs.
 vec3 saturated(vec3 hsl, float amount) {
 	return vec3(hsl.x, clamp(amount > 0.0 ? hsl.y / (1.0 - amount + 0.01) : hsl.y * (1.0 + amount), 0.0, 1.0), hsl.z);
 }
@@ -1668,12 +1725,18 @@ uniform float u_gammaOut;
 uniform float u_exposure;
 uniform vec3 u_nanColor;
 uniform int u_useDisplayColormap;
+uniform int u_labels;
 uniform int u_rgb24;
 uniform float u_rgb24Maximum;
 uniform float u_rgb24Divisor;
 uniform float u_rgb24Min;
 uniform float u_rgb24InverseRange;
 out vec4 outColor;
+// As labelColorIndex in colormaps.ts.
+int labelIndex(float value) {
+	int label = int(floor(abs(value) + 0.5));
+	return label == 0 ? 0 : (label - 1) % 255 + 1;
+}
 void main() {
 	ivec2 outputPixel = ivec2(gl_FragCoord.xy);
 	ivec2 compositePixel = outputPixel;
@@ -1689,6 +1752,10 @@ void main() {
 		gray *= exp2(u_exposure);
 		gray = pow(max(gray, 0.0), 1.0 / max(0.0001, u_gammaOut));
 		outColor = vec4(vec3(clamp(gray, 0.0, 1.0)), value.a);
+		return;
+	}
+	if (u_labels == 1) {
+		outColor = vec4(texelFetch(u_displayColormap, ivec2(labelIndex(value.r * u_rgb24Maximum), 0), 0).rgb, value.a);
 		return;
 	}
 	vec3 normalized = clamp((value.rgb - vec3(u_min)) * u_inverseRange, 0.0, 1.0);

@@ -1,4 +1,4 @@
-/** What the metadata panel lists about a NumPy array or a NIfTI volume beyond its pixels. */
+/** What the metadata panel lists about a NumPy array or a volume beyond its pixels. */
 
 const MAX_LISTED_ARRAYS = 100;
 const DIRECTIONS: Record<string, string> = {
@@ -32,7 +32,7 @@ export function arrayFacts(metadata: Record<string, any> | null | undefined): Re
 		if (arrays.length > MAX_LISTED_ARRAYS) { add('More members', String(arrays.length - MAX_LISTED_ARRAYS)); }
 	}
 
-	// NIfTI
+	// NIfTI, NRRD, MetaImage and MRC
 	if (Array.isArray(metadata.spacing) && metadata.spacing.length) {
 		const unit = metadata.spatialUnit && metadata.spatialUnit !== 'unknown' ? ` ${metadata.spatialUnit}` : '';
 		add('Voxel Size', metadata.spacing.slice(0, 3).map(number).join(' × ') + unit);
@@ -50,6 +50,11 @@ export function arrayFacts(metadata: Record<string, any> | null | undefined): Re
 	if (metadata.slope !== undefined) { add('Scaling', `stored value × ${number(metadata.slope)} + ${number(metadata.intercept)}`); }
 	if (Array.isArray(metadata.displayRange)) { add('Suggested Display Range', metadata.displayRange.map(number).join(' to ')); }
 	add('Intent', [metadata.intent ?? (metadata.intentCode !== undefined ? `code ${metadata.intentCode}` : ''), metadata.intentName].filter(Boolean).join(', '));
+	add('Stored Axes', metadata.storedAxes);
+	add('Extended Header', metadata.extendedHeader);
 	add('Description', metadata.description);
+	const header = Object.entries(metadata.header ?? {});
+	for (const [key, value] of header.slice(0, MAX_LISTED_ARRAYS)) { add(`Header “${key}”`, value); }
+	if (header.length > MAX_LISTED_ARRAYS) { add('More Header Fields', String(header.length - MAX_LISTED_ARRAYS)); }
 	return facts;
 }

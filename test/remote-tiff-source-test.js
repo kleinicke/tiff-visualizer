@@ -68,7 +68,9 @@ async function main() {
    const file=new Uint8Array(source);let regions=0;
    const tiff=await RangedTiff.open(new TiffRangeSource('https://test.invalid/file',undefined,[]),wasm);
    assert.equal(tiff.chainLength,JSON.parse(wasm.tiff_page_directory(file)).length,name+': pages');
-   assert.deepEqual(tiff.pageDirectory.slice(0,tiff.chainLength),parsePageDirectory(wasm.tiff_page_directory(file)),name+': page kinds');
+   // The complete file lists pages as stored; a turned page is compared with its samples below.
+   const upright=({width,height,blockWidth,blockHeight,...entry})=>({...entry,sides:[width,height].sort(),block:[blockWidth,blockHeight].sort()});
+   assert.deepEqual(tiff.pageDirectory.slice(0,tiff.chainLength).map(upright),parsePageDirectory(wasm.tiff_page_directory(file)).map(upright),name+': page kinds');
    for(let page=0;page<Math.min(8,tiff.chainLength);page++) {
     let expected;try{expected=decode(file,page);}catch{continue;}
     const {width,height,kind}=tiff.pageDirectory[page];
@@ -80,9 +82,8 @@ async function main() {
     assert.deepEqual(plain(about.allTagsJson),plain(local.all_tags_json),`${name}, page ${page}: tags`);
     if(page===0||kind==='overview'&&tiff.pageDirectory[page].parent===0)assert.equal(about.omeXml||'',local.ome_xml||'',name+': OME');
     local.free();
-    if(expected.width!==width||expected.height!==height||width*height>4e6)continue;
-    const oriented=JSON.parse(about.allTagsJson).some(tag=>tag.tag===274&&tag.value!=='1');
-    if(oriented)continue;
+    assert.deepEqual([width,height],[expected.width,expected.height],`${name}, page ${page}: size`);
+    if(width*height>4e6)continue;
     for(const [px,py] of [[0,0],[0.45,0.55],[1,1]]) {
      const w=Math.min(37,width),h=Math.min(29,height),x=Math.floor(px*(width-w)),y=Math.floor(py*(height-h));
      const part=await tiff.read(page,{x,y,width:w,height:h});

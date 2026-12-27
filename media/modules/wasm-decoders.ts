@@ -250,7 +250,8 @@ function assembleCached<T extends Float32Array | Uint8Array | Uint16Array>(
 ) {
 	const cached = !!options?.sourceCacheKey;
 	const metadata = cached ? JSON.parse(result.metadata_json) : null;
-	const steps = metadata?.selectors?.length > 0 || metadata?.variables?.length > 1;
+	// `imageSize`: a picture too large to decode whole, read region by region.
+	const steps = metadata?.selectors?.length > 0 || metadata?.variables?.length > 1 || !!metadata?.imageSize;
 	const decoded = assembleDecoded<T>(result, format, context, startedAt, true, steps ? undefined : buffer);
 	return cached && !steps ? { ...decoded, sourceRetained: false } : decoded;
 }
@@ -771,7 +772,7 @@ export function decodeNumpySelectedWithWasm(
 ) {
     const startedAt = performance.now();
     return assembleDecoded<Float32Array | Uint8Array | Uint16Array>(
-        decode(JSON.stringify(options)), options.niftiDataset ? 'nifti' : 'npy', context, startedAt);
+        decode(JSON.stringify(options)), options.volumeFormat ? 'volume' : 'npy', context, startedAt);
 }
 
 /** Copy the owned samples out once and release the small WASM result too. */

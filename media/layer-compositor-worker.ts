@@ -1,6 +1,6 @@
 "use strict";
 
-import { composite, compositeRegion, type CompositeResult, type Layer, type LayerAdjustment } from './modules/layer-compositor.js';
+import { composite, compositeRegion, DOCUMENT_MODE_NUMBERS, mixPassThrough, type CompositeResult, type Layer, type LayerAdjustment } from './modules/layer-compositor.js';
 import { adjustmentTables, adjustmentTableSize, directAdjustment, packHueAdjustment, prepareHueAdjustment } from './modules/layer-adjustment-math.js';
 import initTiffWasm, { RgbaLayerCompositor } from './wasm/tiff-wasm.js';
 
@@ -22,8 +22,7 @@ const rustMaskFloatCache = new WeakMap<object, Float32Array>();
 let rustCompositorReady = false;
 
 const RUST_BLEND_MODES = new Map<string, number>([
-	['normal', 0], ['multiply', 1], ['screen', 2], ['overlay', 3],
-	['darken', 4], ['lighten', 5], ['difference', 6], ['exclusion', 7],
+	...DOCUMENT_MODE_NUMBERS,
 	['add', 8], ['subtract', 9], ['raw-difference', 10], ['raw-multiply', 11],
 	['divide', 12], ['min', 13], ['max', 14], ['average', 15], ['mask', 16],
 ]);
@@ -217,10 +216,17 @@ function rustAdjustedLayerSurface(base: Layer, effects: Layer[], width: number, 
 
 function rustCompositeStack(
 	layers: Layer[], width: number, height: number, typeMax: number,
-	parentId: string | undefined, ancestors: Set<string>, forceRgba = false,
+	parentId: string | undefined, ancestors: Set<string>, forceRgba = false, below?: Float32Array,
 ): CompositeResult {
 	let compositor: any = new RgbaLayerCompositor(width, height, typeMax);
+	/** Go on with a finished surface as the lowest layer. */
+	const restart = (surface: Float32Array) => {
+		compositor.free();
+		compositor = new RgbaLayerCompositor(width, height, typeMax);
+		compositor.begin_isolated_f32(surface, width, height, typeMax, 0, 0);
+	};
 	try {
+		if (below) { restart(below); compositor.finish_isolated(1, 0); }
 		// Preserve hidden/zero-opacity siblings while resolving clipped chains.
 		// Filters remain enabled in the UI when their owning raster is hidden;
 		// removing that raster here would incorrectly reattach its filters to the
@@ -236,10 +242,7 @@ function rustCompositeStack(
 				continue;
 			}
 			if (node.kind === 'adjustment' && node.adjustment) {
-				const current = compositor.take_data();
-				compositor.free();
-				compositor = new RgbaLayerCompositor(width, height, typeMax);
-				compositor.begin_isolated_f32(current, width, height, typeMax, 0, 0);
+				restart(compositor.take_data());
 				rustApplyLayerAdjustment(compositor, node, typeMax);
 				compositor.finish_isolated(1, 0);
 				index = end;
@@ -250,6 +253,15 @@ function rustCompositeStack(
 				const id = node.id || '';
 				if (!id || ancestors.has(id)) { index = end; continue; }
 				const nextAncestors = new Set(ancestors); nextAncestors.add(id);
+				if (node.mixesBackdrop) {
+					const backdrop: Float32Array = compositor.take_data();
+					const result = rustCompositeStack(layers, width, height, typeMax, id, nextAncestors, true, backdrop);
+					mixPassThrough(backdrop, result.data, node, width, height);
+					restart(result.data);
+					compositor.finish_isolated(1, 0);
+					index = end;
+					continue;
+				}
 				const child = rustCompositeStack(layers, width, height, typeMax, id, nextAncestors, true);
 				base = {
 					...node, kind: 'raster', parentId: undefined,

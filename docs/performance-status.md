@@ -803,6 +803,49 @@ bitmap and canvas; the main thread then keeps the 4-byte-per-pixel readback
 `createImageBitmap(imgElement)` was tried for gain-map files: it ignores the
 gain map too and decodes synchronously on the main thread (131 ms for 30 MP).
 
+## Compressed volumes: first plane before the rest (2026-12-27)
+
+A gzip volume (`.nii.gz`, `.mrc.gz`, gzip NRRD) of 16 MiB or more unpacked shows
+its first plane once that much is unpacked (`VolumeDataset` in
+`formats/raw_volume.rs`). The worker unpacks the rest in 4 MiB steps between
+requests. A request for a plane more than a quarter of the volume ahead
+unpacks all of it with the faster one-shot decoder. A volume in several gzip
+members, or whose stored length does not fit its header, is unpacked whole as
+before. The checksum is compared at the end, so a file damaged behind its first
+planes opens and reports the damage at the next plane chosen.
+
+Headless Chromium on a 4-core cloud machine, `webview` of two runs each; not
+measured on a Mac:
+
+| File | Before | After |
+| --- | ---: | ---: |
+| 256 × 320 × 320 int16, 37 MB (52 MB unpacked) | 342–370 ms | 85–88 ms |
+| 90 × 90 × 60 × 400 int16, 276 MB (389 MB unpacked) | 2361–2409 ms | 403–409 ms |
+
+In Node, jumping straight to the middle slice of the first file takes 250 ms
+(198 ms when all of it was unpacked on opening). Unpacking the rest in steps
+takes 0.29 s and 2.2 s.
+
+## Large multi-frame DICOM by range (2026-12-27)
+
+A local DICOM file of 64 MiB or more with several frames opens from its header
+and the frame on screen (`readsInRanges`, `formats/dicom_ranged.rs`). That needs
+uncompressed frames, or compressed ones with a Basic or Extended Offset Table;
+without a table, with a deflated dataset or with JPEG XL frames the file is read
+whole as before.
+
+Standalone site in headless Chromium on a 4-core cloud machine, local file,
+fresh page, two runs each. **Not measured on a Mac or in VS Code.**
+
+| File | Whole | By range |
+| --- | --- | --- |
+| 140 frames of 512 x 512, uncompressed, 73 MB | 143–170 ms | 66–69 ms |
+| 950 frames of 512 x 512, uncompressed, 498 MB | 782–785 ms | 65–74 ms |
+| 35 frames of 3328 x 2560, JPEG 2000, 297 MB | 1337–1338 ms | 919–948 ms |
+
+A later frame costs one read of its bytes: 19 to 35 ms for the uncompressed
+files, and about 1.1 s of decoding for JPEG 2000 either way.
+
 ## NPZ archives by range (2026-12-27)
 
 A local NPZ archive of 64 MiB or more with several stored arrays, and any above

@@ -3,6 +3,7 @@ import { afterGpuWork } from './webgl-sync.js';
 
 import { NormalizationHelper } from './normalization-helper.js';
 import { PerfTrace } from './perf-trace.js';
+import { LABEL_COLORMAP } from './colormap-choices.js';
 import { getColormapLut } from './colormaps.js';
 import type { DisplayTransform } from './icc-display.js';
 
@@ -760,6 +761,7 @@ export class WebGL2FloatRenderer {
 		gl.uniform1i(gl.getUniformLocation(program, 'u_linearRgb'), this.textureLinear ? 1 : 0);
 		gl.uniform2i(gl.getUniformLocation(program, 'u_imageSize'), this.textureWidth, this.textureHeight);
 		gl.uniform1i(gl.getUniformLocation(program, 'u_useColormap'), !!settings.displayColormap && settings.displayColormap !== 'none' ? 1 : 0);
+		gl.uniform1i(gl.getUniformLocation(program, 'u_labels'), settings.displayColormap === LABEL_COLORMAP ? 1 : 0);
 		gl.uniform1f(gl.getUniformLocation(program, 'u_rgb24ChannelDivisor'), textureFormat === 'rgb16ui' && params.isFloat === false ? 257.0 : 1.0);
 		gl.uniform1i(gl.getUniformLocation(program, 'u_mirror'), params.mirrorPivot === undefined ? 0 : 1);
 		gl.uniform1f(gl.getUniformLocation(program, 'u_pivot'), params.mirrorPivot ?? 0);
@@ -867,6 +869,7 @@ uniform float u_alphaMax;
 uniform bool u_flipY;
 uniform int u_renderMode;
 uniform bool u_useColormap;
+uniform bool u_labels;
 uniform vec4 u_nanColor;
 // The file's "no measurement here" sentinel (GDAL_NODATA), or NaN when the
 // file declares none — a NaN uniform never equals a sample, so the test below
@@ -934,6 +937,11 @@ vec3 sampleUintRgb(vec2 texCoord) {
 	return vec3(float(texelFetch(u_dataUint, ivec2(x, p.y), 0).r),
 		float(texelFetch(u_dataUint, ivec2(x + 1, p.y), 0).r),
 		float(texelFetch(u_dataUint, ivec2(x + 2, p.y), 0).r));
+}
+// As labelColorIndex in colormaps.ts.
+int labelIndex(float value) {
+	int label = int(floor(abs(value) + 0.5));
+	return label == 0 ? 0 : (label - 1) % 255 + 1;
 }
 float applyGamma(float value) {
 	float normalized = clamp((value - u_min) * u_invRange, 0.0, 1.0);
@@ -1005,6 +1013,10 @@ void shade() {
 	}
 	if (u_hasNodata && value == u_nodata) {
 		outColor = u_nanColor;
+		return;
+	}
+	if (u_labels) {
+		outColor = vec4(texelFetch(u_colormap, ivec2(labelIndex(value), 0), 0).rgb, 1.0);
 		return;
 	}
 	float normalized = applyGamma(u_mirror ? u_pivot - value : value);

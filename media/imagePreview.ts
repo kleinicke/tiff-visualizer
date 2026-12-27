@@ -1,3 +1,4 @@
+import { robustRange } from './modules/robust-range.js';
 import { encodeDepthPlane } from './modules/depth-plane.js';
 import { NavigationKeys } from './modules/navigation-shortcuts.js';
 import type { ActiveImageProcessor } from './modules/active-image.js';
@@ -57,7 +58,7 @@ import {
 } from './modules/channel-composite.js';
 import { RoiManager } from './modules/measure/roi-manager.js';
 import { RoiOverlay } from './modules/measure/roi-overlay.js';
-import { calibrationFromOme, calibrationFromMicroscopy, calibrationFromDicom, calibrationFromNifti, calibrationFromTagList } from './modules/measure/calibration.js';
+import { calibrationFromOme, calibrationFromMicroscopy, calibrationFromDicom, calibrationFromVolume, calibrationFromTagList } from './modules/measure/calibration.js';
 import { deserializeRoi, parseSidecar, serializeRoi } from './modules/measure/roi-io.js';
 import { toScalarPlane, UNCALIBRATED, type Calibration, type MeasurementSource } from './modules/measure/types.js';
 import type { TagEntry } from './modules/tiff-tag-utils.js';
@@ -83,7 +84,7 @@ import { WebGPULayerCompositor } from './modules/webgpu-layer-compositor.js';
 import { PerfTrace } from './modules/perf-trace.js';
 import { canvasHolds2d, noteCanvas2d, readWebGLCanvasPixels, setWebGLLateFailureHandler } from './modules/webgl2-float-renderer.js';
 import { LayerManager } from './modules/layer-manager.js';
-import { importedBlendMode } from './modules/layer-compositor.js';
+import { importedBlendMode } from './modules/document-blend-modes.js';
 import type { LayerInput } from './modules/layer-manager.js';
 import { LayersPanel } from './modules/layers-panel.js';
 import { loadChannelPlanes, omeChannelAxis, type ChannelAxis } from './modules/channel-axis.js';
@@ -94,7 +95,7 @@ import type { LayerExportFormat } from './modules/layer-document-writers.js';
 import { LayeredPreviewProcessor } from './modules/layered-preview-processor.js';
 import { offerPrefetch, offerPushedSource, setPushedSourceChannel, startPrefetch } from './modules/pushed-source.js';
 import type { LayeredDocumentFormat } from './modules/layered-document.js';
-import { isTiffPath, layeredFormatOf, opensUnwrapped, POINT_CLOUD_FORMATS, resolveFormat, undecodableImageMessage, unwrappedPath } from './modules/format-registry.js';
+import { isTiffPath, isVolumeFormat, layeredFormatOf, opensUnwrapped, POINT_CLOUD_FORMATS, resolveFormat, undecodableImageMessage, unwrappedPath } from './modules/format-registry.js';
 import type { GzipSources } from './modules/gzip-source.js';
 import { describeLoadError, emptyFileMessage } from './modules/load-error-message.js';
 import { PyramidScene } from './modules/pyramid-scene.js';
@@ -354,16 +355,17 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				hdrProcessor = installProcessor(new HdrProcessor(settingsManager, vscode));
 
 			} else if (family === 'scientific') {
-				const [{ ScientificArrayProcessor }, { CziProcessor }, decoders] = await Promise.all([
+				const [{ ScientificArrayProcessor }, { CziProcessor }, { FitsProcessor }, decoders] = await Promise.all([
 					import('./modules/scientific-array-processor.js'),
 					import('./modules/czi-processor.js'),
+					import('./modules/fits-processor.js'),
 					import('./modules/main-thread-decode.js'),
 				]);
-				fitsProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'fits', formatLabel: 'FITS', formatType: 'fits', cacheSourceInWorker: true, ranged: 'fits', parse: (buffer: ArrayBuffer, options: any) => decoders.decodeFitsLocal(buffer, options || {}) }));
+				fitsProcessor = installProcessor(new FitsProcessor(settingsManager, vscode, { workerFormat: 'fits', formatLabel: 'FITS', formatType: 'fits', cacheSourceInWorker: true, ranged: 'fits', parse: (buffer: ArrayBuffer, options: any) => decoders.decodeFitsLocal(buffer, options || {}) }));
 				jxrProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'jxr', formatLabel: 'JPEG XR', formatType: 'jxr', parse: decoders.decodeJxrLocal }));
 				jp2Processor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'jp2', formatLabel: 'JPEG 2000', formatType: 'jp2', parse: decoders.decodeJp2Local }));
 				jxlProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'jxl', formatLabel: 'JPEG XL', formatType: 'jxl', formatTypeFor: domain => (domain.sampleFormat === 3 ? 'jxl-float' : 'jxl'), parse: decoders.decodeJxlLocal }));
-				dicomProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'dicom', formatLabel: 'DICOM', formatType: 'dicom', cacheSourceInWorker: true, sharesJpeg2000: true, parse: (buffer: ArrayBuffer, options: any) => decoders.decodeDicomLocal(buffer, { frameIndex: Number(options?.frameIndex || 0) }), metadataTags: async (src: string) => (await import('./modules/dicom-tags.js')).loadDicomHeader(src, decoders.dicomTagsLocal, decoders.dicomTagValueLocal) }));
+				dicomProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'dicom', formatLabel: 'DICOM', formatType: 'dicom', cacheSourceInWorker: true, ranged: 'dicom', sharesJpeg2000: true, parse: (buffer: ArrayBuffer, options: any) => decoders.decodeDicomLocal(buffer, { frameIndex: Number(options?.frameIndex || 0) }), metadataTags: async (src: string) => (await import('./modules/dicom-tags.js')).loadDicomHeader(src, decoders.dicomTagsLocal, decoders.dicomTagValueLocal) }));
 				netcdfProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'netcdf', formatLabel: 'NetCDF', formatType: 'netcdf', cacheSourceInWorker: true, ranged: 'netcdf', parse: (buffer: ArrayBuffer, options: any) => decoders.decodeNetcdfLocal(buffer, options || {}) }));
 				cziProcessor = installProcessor(new CziProcessor(settingsManager, vscode, { workerFormat: 'czi', formatLabel: 'CZI', formatType: 'czi', cacheSourceInWorker: true, parse: (buffer: ArrayBuffer, options: any) => decoders.decodeCziLocal(buffer, options || {}) }));
 				nd2Processor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'nd2', formatLabel: 'ND2', formatType: 'nd2', cacheSourceInWorker: true, ranged: 'nd2', parse: (buffer: ArrayBuffer, options: any) => decoders.decodeNd2Local(buffer, options || {}) }));
@@ -738,6 +740,11 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		}));
 	}
 
+	/** The page on screen, also while one of its pyramid levels is shown. */
+	function currentTiffPage(): number {
+		return pageOwningIfd(tiffProcessor.pageDirectory, tiffProcessor.pageIndex);
+	}
+
 	/** The channels of an image that stores each one as its own plane, else null. */
 	function channelAxis(): ChannelAxis | null {
 		if (planeNavProcessor) { return planeNavProcessor.channelAxis?.() ?? null; }
@@ -1058,11 +1065,11 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			: currentLoadFormat === 'ND2' && nd2Processor._lastRaw ? calibrationFromMicroscopy(nd2Processor.metadata, 'nd2')
 				: currentLoadFormat === 'LIF' && lifProcessor._lastRaw ? calibrationFromMicroscopy(lifProcessor.metadata, 'lif')
 					: null;
-		const nifti = npyProcessor._lastRaw && currentLoadFormat === 'NIfTI' ? calibrationFromNifti(npyProcessor.metadata) : null;
+		const volume = npyProcessor._lastRaw && isVolumeFormat(currentLoadFormat) ? calibrationFromVolume(npyProcessor.metadata, currentLoadFormat!) : null;
 		const tiff = currentLoadFormat === 'TIFF';
 		const ome = tiff ? tiffProcessor.rawTiffData?.ome || null : null;
 		const fromTags = tiff ? calibrationFromTagList(tiffProcessor._lastAllTags as TagEntry[] | null) : null;
-		measureCalibration = dicom || microscopy || nifti
+		measureCalibration = dicom || microscopy || volume
 			|| (ome ? calibrationFromOme(ome) : null) || fromTags || { ...UNCALIBRATED };
 		roiOverlay.scheduleRedraw();
 	}
@@ -2584,6 +2591,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		currentLoadFormat = 'TIFF';
 		currentLoadDecodeInfo = null;
 		try {
+			tiffProcessor.unpushedSrc = rangedNpyUri ?? null;
 			const result = await tiffProcessor.load(src, pageIndex, chooseLevel ? {
 				// Fit-to-window is the opening view, so the container width is
 				// what a level has to cover.
@@ -2722,14 +2730,14 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	}
 
 	async function handleScientificArray(processor: any, src: string, gen: number = navigation.generation, decodeOptions: Record<string, any> = {}) {
-		const label = decodeOptions.niftiDataset ? 'NIfTI' : processor.config.formatLabel;
+		const label = decodeOptions.volumeFormat || processor.config.formatLabel;
 		currentLoadFormat = label;
 		currentLoadDecodeInfo = null;
 		try {
 			const result = await processor.load(src, decodeOptions);
 			if (gen !== navigation.generation) { return; }
-			if (decodeOptions.niftiDataset) {
-				const scale = calibrationFromNifti(processor.metadata);
+			if (decodeOptions.volumeFormat) {
+				const scale = calibrationFromVolume(processor.metadata, decodeOptions.volumeFormat);
 				mouseHandler.setPhysicalPixelSize(scale ? { x: scale.pixelWidth, y: scale.pixelHeight, xUnit: scale.unit, yUnit: scale.unit } : null);
 			}
 			if (!canvasCanHold(result.canvas.width, result.canvas.height)) {
@@ -3956,6 +3964,11 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	 */
 	async function handleVSCodeMessage(message: HostToViewerMessage) {
 		switch (message.type) {
+			case 'requestRobustRange': {
+				const source = getMeasurementSource();
+				vscode.postMessage({ type: 'robustRange', value: source && robustRange(source) });
+				break;
+			}
 			case 'requestDepthPlane': {
 				try {
 					if (!document.body.classList.contains('ready') || planeLoadInFlight || datasetLoading) throw new Error('Wait for the selected image to finish loading before opening it as a point cloud.');
@@ -4747,8 +4760,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 					// setting for anything that is not single-channel, so this
 					// cannot disturb an already-demosaiced image.
 					const current = settingsManager.settings.debayer ?? DEFAULT_DEBAYER;
-					debayerPanel.setSettings({ enabled: true });
-					await handleDebayerSettingsChanged({ ...current, enabled: true });
+					// The pattern the file names, if it names one.
+					const pattern = getActiveImage()?.cfaPattern ?? current.pattern;
+					debayerPanel.setSettings({ enabled: true, pattern });
+					await handleDebayerSettingsChanged({ ...current, enabled: true, pattern });
 				}
 				break;
 		}
@@ -4811,10 +4826,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			};
 			const ome = tiffProcessor.omeMetadata;
 			if (ome) {
-				const coordinates = omeIfdToCoordinates(ome, tiffProcessor.pageIndex);
+				const coordinates = omeIfdToCoordinates(ome, currentTiffPage());
 				fileFields['Metadata Convention'] = ome.metadataFormat === 'ImageJ' ? 'ImageJ' : 'OME';
 				fileFields['Stack Dimensions'] = `C ${ome.planeSizeC} × Z ${ome.sizeZ} × T ${ome.sizeT}`;
-				fileFields['Current Plane'] = `C ${coordinates.c + 1}, Z ${coordinates.z + 1}, T ${coordinates.t + 1} (IFD ${tiffProcessor.pageIndex})`;
+				fileFields['Current Plane'] = `C ${coordinates.c + 1}, Z ${coordinates.z + 1}, T ${coordinates.t + 1} (IFD ${currentTiffPage()})`;
 				fileFields['Dimension Order'] = ome.dimensionOrder;
 				if (ome.imageName) { fileFields['Image Name'] = ome.imageName; }
 				if (ome.pixelType) { fileFields['Pixel Type'] = ome.pixelType; }
@@ -4864,7 +4879,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		} else if (npyProcessor._lastRaw) {
 			const r = npyProcessor._lastRaw;
 			width = r.width; height = r.height; channels = r.channels || 1;
-			formatLabel = currentLoadFormat === 'NIfTI' ? 'NIfTI' : 'NPY/NPZ';
+			formatLabel = isVolumeFormat(currentLoadFormat) ? currentLoadFormat! : 'NPY/NPZ';
 			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels), 'Dtype': r.dtype || 'n/a', ...arrayFacts(npyProcessor.metadata) };
 			data = r.data;
 		} else if (pfmProcessor._lastRaw) {
@@ -4930,7 +4945,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 					currentLoadFormat === 'PFM' ? pfmProcessor :
 						currentLoadFormat === 'PPM/PGM' ? ppmProcessor :
 							currentLoadFormat === 'PNG/JPEG' ? pngProcessor :
-								currentLoadFormat === 'NPY/NPZ' || currentLoadFormat === 'NIfTI' ? npyProcessor :
+								currentLoadFormat === 'NPY/NPZ' || isVolumeFormat(currentLoadFormat) ? npyProcessor :
 									currentLoadFormat === 'HDR' ? hdrProcessor :
 										currentLoadFormat === 'TGA' ? tgaProcessor :
 											currentLoadFormat === 'JPEG XL' ? jxlProcessor :
@@ -6543,7 +6558,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				value: tiffProcessor.pageIndex,
 			}], (_selector, index) => { void navigateTiffToPage(index); }), ...bandControls];
 		}
-		const coordinates = omeIfdToCoordinates(ome, tiffProcessor.pageIndex);
+		const coordinates = omeIfdToCoordinates(ome, currentTiffPage());
 		const current: Record<OmeAxis, number> = { C: coordinates.c, Z: coordinates.z, T: coordinates.t };
 		const sizes: Record<OmeAxis, number> = { C: ome.planeSizeC, Z: ome.sizeZ, T: ome.sizeT };
 		const channelNames = ome.channels.map((channel: any) => String(channel?.name || ''));
@@ -6731,7 +6746,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// say the same thing twice.
 		renderNavOverlay({
 			owner: 'plane',
-			title: currentLoadFormat === 'NIfTI' ? 'NIfTI' : planeNavProcessor?.config.formatLabel || 'Image',
+			title: isVolumeFormat(currentLoadFormat) ? currentLoadFormat! : planeNavProcessor?.config.formatLabel || 'Image',
 			controls: planeControlsFromSelectors(metadata),
 			loading,
 			note: metadata.notice || '',
@@ -6905,7 +6920,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		if (isPyramidal(tiffProcessor.pageDirectory)) {
 			const pages = imagePages(tiffProcessor.pageDirectory);
 			if (pages.length <= 1) { return; }
-			const current = pages.findIndex(page => page.index === pageOwningIfd(tiffProcessor.pageDirectory, tiffProcessor.pageIndex));
+			const current = pages.findIndex(page => page.index === currentTiffPage());
 			await navigateTiffToPage(pages[(current + delta + pages.length) % pages.length].index);
 			return;
 		}
@@ -6918,7 +6933,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	async function navigateOmeAxis(axis: OmeAxis, value: number): Promise<void> {
 		const ome = tiffProcessor.omeMetadata;
 		if (!ome) { return; }
-		const coordinates = omeIfdToCoordinates(ome, tiffProcessor.pageIndex);
+		const coordinates = omeIfdToCoordinates(ome, currentTiffPage());
 		if (axis === 'C') { coordinates.c = value; }
 		else if (axis === 'Z') { coordinates.z = value; }
 		else { coordinates.t = value; }
@@ -6966,7 +6981,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 	/** The array processor showing the current image as a scene, if one is. */
 	function arrayScene(processor?: any): any {
-		const current = currentLoadFormat === 'CZI' ? cziProcessor : currentLoadFormat === 'NPY/NPZ' || currentLoadFormat === 'NIfTI' ? npyProcessor : null;
+		const current = currentLoadFormat === 'CZI' ? cziProcessor : currentLoadFormat === 'NPY/NPZ' || isVolumeFormat(currentLoadFormat) ? npyProcessor
+			: currentLoadFormat === 'FITS' ? fitsProcessor : null;
 		return current?.isScene && (!processor || processor === current) ? current : null;
 	}
 
@@ -7272,7 +7288,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		const full = provider.pageDirectory.find((entry: TiffPageEntry) => entry.index === page) ?? levels[0];
 		const generated = provider.hasGeneratedPreview;
 		const strips = generated && full.blockWidth === full.width;
-		const streamBlocks = provider.isRemoteSource || provider.streamsBlocks || (generated
+		const streamBlocks = provider.isRangedSource || provider.streamsBlocks || (generated
 			&& (strips || !base.lineArt) && full.blockWidth * full.blockHeight <= 8_000_000);
 		// Multiple visible columns share one strip decode. Preserve centre-first
 		// row order, including when a pan uncovers just one more column.
@@ -7325,7 +7341,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 					rendered = original && !requestController.signal.aborted
 						? resizeDetailForDisplay(original, rect.width, rect.height) : null;
 				} else {
-					rendered = provider.isRemoteSource
+					rendered = provider.isRangedSource
 						? await provider.renderRegionCanvas(wanted.index, rect, requestController.signal)
 						: await provider.renderRegion(wanted.index, rect, requestController.signal);
 				}
@@ -7358,7 +7374,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			// Match the remote decoder pool: enough parallel ranges to fill the
 			// connection without waiting for every block before the first paint.
 			// A provider that queues its own jobs gets all blocks at once.
-			const streams = provider.streamsBlocks ? requests.length : Math.min(requests.length, provider.isRemoteSource
+			const streams = provider.streamsBlocks ? requests.length : Math.min(requests.length, provider.isRangedSource
 				? remoteTileConcurrency(wanted.blockWidth, wanted.blockHeight, wanted.samplesPerPixel)
 				: streamBlocks ? 4 : 1);
 			await Promise.all(Array.from({ length: streams }, () => paintNext(requests)));
@@ -7545,7 +7561,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 	async function navigateTiffToPage(target: number, options: { scaleMultiplier?: number } = {}): Promise<void> {
 		if (tiffProcessor.hasGeneratedPreview) { return; }
-		const total = tiffProcessor.pageCount;
+		// Levels of a page can stand behind the last page.
+		const total = Math.max(tiffProcessor.pageCount, tiffProcessor.pageDirectory.length);
 		if (target < 0 || target >= total) { return; }
 		if (target === tiffProcessor.pageIndex) { return; }
 
@@ -7575,10 +7592,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// level switch keeps it: coarsening the base while zooming out would
 		// otherwise take the detail out of the middle of the view. Moving to a
 		// different page is a different image, and takes the patch with it.
-		if (pageOwningIfd(tiffProcessor.pageDirectory, target)
-			!== pageOwningIfd(tiffProcessor.pageDirectory, tiffProcessor.pageIndex)) {
-			removeDetailPatch();
-		}
+		const otherPage = pageOwningIfd(tiffProcessor.pageDirectory, target)
+			!== currentTiffPage();
+		if (otherPage) { removeDetailPatch(); }
 		tiffProcessor.pageIndex = target;
 		tiffProcessor._isInitialLoad = true;
 		tiffProcessor._pendingRenderData = null;
@@ -7594,8 +7610,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		primaryImageData = null;
 		updateTiffPageOverlay(true);
 		saveState();
-		// A navigation is a request for THIS level; see handleTiff's chooseLevel.
-		await handleTiff(src, gen, target, { chooseLevel: false });
+		// Another page opens at the level for this window, as the first one did.
+		// Within a page the request is for THIS level; see handleTiff's chooseLevel.
+		await handleTiff(src, gen, target, { chooseLevel: otherPage });
 	}
 
 	/**
@@ -7785,8 +7802,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			mouseHandler.setGeoReference(tiffProcessor.geoReference);
 			updateTiffPageOverlay();
 		}
-		if (cache.label === 'NIfTI') {
-			const scale = calibrationFromNifti(npyProcessor.metadata);
+		if (isVolumeFormat(cache.label)) {
+			const scale = calibrationFromVolume(npyProcessor.metadata, cache.label);
 			mouseHandler.setPhysicalPixelSize(scale ? { x: scale.pixelWidth, y: scale.pixelHeight, xUnit: scale.unit, yUnit: scale.unit } : null);
 		}
 		if (resolveFormat(resourceUri, formatHint)?.kind === 'tiff') { registerTiffDataset(); }
@@ -7969,13 +7986,13 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		} else if (format?.kind === 'png') {
 			handleImageLoad(pngProcessor, 'PNG/JPEG', uri, gen);
 		} else if (format?.kind === 'npy') {
-			const { niftiDataset, rawNifti } = arrayDecodeOptions(resourceUri, formatHint);
+			const { volumeFormat, rawVolume } = arrayDecodeOptions(resourceUri, formatHint);
 			const rangedNpy = uri === rangedNpyUri && lower.endsWith('.npy');
-			npyProcessor.decodeWorker = niftiDataset || rangedNpy ? decodeWorkerClient : fastRawWorkerClient;
+			npyProcessor.decodeWorker = volumeFormat || rangedNpy ? decodeWorkerClient : fastRawWorkerClient;
 			// An archive read whole after all still tries the fast worker first.
 			npyProcessor.archiveWorker = lower.endsWith('.npz') && (uri === rangedNpyUri || selectedFile(uri)) ? decodeWorkerClient : null;
 			handleScientificArray(npyProcessor, uri, gen, {
-				...(planeOptions || planeSelection), niftiDataset, rangedNpy, rawNifti,
+				...(planeOptions || planeSelection), volumeFormat, rangedNpy, rawVolume,
 			});
 		} else if (format?.kind === 'hdr') {
 			handleImageLoad(hdrProcessor, 'HDR', uri, gen);

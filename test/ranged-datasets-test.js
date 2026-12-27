@@ -1,5 +1,6 @@
 /**
- * Large FITS cubes, multi-extension files, NetCDF files and NPZ archives open by range (Rust
+ * Large FITS cubes, multi-extension files, NetCDF files, multi-frame DICOM
+ * files and NPZ archives open by range (Rust
  * `SparseFile`, driven by media/modules/ranged-source.ts). Every plane read
  * that way must equal the whole-file decode bit for bit, planes beyond 4 GB
  * must be reachable, and `readsInRanges` must keep single images on the
@@ -15,8 +16,7 @@ const root = path.join(__dirname, '..');
 const NEED = /\[need-range:(\d+):(\d+)\]/g;
 
 /** Repeats the page's loop: decode, read what is asked for, decode again. */
-function rangedDecoder(decodeRanged, read, size) {
-	const pieces = [];
+function rangedDecoder(decodeRanged, read, size, pieces = []) {
 	const stats = { bytesRead: 0, trips: 0 };
 	const decode = options => {
 		for (let trip = 0; trip <= 256; trip++) {
@@ -46,6 +46,22 @@ const FIELDS = ['width', 'height', 'channels', 'bits_per_sample', 'sample_format
 function assertSame(whole, ranged, label) {
 	for (const key of FIELDS) { assert.deepEqual(ranged[key], whole[key], `${label}: ${key}`); }
 	assert.ok(Buffer.from(whole.take_data_as_f32().buffer).equals(Buffer.from(ranged.take_data_as_f32().buffer)), `${label}: samples differ`);
+}
+
+/** A region (every second sample of a part) must hold the samples of the whole picture. */
+function assertRegion(whole, decodeRegion, label) {
+	const { width, height, channels } = whole;
+	const samples = whole.take_data_as_f32();
+	const region = { x: width >> 3, y: height >> 3, width: Math.max(1, width >> 2), height: Math.max(1, height >> 2), factor: 2 };
+	const part = decodeRegion(region);
+	assert.deepEqual([part.width, part.height, part.channels], [region.width, region.height, channels], `${label}: region size`);
+	assert.deepEqual(JSON.parse(part.metadata_json).imageSize, [width, height], `${label}: full size`);
+	const expected = new Float32Array(region.width * region.height * channels);
+	for (let i = 0; i < expected.length; i++) {
+		const x = Math.floor(i / channels) % region.width, y = Math.floor(i / channels / region.width);
+		expected[i] = samples[((region.y + y) * 2 * width + (region.x + x) * 2) * channels + i % channels];
+	}
+	assert.ok(Buffer.from(expected.buffer).equals(Buffer.from(part.take_data_as_f32().buffer)), `${label}: region differs`);
 }
 
 function fitsHdu(cards, data = Buffer.alloc(0)) {
@@ -201,8 +217,104 @@ function compareArchives(wasm, { npzOpensInRanges, NPZ_END_BYTES, NPZ_RANGE_MIN_
 	console.log(`✅ ranged NPZ: ${compared} planes identical; a plane past 4 GB took ${huge.stats.trips} reads`);
 }
 
+/** Multi-frame DICOM: every frame read by range equals the whole-file decode, also past 2 GB. */
+function compareDicom(wasm, { readsInRanges, DICOM_RANGE_MIN_BYTES }) {
+	const element = (group, tag, vr, value) => {
+		const bytes = Buffer.isBuffer(value) ? value : Buffer.from(value.length % 2 ? value + (vr === 'UI' ? '\0' : ' ') : value, 'latin1');
+		const long = ['OB', 'OW', 'OV', 'SQ'].includes(vr);
+		const head = Buffer.alloc(long ? 12 : 8);
+		head.writeUInt16LE(group); head.writeUInt16LE(tag, 2); head.write(vr, 4, 'latin1');
+		if (long) { head.writeUInt32LE(bytes.length, 8); } else { head.writeUInt16LE(bytes.length, 6); }
+		return Buffer.concat([head, bytes]);
+	};
+	const u16 = value => { const bytes = Buffer.alloc(2); bytes.writeUInt16LE(value); return bytes; };
+	const item = (bytes, tag = 0xe000) => {
+		const head = Buffer.alloc(8);
+		head.writeUInt16LE(0xfffe); head.writeUInt16LE(tag, 2); head.writeUInt32LE(bytes.length, 4);
+		return Buffer.concat([head, bytes]);
+	};
+	const [rows, columns, frames] = [40, 60, 9];
+	// The header, with a rescale of its own for each frame.
+	const header = (syntax, bits, count = frames, extra = []) => {
+		const groups = Array.from({ length: count }, (_, i) => item(element(0x0028, 0x9145, 'SQ', item(Buffer.concat([
+			element(0x0028, 0x1052, 'DS', String(-i)), element(0x0028, 0x1053, 'DS', String(i + 1)),
+		])))));
+		return Buffer.concat([Buffer.alloc(128), Buffer.from('DICM'), element(0x0002, 0x0010, 'UI', syntax),
+			element(0x0028, 0x0002, 'US', u16(1)), element(0x0028, 0x0004, 'CS', 'MONOCHROME2'), element(0x0028, 0x0008, 'IS', String(count)),
+			element(0x0028, 0x0010, 'US', u16(rows)), element(0x0028, 0x0011, 'US', u16(columns)),
+			element(0x0028, 0x0100, 'US', u16(bits)), element(0x0028, 0x0101, 'US', u16(bits)), element(0x0028, 0x0102, 'US', u16(bits - 1)),
+			element(0x0028, 0x0103, 'US', u16(0)), element(0x5200, 0x9230, 'SQ', Buffer.concat(groups)), ...extra]);
+	};
+	const pixelElement = length => { const head = element(0x7fe0, 0x0010, length === 0xffffffff ? 'OB' : 'OW', Buffer.alloc(0)); head.writeUInt32LE(length, 8); return head; };
+	const samples = shorts(rows * columns * frames, 5);
+	const NATIVE = '1.2.840.10008.1.2.1', ITEMS = '1.2.840.10008.1.2.1.98';
+	const stored = Array.from({ length: frames }, (_, i) => samples.subarray(i * rows * columns * 2, (i + 1) * rows * columns * 2));
+	// Two fragments each, so only a table tells the frames apart.
+	const fragments = stored.map(frame => Buffer.concat([item(frame.subarray(0, 1000)), item(frame.subarray(1000))]));
+	const table = Buffer.alloc(frames * 4);
+	fragments.reduce((at, frame, i) => { table.writeUInt32LE(at, i * 4); return at + frame.length; }, 0);
+	const badTable = Buffer.from(table);
+	badTable.writeUInt32LE(4000, 8);
+	const [offsets, lengths] = [Buffer.alloc(frames * 8), Buffer.alloc(frames * 8)];
+	stored.forEach((frame, i) => { offsets.writeBigUInt64LE(BigInt(i * (frame.length + 8)), i * 8); lengths.writeBigUInt64LE(BigInt(frame.length), i * 8); });
+	const end = item(Buffer.alloc(0), 0xe0dd);
+	const compressed = (tableBytes, items, extra) => Buffer.concat([header(ITEMS, 16, frames, extra), pixelElement(0xffffffff), item(tableBytes), ...items, end]);
+	const native = Buffer.concat([header(NATIVE, 16), pixelElement(samples.length), samples]);
+	const files = {
+		native,
+		'one bit': Buffer.concat([header(NATIVE, 1), pixelElement(2700), samples.subarray(0, 2700)]),
+		'offset table': compressed(table, fragments),
+		'extended offset table': compressed(Buffer.alloc(0), stored.map(frame => item(frame)), [element(0x7fe0, 0x0001, 'OV', offsets), element(0x7fe0, 0x0002, 'OV', lengths)]),
+		'wrong offset table': compressed(badTable, stored.map(frame => item(frame))),
+		'no table': compressed(Buffer.alloc(0), stored.map(frame => item(frame))),
+		'cut short': native.subarray(0, native.length - 6000),
+	};
+	let compared = 0;
+	for (const [label, file] of Object.entries(files)) {
+		// Seeded with the first bytes, as the page does.
+		const start = file.indexOf(Buffer.from([0xe0, 0x7f, 0x10, 0])) + 12;
+		for (let frame = 0; frame < frames; frame++) {
+			let whole;
+			try { whole = wasm.decode_dicom_fast(file, frame); } catch (error) { whole = String(error); }
+			let wholeReads = 0;
+			const reader = rangedDecoder((blob, at, sizes, size, options) => wasm.decode_dicom_ranged(blob, at, sizes, size, options),
+				(offset, length) => { if (length === file.length) { wholeReads++; } return file.subarray(offset, offset + length); }, file.length, [{ offset: 0, bytes: file.subarray(0, start) }]);
+			let ranged;
+			try { ranged = reader.decode({ frameIndex: frame }); } catch (error) { ranged = String(error); }
+			if (typeof whole === 'string') { assert.equal(ranged, whole, `${label} ${frame}`); } else { assertSame(whole, ranged, `${label} ${frame}`); }
+			const expected = /wrong|no table/.test(label) || (label === 'cut short' && frame >= frames - 2);
+			assert.equal(wholeReads > 0, expected, `${label} ${frame}: reads the file ${expected ? 'whole' : 'in part'}`);
+			compared++;
+		}
+	}
+
+	// The last frame of a 3.8 GB file, which no page can hold.
+	const count = 800_000;
+	const long = header(NATIVE, 16, 2);
+	const digits = long.indexOf(Buffer.from([0x28, 0, 0x08, 0, 0x49, 0x53]));
+	const longHeader = Buffer.concat([long.subarray(0, digits), element(0x0028, 0x0008, 'IS', String(count)), long.subarray(digits + 10),
+		pixelElement(count * rows * columns * 2)]);
+	const size = longHeader.length + count * rows * columns * 2;
+	const reader = rangedDecoder(wasm.decode_dicom_ranged, (offset, length) => {
+		const bytes = Buffer.alloc(length, 7);
+		if (offset < longHeader.length) { longHeader.copy(bytes, 0, offset); }
+		return bytes;
+	}, size);
+	const last = reader.decode({ frameIndex: count - 1 });
+	assert.equal(JSON.parse(last.metadata_json).frameIndex, count - 1);
+	assert.ok(last.take_data_as_f32().every(value => value === 0x0707), 'the last frame of a file beyond 2 GB');
+	assert.ok(reader.stats.bytesRead < 1_200_000, `read ${reader.stats.bytesRead} bytes for one frame`);
+
+	const opens = (file, bytes = DICOM_RANGE_MIN_BYTES) => readsInRanges(file.subarray(0, 1024 * 1024), bytes);
+	assert.ok(opens(files.native) && opens(files['offset table']) && opens(files['extended offset table']), 'files that say where their frames are');
+	assert.ok(!opens(files.native, DICOM_RANGE_MIN_BYTES - 1), 'a small file');
+	assert.ok(!opens(files['no table']), 'compressed frames without a table');
+	assert.ok(!opens(header(NATIVE, 16, 1)), 'a single frame');
+	console.log(`✅ ranged DICOM: ${compared} frames identical; a frame past 2 GB took ${reader.stats.trips} reads`);
+}
+
 async function main() {
-	const { readsInRanges, DATASET_RANGE_MIN_BYTES, DATASET_PROBE_BYTES } = await import(path.join(root, 'out', 'media', 'modules', 'ranged-datasets.js'));
+	const { readsInRanges, DATASET_RANGE_MIN_BYTES, DATASET_PROBE_BYTES, DICOM_RANGE_MIN_BYTES } = await import(path.join(root, 'out', 'media', 'modules', 'ranged-datasets.js'));
 	const wasm = await import(path.join(root, 'media', 'wasm', 'tiff-wasm.js'));
 	await wasm.default({ module_or_path: fs.readFileSync(path.join(root, 'media', 'wasm', 'tiff-wasm.wasm')) });
 
@@ -223,6 +335,7 @@ async function main() {
 		for (const indices of planes(first.metadata_json)) {
 			assertSame(wasm.decode_fits_plane(new Uint8Array(file), JSON.stringify({ indices })), ranged.decode({ indices }), `${name} ${JSON.stringify(indices)}`);
 			compared++;
+			assertRegion(wasm.decode_fits_plane(new Uint8Array(file), JSON.stringify({ indices })), region => ranged.decode({ indices, region }), `${name} ${JSON.stringify(indices)}`);
 		}
 	}
 	assert.ok(compared > 10, `only ${compared} planes compared`);
@@ -245,7 +358,27 @@ async function main() {
 	assert.ok(last.length === 800_000 && last.every(value => value === 3999), 'the last plane of a cube beyond 4 GB');
 	assert.ok(cube.stats.bytesRead < planeBytes + 100_000, `read ${cube.stats.bytesRead} bytes for one plane`);
 
+	// A 4.8 GB image: its size first, then single regions. FITS stores the bottom row first.
+	const mosaicHeader = fitsHdu(['SIMPLE  =                    T', card('BITPIX', 16), ...axes([40_000, 60_000])]);
+	const mosaicSize = mosaicHeader.length + Math.ceil(40_000 * 60_000 * 2 / 2880) * 2880;
+	const mosaic = rangedDecoder(wasm.decode_fits_ranged, (offset, length) => {
+		const bytes = Buffer.alloc(length);
+		for (let i = 0; i < length; i++) {
+			const at = offset + i - mosaicHeader.length;
+			const value = Math.floor(at / 80_000) % 251 * 100 + Math.floor(at / 2) % 40_000 % 97;
+			bytes[i] = at < 0 ? mosaicHeader[offset + i] : at % 2 ? value & 255 : value >> 8;
+		}
+		return bytes;
+	}, mosaicSize);
+	const opened = mosaic.decode({ scene: true });
+	assert.deepEqual([opened.width, opened.height, JSON.parse(opened.metadata_json).imageSize], [1, 1, [40_000, 60_000]], 'a mosaic answers with its size');
+	const corner = mosaic.decode({ region: { x: 39_990, y: 100, width: 10, height: 3, factor: 1 } }).take_data_as_f32();
+	assert.deepEqual([...corner], Array.from({ length: 30 }, (_, i) => (59_899 - Math.floor(i / 10)) % 251 * 100 + (39_990 + i % 10) % 97), 'a region of a mosaic past 4 GB');
+	assert.ok(mosaic.stats.bytesRead < 1_000_000, `read ${mosaic.stats.bytesRead} bytes for one region`);
+	assert.ok(readsInRanges(mosaicHeader, mosaicSize), 'an image too large to show whole');
+
 	const netcdfPlanes = await compareNetcdf(wasm, samples);
+	compareDicom(wasm, { readsInRanges, DICOM_RANGE_MIN_BYTES });
 	compareArchives(wasm, require('../out/media/modules/npy-header.js'));
 
 	// Which files open by range.

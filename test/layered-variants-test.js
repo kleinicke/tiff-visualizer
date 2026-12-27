@@ -20,6 +20,7 @@ const rendered = { width: 2, height: 1, data: new Uint8ClampedArray(8).fill(9) }
 async function main() {
 	const { decodeLayeredPreview } = await import(path.join(modules, 'layered-preview-decoders.js'));
 	const { writeLayerDocument, analyzeLayerExports } = await import(path.join(modules, 'layer-document-writers.js'));
+	const { importedBlendMode } = await import(path.join(modules, 'document-blend-modes.js'));
 	const { unzipSync } = require('fflate');
 	const open = (format, bytes, options) => decodeLayeredPreview(format, arrayBuffer(bytes), options);
 	const asset = (document, name) => document.layerAssets.find(candidate => candidate.name === name);
@@ -79,14 +80,14 @@ async function main() {
 		{ name: 'Half', ...psdImage(red), opacity: 0.5, fillOpacity: 0.4 },
 		{ name: 'Glowing', ...psdImage(red), fillOpacity: 0.4, effects: { outerGlow: { enabled: true, size: { units: 'Pixels', value: 3 }, color: { r: 1, g: 2, b: 3 }, blendMode: 'normal', opacity: 1 } } },
 		{ name: 'Switched off', ...psdImage(red), effects: { outerGlow: { enabled: false, size: { units: 'Pixels', value: 3 }, color: { r: 1, g: 2, b: 3 }, blendMode: 'normal', opacity: 1 } } },
-		...['a', 'b', 'c', 'd'].map(name => ({ name, ...psdImage(red), blendMode: 'soft light' })),
+		...['a', 'b', 'c', 'd'].map(name => ({ name, ...psdImage(red), blendMode: 'dissolve' })),
 	]));
 	assert.ok(Math.abs(asset(filled, 'Half').opacity - 0.2) < 0.005);
 	assert.strictEqual(asset(filled, 'Half').support, 'native');
 	assert.strictEqual(asset(filled, 'Glowing').support, 'approximate');
 	assert.strictEqual(filled.document.warnings.filter(warning => /layer effects/.test(warning)).length, 1);
 	assert.ok(!filled.document.warnings.some(warning => /Switched off/.test(warning)));
-	assert.deepStrictEqual(filled.document.warnings.filter(warning => /soft light/.test(warning)), ['4 layers (“a”, “b”, “c”, …) use soft light; reconstruction currently approximates them as normal']);
+	assert.deepStrictEqual(filled.document.warnings.filter(warning => /dissolve/.test(warning)), ['4 layers (“a”, “b”, “c”, …) use dissolve; reconstruction currently approximates them as normal']);
 
 	// Channel 1 of a grayscale document is gray, not red; CMYK inks are refused.
 	const curve = [{ input: 0, output: 255 }, { input: 255, output: 0 }];
@@ -125,17 +126,27 @@ async function main() {
 	assert.ok(newer.document.warnings.some(warning => /newer GIMP \(XCF version 31\)/.test(warning)));
 	assert.strictEqual(open('xcf', xcf(pair, (_view, bytes) => bytes.set(strToU8('027'), 10))).document.warnings.length, 0);
 
-	// Modes the viewer draws as Normal keep their name in formats that have
-	// them, and are reported where it is lost.
-	const burning = [raster('base', [red, red]), raster('burn', [gray, gray], { sourceBlendMode: 'color burn' }), raster('sum', [gray, gray], { sourceBlendMode: 'pin light' })];
-	for (const [format, burn, pin] of [['psd', 'color burn', 'pin light'], ['kra', 'burn', 'pin_light'], ['xcf', 'gimp-43', 'gimp-49'], ['ora', 'svg:color-burn', 'normal']]) {
-		const written = writeLayerDocument(format, burning, 2, 1, rendered);
-		const reopened = open(format, written.data);
-		assert.deepStrictEqual([asset(reopened, 'burn').blendMode, asset(reopened, 'sum').blendMode], [burn, pin], format);
-		assert.strictEqual(written.warnings.some(warning => /“sum” blend mode pin light was exported as normal/.test(warning)), format === 'ora');
+	// Modes keep their name in formats that have them, and are reported where
+	// it is lost. The ones the viewer draws as Normal do so too.
+	const shown = importedBlendMode, moded = (id, sourceBlendMode) => raster(id, [gray, gray], { sourceBlendMode, blendMode: shown(sourceBlendMode) });
+	const burning = [raster('base', [red, red]), moded('burn', 'color burn'), moded('pin', 'pin light'), moded('less', 'subtract'), moded('dots', 'dissolve')];
+	for (const [format, ...modes] of [
+		['psd', 'color burn', 'pin light', 'subtract', 'dissolve'], ['kra', 'burn', 'pin_light', 'subtract', 'dissolve'],
+		['xcf', 'gimp-43', 'gimp-49', 'gimp-34', 'gimp-1'], ['ora', 'svg:color-burn', 'normal', 'normal', 'normal'],
+	]) {
+		const written = writeLayerDocument(format, burning, 2, 1, rendered), reopened = open(format, written.data);
+		assert.deepStrictEqual(['burn', 'pin', 'less', 'dots'].map(id => asset(reopened, id).blendMode), modes, format);
+		assert.deepStrictEqual(written.warnings.filter(warning => /was exported as normal/.test(warning)).sort(),
+			format === 'ora' ? ['“dots” blend mode dissolve was exported as normal', '“less” blend mode subtract was exported as normal', '“pin” blend mode pin light was exported as normal'] : [], format);
 		assert.strictEqual(analyzeLayerExports(burning).find(option => option.format === format).compatible, format !== 'ora', `${format} menu entry`);
+		if (format !== 'ora') { assert.deepStrictEqual(modes.map(shown), ['color burn', 'pin light', 'photoshop-subtract', 'normal'], `${format} is drawn alike again`); }
 	}
-	assert.strictEqual(asset(open('xcf', writeLayerDocument('xcf', [raster('hsv', [red, red], { sourceBlendMode: 'gimp-11' })], 2, 1, rendered).data), 'hsv').blendMode, 'gimp-11', 'a GIMP mode keeps its variant');
+	// A mode picked in the viewer has no document name to fall back on.
+	const picked = writeLayerDocument('xcf', [raster('light', [red, red], { blendMode: 'soft light' }), raster('ratio', [red, red], { blendMode: 'divide' })], 2, 1, rendered);
+	assert.deepStrictEqual(['light', 'ratio'].map(id => asset(open('xcf', picked.data), id).blendMode), ['gimp-45', 'normal']);
+	assert.ok(picked.warnings.includes('“ratio” blend mode divide was exported as normal'), 'the raw ratio is no document mode');
+	const hsv = open('xcf', writeLayerDocument('xcf', [moded('hsv', 'gimp-11')], 2, 1, rendered).data);
+	assert.deepStrictEqual([asset(hsv, 'hsv').blendMode, asset(hsv, 'hsv').support, shown('gimp-11')], ['gimp-11', 'approximate', 'hue'], 'a GIMP mode keeps its variant');
 
 	// Group masks reach the formats that have them.
 	const maskedGroup = [group('folder', { rasterMask: { data: bytesOf([255, 40]), width: 2, height: 1, channels: 1, typeMax: 255, offsetX: 0, offsetY: 0 } }), raster('inner', [red, red], { parentId: 'folder' })];

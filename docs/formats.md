@@ -10,6 +10,7 @@
 | EXR | No | No | Yes | Yes | HDR floating-point |
 | NPY / NPZ | Yes | Yes | Yes | Yes | Also float64 and signed/unsigned integers up to 64 bit |
 | NIfTI-1/2 | Yes | Yes | No | Yes | Scalar and RGB(A) `.nii` and `.nii.gz`; Z and time navigation |
+| NRRD / MetaImage / MRC | Yes | Yes | No | Yes | Scalar, vector and RGB(A) `.nrrd`, `.mha`, `.mrc`, `.mrcs`, `.ccp4`; see [volumes](#nrrd-metaimage-and-mrc) |
 | FITS / DICOM / NetCDF | Yes | Yes | No | Yes | Numeric HDUs, DICOM series/frames, classic and NetCDF-4 variables, MPAS meshes |
 | CZI | Yes | Yes | No | Yes | Zeiss microscopy; uncompressed/JPEG/LZW/JPEG XR/Zstd/CHUNKED subblocks, Z/C/T plane selection, mosaic tiles |
 | ND2 | Yes | Yes | No | Yes | Nikon microscopy; modern chunk-based files, uncompressed and lossless frames, T/P/Z/C plane selection |
@@ -27,10 +28,10 @@
 | ORA / KRA / PSD / PSB / XCF / Affinity | Yes | PSD/PSB | No | PSD/PSB | Previews, and layer composition where supported — see [layers](./layers.md) |
 
 File extensions registered by the extension:
-`tif tiff tf2 tf8 btf geotiff exr pfm phm pf4 npy npz nii nii.gz ppm pgm pbm pnm pam hdr tga icb vda rgb rgba sgi bw jxl jxr wdp hdp
+`tif tiff tf2 tf8 btf geotiff exr pfm phm pf4 npy npz nii nii.gz nrrd mha mrc mrcs ccp4 ppm pgm pbm pnm pam hdr tga icb vda rgb rgba sgi bw jxl jxr wdp hdp
 jp2 jpf jpx j2k j2c jpc jph jhc jls fits fit fts fz ftz fits.gz fit.gz fts.gz dcm dicom nc nc4 cdf czi nd2 lif sdt ora
 kra krz psd psb xcf afphoto afdesign afpub af` open automatically, as do the gzip-compressed
-`tif.gz tiff.gz exr.gz pfm.gz ppm.gz pgm.gz pbm.gz pam.gz npy.gz nc.gz dcm.gz` (up to 1 GiB unpacked) and
+`tif.gz tiff.gz exr.gz pfm.gz ppm.gz pgm.gz pbm.gz pam.gz npy.gz nc.gz dcm.gz mrc.gz` (up to 1 GiB unpacked) and
 `png apng jpeg jpg jpe jfif jif jps mpo thm bmp dib ico cur webp avif heic heif hif`. If another extension or an earlier choice
 already owns one of these types, use **Open With… → Configure default editor →
 Scientific Image Visualizer** (see [Getting started](./getting-started.md)).
@@ -130,8 +131,9 @@ without you typing anything.
 TIFFs with stored overviews (Cloud-Optimized GeoTIFF, whole-slide images) open
 at the level that fits the window once the full image exceeds 40 megapixels,
 and load detail as you zoom. This covers overviews stored as reduced-resolution
-pages and, for a file with a single page, overviews stored in SubIFDs, as
-pyramidal OME-TIFF and tifffile's `subifds` do.
+pages and those stored in the SubIFDs of any page, as pyramidal OME-TIFF and
+tifffile's `subifds` do. Large files that hold several pages or levels are read
+in parts, so only the image on screen is loaded.
 
 Large single-page grayscale TIFFs can open without stored overviews. The
 viewer generates a preview for supported unsigned 8-bit, unsigned 16-bit and
@@ -323,6 +325,28 @@ CIFTI-2 files (`.dconn.nii`, `.pscalar.nii`, `.dtseries.nii` and so on) open as
 their matrix, one stored row per image row. Dense ones have more rows than a
 canvas holds and open on an overview that loads the stored values as you zoom.
 
+### NRRD, MetaImage and MRC
+
+These volumes open like NIfTI ones: one stored slice at a time, with sliders for
+slices, time points and further dimensions, and no reorienting or resampling.
+Uncompressed files are read slice by slice; compressed ones are unpacked once, up
+to 1 GiB. Values stored inside each voxel are shown as a colour when the file
+says so (or, in MetaImage, when there are three or four unsigned 8- or 16-bit
+ones) and otherwise get a **Component** control.
+
+- **NRRD** (`.nrrd`): raw, gzip and text encoding, either byte order. Positions
+  are shown as right, anterior, superior; patient spaces without a unit are in
+  millimetres. bzip2 encoding is not supported.
+- **MetaImage** (`.mha`): raw, zlib-compressed and text samples, either byte order.
+- **MRC** (`.mrc`, `.mrcs`, `.ccp4`): 8-bit, 16-bit, half, float and complex
+  modes, extended headers, image and volume stacks. The first stored row is on
+  top, as in mrcfile; IMOD shows it at the bottom. The voxel size is given in
+  nanometres. Modes 3 and 101 (complex 16-bit, 4-bit) are not supported. `.map`
+  files are not claimed, because most are something else; give them the ending
+  `.mrc` or `.ccp4` to open them.
+
+Headers whose samples are in a second file (`.nhdr`, `.mhd`) are not supported.
+
 ### NPY / NPZ
 
 Native NumPy parsing, no Python required. Open `.npy` or `.npz` directly with
@@ -396,7 +420,12 @@ exactly carry no second copy.
   read in parts: only the plane on screen is loaded, which also opens files
   larger than memory. Plane controls show the coordinate of a linear axis, such
   as a frequency, or the Stokes parameter, and the Metadata panel lists the
-  header as written.
+  header as written. Images above 130 megapixels, or with a side above 32,767
+  pixels, open on a reduced overview (every n-th sample) and load the stored
+  values as you zoom. Files that are cut short, and `.fz` files with damaged
+  tiles, show what can be read with a warning; the missing part stays empty.
+  For raw images from colour cameras, the debayer panel starts with the
+  pattern in the header (`BAYERPAT`, `XBAYROFF`, `YBAYROFF`, `ROWORDER`).
 - **DICOM** — series, slices, frames, echoes and time points. Use
   **Open Folder as DICOM Dataset** for extensionless studies; the viewer reads
   headers rather than filenames, searches subfolders (up to 10,000 files),
