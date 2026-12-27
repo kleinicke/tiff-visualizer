@@ -671,7 +671,9 @@ PNG carries real bit depth information, and 16-bit PNG is preserved rather than
 being crushed to 8. JPEG, WebP, AVIF, BMP, ICO and TGA are decoded as 8-bit
 image data. These formats are worth opening here mainly when you want pixel
 inspection, the histogram, measurement, or comparison against a scientific
-image.
+image. An AVIF with 10 or 12 bits per sample is named as such, because the
+browser rounds it to 8. The Metadata panel lists what these files say about
+themselves, such as Exif data, colour profile and coding.
 
 The browser hands 8-bit PNG and JPEG pixels over as RGBA. Pixel values from the
 Python, REST and MCP session (and `inspect`'s channel count) still follow what

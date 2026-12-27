@@ -109,7 +109,8 @@
 - Zoom about the cursor with modifier-wheel and trackpad pinch
 - Improve Fit for small images and window resizing.
 - Show the readable part of PNG, TGA, HDR, PFM, PGM, PPM, PBM, PAM and SGI files that are cut off or still being written, with a note of how many rows are there, instead of only an error. Missing rows do not count for the display range.
-- Fill the Metadata panel for TGA, BMP, WebP, AVIF, ICO and HEIC images, with their size, channels, bit depth and statistics. It used to stay empty.
+- Fill the Metadata panel for TGA, BMP, WebP, AVIF, ICO and HEIC images, with their size, channels, bit depth and statistics. It used to stay empty. It also lists what the file says about itself: Exif data, colour profile, coding and chroma subsampling, frames of an animation, a BMP's pixel size, the pictures in an icon, and the author, date and gamma of a TGA.
+- Say when an AVIF holds 10 or 12 bits per sample although the browser's decoder gives the viewer 8.
 - Open `.pnm`, `.phm` (half-float) and `.pf4` (RGB with alpha) files, PGM and PPM files redirected to a file in Windows PowerShell as text, and more header variants of NetPBM, PFM and Radiance HDR files. PAM files whose last band is not transparency are no longer shown partly transparent, and CMYK ones appear in colour.
 - Say more about simple image files in the Metadata panel: a PFM scale factor (which is not applied to the values), samples outside the range a PGM or PPM header declares, and how many images a file holds. An `.hdr` file that is really an ENVI, ESRI or NIfTI header is named as such.
 - Show Photoshop files saved without "Maximize Compatibility", and Krita and OpenRaster files without a merged image, as composed from their layers. They used to show the white placeholder or a small thumbnail.

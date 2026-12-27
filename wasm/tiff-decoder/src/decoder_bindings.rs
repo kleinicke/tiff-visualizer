@@ -2165,6 +2165,11 @@ pub fn heic_plan(data: &[u8]) -> Result<String, JsValue> {
 }
 
 #[wasm_bindgen]
+pub fn image_details(data: &[u8], format: &str) -> Result<String, JsValue> {
+    core::image_details(data, format).map_err(js_error)
+}
+
+#[wasm_bindgen]
 pub fn czi_header(head: &[u8]) -> Result<String, JsValue> {
     core::czi_header(head).map_err(js_error)
 }

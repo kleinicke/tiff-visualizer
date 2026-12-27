@@ -3195,8 +3195,16 @@ impl SdtViews {
 /// Where the HEVC data of a HEIC photo is and how to put its tiles together,
 /// as JSON. The pixels are decoded elsewhere: this crate has no HEVC decoder.
 #[cfg(feature = "heif")]
+#[cfg(feature = "heif")]
 pub fn heic_plan(data: &[u8]) -> Result<String, DecodeError> {
     formats::heif::heif_plan_json(data)
+}
+
+/// What the headers of a `webp`, `avif`, `heic`, `bmp`, `ico` or `tga` file say
+/// besides the pixels, as JSON for the Metadata panel.
+#[cfg(feature = "heif")]
+pub fn image_details(data: &[u8], format: &str) -> Result<String, DecodeError> {
+    formats::image_details::image_details_json(data, format)
 }
 
 // Canonical Rust names. The `*_fast` spellings above are retained because the

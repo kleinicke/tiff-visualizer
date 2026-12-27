@@ -109,7 +109,12 @@ for (const { file, bytes: generated, keep, unit, bottomUp, zeros } of CASES) {
 for (const [name, bytes, fields] of [
   ['cut.tga', tga(0).subarray(0, 18 + SIZE * 3 * 20), ['TGA (24-bit)', '64 x 64', 'Only 20 of 64 rows could be read']],
   ['cut.png', png(2, 16).subarray(0, 4000), ['PNG', '64 x 64', 'rows could be read']],
-  ['whole.webp', fs.readFileSync('test-samples/webp_exif_rotate90.webp'), ['WebP', 'Dimensions']],
+  ['whole.webp', fs.readFileSync('test-samples/webp_exif_rotate90.webp'), ['WebP', 'Dimensions', 'Coding', 'Orientation']],
+  ['deep.avif', fs.readFileSync('test-samples/avif_rgb10.avif'), ['AVIF, 10-bit source (8-bit)', 'Bits per sample in the file']],
+  ['photo.avif', fs.readFileSync('test-samples/avif_exif_icc.avif'), ['AVIF (8-bit)', 'sRGB', 'Camera Co', 'Model 7']],
+  ['pattern.bmp', fs.readFileSync('test-samples/e2e/pattern.bmp'), ['BMP', 'BITMAPINFOHEADER']],
+  ['pattern.ico', fs.readFileSync('test-samples/e2e/pattern.ico'), ['ICO', 'Pictures']],
+  ['pattern.tga', fs.readFileSync('test-samples/tga_rgb24_rle.tga'), ['TGA', 'True color, run lengths']],
 ] as [string, Buffer, string[]][]) {
   test(`the Metadata panel describes ${name}`, async ({ page }) => {
     await page.goto('/');
