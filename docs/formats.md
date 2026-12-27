@@ -85,7 +85,7 @@ floating-point sample formats. Big TIFF (`tf8`, `btf`) is included. Tiles that
 a sparse GeoTIFF never wrote read as zeros.
 
 Compression: none, LZW, Deflate, PackBits, Zstd, LZMA, LERC (including GDAL's
-LERC_DEFLATE and LERC_ZSTD), PNG-in-TIFF, JPEG, JPEG 2000 (including the
+LERC_DEFLATE and LERC_ZSTD), PNG-in-TIFF, JPEG (also lossless and 12-bit), JPEG 2000 (including the
 Aperio 33003/33004/33005 codes slide scanners write), JPEG XR (34934, and the
 22610 code Hamamatsu NDPI files use), JPEG XL (50002, and the 52546 that DNG 1.7
 defines), WebP, and CCITT Group 3/4 and Modified Huffman fax (stripped or tiled). Every one of these is decoded in pure Rust, so they
