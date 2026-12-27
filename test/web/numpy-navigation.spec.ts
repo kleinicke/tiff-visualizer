@@ -454,3 +454,24 @@ test('a large archive reads its directory and one plane at a time', async ({ pag
   const sent = await page.evaluate(() => (window as any).__numpyRequests.map((request: { bytes: number }) => request.bytes));
   expect(Math.max(...sent)).toBeLessThan(1_200_000);
 });
+
+test('a Fortran-order matrix too large for a canvas opens the right way round', async ({ page }) => {
+  // Wider than a canvas may be, so it opens in pieces; stored column by column.
+  const matrix = npy([60, 40000], { dtype: '<u2', fortran: true, value: (_, [y, x]) => y * 1000 + x % 1000 });
+  await page.goto('/');
+  await page.locator('#web-file-input').setInputFiles({ name: 'columns.npy', mimeType: 'application/octet-stream', buffer: matrix });
+  await expect(page.locator('#web-status-size')).toContainText('40000x60');
+  const at = (x: number, y: number) => page.evaluate(([x, y]) => new Promise<number[]>((resolve, reject) => {
+    const id = crypto.randomUUID();
+    window.addEventListener('__numpyMessage', event => {
+      const message = (event as CustomEvent).detail;
+      if (message.type !== 'automationResult' || message.id !== id) return;
+      if (message.error) reject(new Error(message.error)); else resolve(message.result.values);
+    });
+    window.postMessage({ type: 'automationRequest', id, operation: 'pixel', args: { x, y } }, location.origin);
+  }), [x, y]);
+  await expect(page.locator('body')).toHaveClass(/ready/);
+  expect(await at(0, 0)).toEqual([0]);
+  // Coordinates of the overview, which holds every second row and column.
+  expect(await at(6173, 29)).toEqual([58346]);
+});

@@ -26,11 +26,12 @@ export function parseNpyHeader(buffer: ArrayBufferLike, byteOffset = 0, byteLeng
 	const shape = /['"]shape['"]\s*:\s*[([]([^)\]]+)[)\]]/.exec(header)?.[1]
 		.split(',').map(value => value.trim()).filter(Boolean).map(value => /^\d+L?$/.test(value) ? parseInt(value, 10) : NaN);
 	if (!dtype || !shape || !shape.every(value => Number.isSafeInteger(value) && value >= 0)) throw new Error('Invalid NPY header');
-	// Accept only an explicit C-order declaration. A missing field or an
+	// Accept only an explicit declaration of the order. A missing field or an
 	// unrecognized spelling must never silently turn a column-major matrix
 	// into a row-major one.
-	if (!/['"]fortran_order['"]\s*:\s*False\b/.test(header)) return null;
-	return { dtype, shape, dataOffset: headerStart + headerLength };
+	const order = /['"]fortran_order['"]\s*:\s*(True|False)\b/.exec(header)?.[1];
+	if (!order) return null;
+	return { dtype, shape, fortran: order === 'True', dataOffset: headerStart + headerLength };
 }
 
 export const NPY_RANGE_MIN_BYTES = 8 * 1024 * 1024;
@@ -72,6 +73,8 @@ export interface NpyPlane {
 	dataOffset: number;
 	/** Whether the stored shape has a channel axis (kept in the pieces' headers). */
 	channelAxis: boolean;
+	/** Stored column by column (Fortran order); only without a channel axis. */
+	columnMajor?: boolean;
 }
 
 function exactBuffer(bytes: Uint8Array): ArrayBufferLike {
@@ -90,7 +93,7 @@ function tooLargeWhole(plane: NpyPlane, size: number): NpyPlane | null {
 
 /**
  * The matrix `prefix` (the first bytes of a `size`-byte file) describes, when
- * it is a C-order vector (one row) or 2D array, optionally with 1, 3 or 4
+ * it is a vector (one row) or 2D array, in C order optionally with 1, 3 or 4
  * trailing channels, that is too large to open whole. Null for everything else.
  */
 export function npyScenePlane(prefix: Uint8Array | undefined, size: number): NpyPlane | null {
@@ -98,15 +101,17 @@ export function npyScenePlane(prefix: Uint8Array | undefined, size: number): Npy
 	let parsed: ReturnType<typeof parseNpyHeader>;
 	try { parsed = parseNpyHeader(exactBuffer(prefix)); } catch { return null; }
 	if (!parsed) { return null; }
-	const { dtype, shape, dataOffset } = parsed;
+	const { dtype, shape, fortran, dataOffset } = parsed;
 	const item = /^[<>=|]?[fiub](\d+)$/.exec(dtype);
 	const itemBytes = item ? Number(item[1]) : 0;
 	if (![1, 2, 4, 8].includes(itemBytes)) { return null; }
 	const channelAxis = shape.length === 3;
 	if (shape.length !== 1 && shape.length !== 2 && !(channelAxis && [1, 3, 4].includes(shape[2]))) { return null; }
+	if (fortran && channelAxis) { return null; }
 	const [height, width] = shape.length === 1 ? [1, shape[0]] : shape;
 	const channels = channelAxis ? shape[2] : 1;
-	return tooLargeWhole({ dtype, itemBytes, width, height, channels, dataOffset, channelAxis }, size);
+	return tooLargeWhole({ dtype, itemBytes, width, height, channels, dataOffset, channelAxis,
+		...(fortran && shape.length === 2 ? { columnMajor: true } : {}) }, size);
 }
 
 /**
@@ -137,8 +142,9 @@ export function isNpyStack(prefix: Uint8Array | undefined, size: number): boolea
 	if (size < NPY_RANGE_MIN_BYTES) { return false; }
 	try {
 		const bytes = prefix.byteOffset || prefix.byteLength !== prefix.buffer.byteLength ? Uint8Array.from(prefix).buffer : prefix.buffer;
-		const shape = parseNpyHeader(bytes)?.shape;
-		if (!shape || shape.length < 3 || shape.some(n => !n)) { return false; }
+		const { shape, fortran } = parseNpyHeader(bytes) ?? {};
+		// A plane of a Fortran-order stack is spread over the whole file.
+		if (!shape || fortran || shape.length < 3 || shape.some(n => !n)) { return false; }
 		// Channels-last images use the full final three dimensions at open.
 		const tail = [1, 3, 4].includes(shape[shape.length - 1]) ? 3 : 2;
 		return shape.slice(0, -tail).some(n => n > 1);
