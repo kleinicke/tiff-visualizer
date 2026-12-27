@@ -72,3 +72,46 @@ test('a large JPEG 2000 opens reduced and measures the stored samples', async ({
   expect([inspect.width, inspect.height, inspect.fullWidth, inspect.fullHeight]).toEqual([32, 24, 64, 48]);
   expect(await measured({ x: 4, y: 3, width: 20, height: 17 })).toEqual(whole);
 });
+
+test('a georeferenced JPEG 2000 shows the map position under the pointer', async ({ page }) => {
+  await captureViewerMessages(page);
+  await openInViewer(page, FILES + 'geo_utm.jp2');
+  const position = page.evaluate(() => new Promise<string>(resolve => {
+    window.addEventListener('__testViewerMessage', event => {
+      const message = (event as CustomEvent).detail;
+      if (message.type === 'pixelFocus' && /E \d/.test(String(message.value))) { resolve(String(message.value)); }
+    });
+  }));
+  const { width, height } = page.viewportSize()!;
+  await page.mouse.move(width / 2, height / 2);
+  await page.mouse.move(width / 2 + 3, height / 2 + 3);
+  const [, x, y, east, north] = /(\d+)x(\d+).*E ([\d.]+) m, N ([\d.]+) m/.exec(await position)!.map(Number);
+  expect([east, north]).toEqual([399960 + 10 * (x + 0.5), 5800020 - 10 * (y + 0.5)]);
+});
+
+test('moving on from a large JPEG 2000 ends its decode', async ({ page }) => {
+  // The committed sample decodes in shares only with a lower threshold.
+  await page.addInitScript(() => {
+    (globalThis as any).__tiffVisualizerJp2SharesMinBytes = 0;
+    const post = Worker.prototype.postMessage;
+    const terminate = Worker.prototype.terminate;
+    const busy = new WeakSet<Worker>();
+    (globalThis as any).__ended = 0;
+    Worker.prototype.postMessage = function (this: Worker, message: any, ...rest: any[]) {
+      if (message?.kind === 'jp2-blocks' && !(globalThis as any).__letThrough) { busy.add(this); return; }
+      return (post as any).call(this, message, ...rest);
+    };
+    Worker.prototype.terminate = function (this: Worker) {
+      if (busy.has(this)) { (globalThis as any).__ended++; }
+      return terminate.call(this);
+    };
+  });
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
+  await page.locator('#web-file-input').setInputFiles(FILES + 'geo_utm.jp2');
+  await page.waitForTimeout(1500);
+  expect(await page.evaluate(() => (globalThis as any).__ended)).toBe(0);
+  await page.evaluate(() => { (globalThis as any).__letThrough = true; });
+  await page.locator('#web-file-input').setInputFiles('test-samples/standalone_rgb8.jp2');
+  await expect(page.locator('body')).toHaveClass(/(^|\s)ready(\s|$)/, { timeout: 30_000 });
+  expect(await page.evaluate(() => (globalThis as any).__ended)).toBeGreaterThan(1);
+});

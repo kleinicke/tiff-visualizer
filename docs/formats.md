@@ -273,6 +273,11 @@ measurements still read the stored samples; the automatic display range comes
 from the reduced picture. Files with a palette, with components of different
 sizes, or with an image offset are always decoded whole.
 
+The readout shows map coordinates for georeferenced files, from a GeoJP2 box or
+else a GMLJP2 grid, in the file's own reference system. The capture resolution
+box gives the pixel size for measuring and the scale bar. The Metadata panel
+lists the reference system, XML boxes and Exif tags.
+
 A file that is cut short opens as far as its data goes, with a message that
 parts are missing. JPEG 2000 inside TIFF, DICOM and EXR is refused in that case.
 
