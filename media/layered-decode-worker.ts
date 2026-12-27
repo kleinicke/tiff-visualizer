@@ -3,7 +3,7 @@
 import { decodeLayeredPreviewAsync, PsdLayerPrefetch, setBandCompositor, setFastPngRgbaDecoder, setPsdRowsDecoder, type PsdRowsDecoder } from './modules/layered-preview-decoders.js';
 import { composite, setExactRgbaCompositor, type CompositeResult, type Layer } from './modules/layer-compositor.js';
 import { canComposeInBands, finiteRangeOf, mergeBands, sliceLayersForBand } from './modules/layer-compositor-bands.js';
-import initTiffWasm, { decode_png_rgba8, decode_psd_composite_rows, ExactRgbaComposite } from './wasm/tiff-wasm.js';
+import initTiffWasm, { decode_png_rgba8, decode_psd_composite_rows, decode_psd_zip_layer, ExactRgbaComposite } from './wasm/tiff-wasm.js';
 import { releaseBuffer } from './modules/release-buffer.js';
 import { decodeFailure, failureMessage } from './modules/decode-failure.js';
 
@@ -33,8 +33,9 @@ let psdRows: PsdRowsDecoder | null = null;
 function useRustPng(module: WebAssembly.Module): Promise<void> {
 	return initTiffWasm({ module_or_path: module }).then(() => {
 		setExactRgbaCompositor(ExactRgbaComposite);
-		psdRows = (blob, counts, width, rows, targets, compression, grayscale) =>
-			decode_psd_composite_rows(blob, counts, width, rows, targets, compression, false, grayscale, false);
+		psdRows = (blob, counts, width, rows, targets, compression, grayscale, depth) => compression >= 2
+			? decode_psd_zip_layer(blob, counts, width, rows, targets, grayscale, depth, compression === 3)
+			: decode_psd_composite_rows(blob, counts, width, rows, targets, compression, false, grayscale, false, depth, false);
 		setPsdRowsDecoder(psdRows);
 		setFastPngRgbaDecoder(bytes => {
 			let decoded;

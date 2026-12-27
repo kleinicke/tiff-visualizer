@@ -3,6 +3,8 @@ import * as path from 'node:path';
 import { expect, test } from '@playwright/test';
 
 import { automation, captureViewerMessages } from './viewer-automation';
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { writeDeepPsd } = require('../lib/deep-psd.cjs');
 
 /**
  * ag-psd refuses Lab, duotone and multichannel documents outright ("Color
@@ -116,4 +118,40 @@ test('a multichannel PSD shows its inks on white', async ({ page }) => {
   await expect.poll(async () => (await pixel(page, 1, 1)).slice(0, 3)).toEqual([0, 255, 128]);
   await page.locator('[data-nav-key="layered:Channel"] select').selectOption({ label: 'Yellow' });
   await expect.poll(async () => (await pixel(page, 1, 1)).slice(0, 3)).toEqual([128, 128, 128]);
+});
+
+for (const depth of [16, 32]) test(`a large ${depth}-bit PSD decodes on the worker pool and keeps its samples`, async ({ page }) => {
+  await page.addInitScript(() => {
+    const kinds: string[] = (window as any).workerJobs = [];
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (this: Worker, message: any, ...rest: any[]) {
+      if (message?.kind) { kinds.push(message.kind); }
+      return (post as any).call(this, message, ...rest);
+    };
+  });
+  await captureViewerMessages(page);
+  await page.goto('/');
+  const sample = (c: number, x: number, y: number) => c === -1 ? 0.5 : (c + 1) * ((x >> 4) + (y >> 4)) / 1024;
+  const bytes = writeDeepPsd({
+    width: 1700, height: 1300, depth,
+    layers: [
+      { left: 0, top: 0, right: 1700, bottom: 1300, channels: [0, 1, 2], compression: 3, sample, name: 'Base' },
+      { left: 100, top: 40, right: 300, bottom: 240, channels: [-1, 0, 1, 2], compression: 2, sample, name: 'Half' },
+    ],
+    composite: { channels: 3, compression: 1, sample },
+  });
+  await page.locator('#web-file-input').setInputFiles({ name: 'deep.psd', mimeType: 'image/vnd.adobe.photoshop', buffer: Buffer.from(bytes) });
+  await expect(page.locator('body')).toHaveClass(/ready/, { timeout: 30_000 });
+  const inspect = await automation(page, 'inspect');
+  expect([inspect.width, inspect.height, inspect.sourceNumericType]).toEqual([1700, 1300, depth === 16 ? 'uint16' : 'float32']);
+  const at = [1000, 700] as const;
+  const expected = [0, 1, 2].map(c => depth === 16 ? Math.round(sample(c, ...at) * 65535) : Math.fround(sample(c, ...at)));
+  const values = async () => ((await automation(page, 'pixel', { x: at[0], y: at[1] })).values as number[]).slice(0, 3);
+  expect(await values()).toEqual(expected);
+  expect(await page.evaluate(() => (window as any).workerJobs)).toContain('psd-rows');
+
+  const shown = await pixel(page, ...at);
+  await page.locator('.layered-preview-overlay').getByRole('button', { name: 'Open Layers' }).dispatchEvent('click');
+  await expect(page.locator('.layers-panel .layer-name')).toHaveText(['Half', 'Base']);
+  await expect.poll(async () => (await pixel(page, ...at)).map((v, c) => Math.abs(v - shown[c]) <= 1)).toEqual([true, true, true, true]);
 });

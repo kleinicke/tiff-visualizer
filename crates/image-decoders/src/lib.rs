@@ -2426,20 +2426,21 @@ pub fn decode_psd_channel<S: PsdBytes + ?Sized>(
     formats::psd_channels::decode_psd_channel(data, index as usize)
 }
 
-/// Where each row of an 8-bit RGB or grayscale Photoshop composite starts, for decoding
+/// Where each row of an RGB or grayscale Photoshop composite starts, for decoding
 /// row ranges in parallel with `decode_psd_composite_rows`. Only the header,
 /// section lengths and row-length table are read from `data`.
 ///
 /// # Errors
 ///
-/// Not an 8-bit RGB or grayscale PSD/PSB with a raw or `PackBits` composite,
-/// or truncated.
+/// Not an RGB or grayscale PSD/PSB with a raw or `PackBits` composite, or
+/// truncated.
 #[cfg(feature = "psd")]
 pub fn psd_composite_plan<S: PsdBytes + ?Sized>(data: &S) -> Result<PsdCompositePlan, DecodeError> {
     formats::psd::psd_composite_plan(data)
 }
 
-/// Decode `rows` composite rows to RGBA, byte for byte what ag-psd produces.
+/// Decode `rows` composite rows to RGBA, byte for byte what ag-psd produces
+/// (16 and 32-bit samples little-endian).
 /// `blob` holds the rows of each planned channel in turn, `counts` their
 /// lengths in the same order.
 ///
@@ -2454,6 +2455,23 @@ pub fn decode_psd_composite_rows(
     layout: &PsdRowLayout,
 ) -> Result<Vec<u8>, DecodeError> {
     formats::psd::decode_psd_composite_rows(blob, counts, rows as usize, layout)
+}
+
+/// Decode a Photoshop layer whose channels are ZIP streams, `lengths` bytes
+/// each in `blob`, to RGBA, byte for byte what ag-psd produces.
+///
+/// # Errors
+///
+/// A stream that is damaged or does not hold exactly the layer's samples.
+#[cfg(feature = "psd")]
+pub fn decode_psd_zip_layer(
+    blob: &[u8],
+    lengths: &[u32],
+    rows: u32,
+    layout: &PsdRowLayout,
+    predicted: bool,
+) -> Result<Vec<u8>, DecodeError> {
+    formats::psd_deep::decode_zip_layer(blob, lengths, rows as usize, layout, predicted)
 }
 
 /// The whole composite of an 8-bit PSD/PSB as RGBA (width, height, bytes),
