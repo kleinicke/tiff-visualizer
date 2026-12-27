@@ -50,8 +50,12 @@ Files upstream refuses or shows wrongly:
   the file, the first codestream of several is decoded, opacity and
   premultiplied opacity are told apart.
 
-Settings: `DecodeSettings::reduction` (resolution levels to leave out) and
-`DecodeSettings::components` (which components to decode).
+Settings: `DecodeSettings::reduction` (resolution levels to leave out),
+`DecodeSettings::components` (which components to decode) and
+`DecodeSettings::region` (only a rectangle). For a region `src/j2c/window.rs`
+cuts every wavelet level and band of a tile down to what the rectangle depends
+on, after the packet headers are read; blocks outside are never decoded and the
+samples equal those of the whole decode exactly.
 
 Memory: large allocations fail with `ImageTooLarge` instead of aborting. A
 single-tile image takes over the wavelet's output instead of copying it.
@@ -61,8 +65,8 @@ tests that need the upstream corpus.
 
 ## Tests
 
-`crates/image-decoders/tests/public_api.rs` checks that shares finish to the
-whole decode's samples, that HTJ2K is lossless, and decodes the files in
+`crates/image-decoders/tests/public_api.rs` checks that shares and regions equal the
+whole decode, that HTJ2K is lossless, and decodes the files in
 `test-samples/jpeg2000/` against samples from OpenJPEG.
 `npm run test:reference-readers` compares more files with imagecodecs.
 

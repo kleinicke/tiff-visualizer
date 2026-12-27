@@ -51,3 +51,24 @@ async function alphas(page: import('@playwright/test').Page): Promise<number[]> 
     return [...new Set(data.filter((_, i) => i % 4 === 3))].sort((a, b) => a - b);
   }, png);
 }
+
+test('a large JPEG 2000 opens reduced and measures the stored samples', async ({ page }) => {
+  await captureViewerMessages(page);
+  const file = 'test-samples/standalone_rgb8.jp2';
+  const measured = async (region: Record<string, number>) => {
+    const { rows } = await automation(page, 'region', region);
+    return rows.map(({ mean, min, max }: Record<string, number>) => ({ mean, min, max }));
+  };
+  await openInViewer(page, file);
+  const whole = await measured({ x: 8, y: 6, width: 40, height: 34 });
+  expect(whole.length).toBeGreaterThan(0);
+
+  // A committed sample stands in for a file of 50 megapixels.
+  await page.addInitScript(() => { (globalThis as any).__tiffVisualizerJp2SceneMinPixels = 1000; });
+  const { inspect } = await openInViewer(page, file);
+  const scene = page.locator('.pyramid-scene');
+  await expect(scene).toHaveAttribute('data-scene-width', '64');
+  await expect(scene).toHaveAttribute('data-scene-height', '48');
+  expect([inspect.width, inspect.height, inspect.fullWidth, inspect.fullHeight]).toEqual([32, 24, 64, 48]);
+  expect(await measured({ x: 4, y: 3, width: 20, height: 17 })).toEqual(whole);
+});

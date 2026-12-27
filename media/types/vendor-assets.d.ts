@@ -205,6 +205,12 @@ declare module '*/wasm/codec-wasm.js' {
     export const decode_exr_channels: any;
     export const decode_netcdf_fast: any;
     export const decode_jpeg2000_fast: any;
+    export class Jpeg2000Source {
+        constructor(data: Uint8Array);
+        layout(): Uint32Array;
+        region(reduction: number, x: number, y: number, width: number, height: number, view?: number): any;
+        free(): void;
+    }
     export const decode_jpeg2000_from_parts: any;
     export const jpeg2000_code_block_part: any;
     export const decode_jpeg_lossless_fast: any;

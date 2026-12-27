@@ -262,6 +262,12 @@ says so; otherwise the picture is drawn opaque and the pixel readout lists the
 component as another band. A file with more than four components gets a
 **Component** selector: components 1 to 3 as RGB, or one at a time.
 
+Images above 50 megapixels open reduced, from only the lower resolution levels
+the file already contains, and load detail where you zoom in. The readout and
+measurements still read the stored samples; the automatic display range comes
+from the reduced picture. Files with a palette, with components of different
+sizes, or with an image offset are always decoded whole.
+
 A file that is cut short opens as far as its data goes, with a message that
 parts are missing. JPEG 2000 inside TIFF, DICOM and EXR is refused in that case.
 
@@ -684,6 +690,9 @@ the stored values; PQ and HLG pictures are drawn as they are stored. CMYK files
 are shown as RGB without their profile. Alpha that is premultiplied in an
 integer file is divided out; a float file keeps its stored values and is shown
 on black.
+
+The Metadata panel names the coding (lossy, repacked JPEG), the colour space and
+the Exif tags, also from compressed metadata.
 
 A file that is cut short shows the parts and the sharpness that arrived, with a
 notice. What is missing is 0, or NaN in a float file.
