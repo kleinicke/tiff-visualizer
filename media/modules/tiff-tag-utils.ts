@@ -1,5 +1,6 @@
 "use strict";
 
+import { jpegSegments } from './jpeg-process.js';
 import { loadPako } from './lazy-vendor-loader.js';
 
 /** More text than anyone reads in the panel; a few kilobytes can inflate to gigabytes. */
@@ -246,35 +247,11 @@ export function flattenObjectToTags(obj: any, group: string): TagEntry[] {
  * if the file isn't a JPEG or carries no Exif APP1 segment.
  */
 export function findJpegExifBlob(bytes: Uint8Array): Uint8Array | null {
-	if (!(bytes instanceof Uint8Array) || bytes.length < 4) { return null; }
-	if (bytes[0] !== 0xFF || bytes[1] !== 0xD8) { return null; } // not a JPEG (no SOI)
-
-	let offset = 2;
-	while (offset + 4 <= bytes.length) {
-		if (bytes[offset] !== 0xFF) { break; } // not a marker — malformed, stop scanning
-		const marker = bytes[offset + 1];
-		offset += 2;
-		// Markers with no payload: TEM (0x01) and RST0-7 (0xD0-0xD7).
-		if (marker === 0x01 || (marker >= 0xD0 && marker <= 0xD7)) { continue; }
-		if (marker === 0xD9) { break; } // EOI
-		if (marker === 0xDA) { break; } // SOS — entropy-coded data follows, no more markers to scan
-		if (offset + 2 > bytes.length) { break; }
-		const segmentLength = (bytes[offset] << 8) | bytes[offset + 1]; // includes these 2 length bytes
-		const payloadStart = offset + 2;
-		const payloadEnd = offset + segmentLength;
-		if (segmentLength < 2 || payloadEnd > bytes.length) { break; }
-
-		if (marker === 0xE1 && payloadEnd - payloadStart >= 6) { // APP1
-			const sig = [0x45, 0x78, 0x69, 0x66, 0x00, 0x00]; // "Exif\0\0"
-			let matches = true;
-			for (let i = 0; i < 6; i++) {
-				if (bytes[payloadStart + i] !== sig[i]) { matches = false; break; }
-			}
-			if (matches) {
-				return bytes.subarray(payloadStart + 6, payloadEnd);
-			}
+	const signature = [0x45, 0x78, 0x69, 0x66, 0x00, 0x00]; // "Exif\0\0"
+	for (const { marker, start, end } of jpegSegments(bytes)) {
+		if (marker === 0xe1 && end <= bytes.length && end - start >= 6 && signature.every((byte, i) => bytes[start + i] === byte)) {
+			return bytes.subarray(start + 6, end);
 		}
-		offset = payloadEnd;
 	}
 	return null;
 }
