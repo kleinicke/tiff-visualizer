@@ -1501,6 +1501,8 @@ export async function tryStripParallelDecode(
 	} finally { plan.free(); }
 }
 
+let nextPageWorker = 0;
+
 async function decodeStripPlan(
 	bytes: Uint8Array, metadata: Uint8Array, wasm: any, plan: any, planStart: number,
 	stream?: TiffImageStream, onDispatched?: () => void, pageIndex = 0,
@@ -1615,6 +1617,8 @@ async function decodeStripPlan(
 	};
 	const dispatchStart = performance.now();
 	let dispatched = 0;
+	// Several small pages or map tiles can decode at once, one worker each.
+	const firstWorker = ranges.length === 1 ? nextPageWorker++ : 0;
 	const jobs = ranges.map(async (range, index) => {
 		// Blocks, not units: a tile row contributes `blocksPerUnit` of them.
 		const firstBlock = range.first * blocksPerUnit;
@@ -1638,7 +1642,7 @@ async function decodeStripPlan(
 			counts: rangeCounts.buffer,
 			firstStrip: range.first,
 			...layout,
-		}, [blob.buffer, rangeCounts.buffer], index);
+		}, [blob.buffer, rangeCounts.buffer], firstWorker + index);
 	});
 
 	// Copy each range in as it ARRIVES rather than after Promise.all: the

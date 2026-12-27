@@ -32,8 +32,7 @@ async function main() {
 	try {
 		const address = server.address();
 		const url = `http://127.0.0.1:${address.port}/house.tif`;
-		const GeoTIFF = await import('geotiff');
-		global.window = { GeoTIFF };
+		global.window = {};
 		global.navigator = { platform: 'Linux' };
 		global.document = { body: {}, createElement: () => ({}) };
 		global.ImageData = class ImageData {
@@ -46,17 +45,24 @@ async function main() {
 		const { TiffProcessor } = await import(
 			path.join('..', 'out', 'media', 'modules', 'tiff-processor.js').replace(/\\/g, '/')
 		);
+		const { RangedTiff } = await import('../out/media/modules/ranged-tiff.js');
+		const { TiffRangeSource } = await import('../out/media/modules/remote-tiff-source.js');
+		const wasm = await import(path.join('..', 'media', 'wasm', 'tiff-wasm.js').replace(/\\/g, '/'));
+		const wasmBytes = fs.readFileSync(path.join(__dirname, '..', 'media', 'wasm', 'tiff-wasm.wasm'));
+		await wasm.default({ module_or_path: wasmBytes });
+		// The viewer's own copy of the module, compiled here instead of fetched.
+		global.__tiffVisualizerDecoderWarmup = { wasmModulePromise: WebAssembly.compile(wasmBytes) };
+		/** Attach a file without decoding any of it, as a processor that is already showing it. */
+		const openRemote = async (target, address) => {
+			target._remoteTiff = await RangedTiff.open(new TiffRangeSource(address), wasm);
+			target._remoteTiffUrl = address;
+			target.pageDirectory = target._remoteTiff.pageDirectory;
+		};
 		const processor = new TiffProcessor({ settings: {} }, null);
-		processor._remoteTiff = await GeoTIFF.fromUrl(url, {
-			blockSize: 64 * 1024,
-			cacheSize: 16,
-			allowFullFile: false,
-		});
-		processor._remoteTiffUrl = url;
+		processor.settingsManager.settings.remoteTiffUrl = url;
+		await openRemote(processor, url);
 		const actual = await processor._decodeRemoteRegionRaw(0, { x: 200, y: 200, width: 8, height: 8 });
 
-		const wasm = await import(path.join('..', 'media', 'wasm', 'tiff-wasm.js').replace(/\\/g, '/'));
-		await wasm.default({ module_or_path: fs.readFileSync(path.join(__dirname, '..', 'media', 'wasm', 'tiff-wasm.wasm')) });
 		const expectedRegion = wasm.decode_tiff_region(source, 0, 200, 200, 8, 8);
 		const expected = expectedRegion.take_data_as_f32();
 		assert.deepStrictEqual(Array.from(actual.data), Array.from(expected), 'range and local decoders must return identical samples');
@@ -86,9 +92,6 @@ async function main() {
 		const described = [];
 		for (const page of [0, 1]) {
 			const remote = new TiffProcessor({ settings: {} }, { postMessage() {} });
-			remote._remoteTiff = await GeoTIFF.fromUrl(geoUrl, { allowFullFile: false });
-			remote._remoteTiffUrl = geoUrl;
-			remote.pageDirectory = await remote._buildRemotePageDirectory(remote._remoteTiff);
 			await remote._processRemoteTiff(geoUrl, page, undefined, 0);
 			assert.strictEqual(remote.rawTiffData.ifd.width, page ? 64 : 128);
 			assert.strictEqual(remote._gdalNodata, 0);
@@ -100,7 +103,7 @@ async function main() {
 		assert.deepStrictEqual(described[1], described[0], 'a remote level keeps the metadata of the full image');
 		console.log('✅ Remote pyramid level keeps placement and band metadata');
 
-		processor.settingsManager.settings.remoteTiffUrl = url;
+		source = fs.readFileSync(path.join(__dirname, '..', 'test-samples', 'house.tif'));
 		const progressive = await processor.load('unused', 0, {
 			displayWidth: 100,
 			maxAxis: 10000,
@@ -142,29 +145,19 @@ async function main() {
 		// request must never adopt the next load's signal or overwrite its page.
 		const superseded = new AbortController();
 		processor.loadSignal = superseded.signal;
-		let resolveCount;
+		let finishMetadata;
+		const metadata = processor._remoteTiff.metadata.bind(processor._remoteTiff);
 		const started = new Promise(resolve => {
-			processor._remoteTiff.getImageCount = () => new Promise(done => { resolveCount = done; resolve(); });
+			processor._remoteTiff.metadata = page => new Promise(done => { finishMetadata = () => done(metadata(page)); resolve(); });
 		});
 		const oldLoad = processor.load('obsolete');
 		await started;
 		superseded.abort();
 		processor.loadSignal = new AbortController().signal;
 		processor.pageCount = 23;
-		resolveCount(1);
+		finishMetadata();
 		await assert.rejects(oldLoad, error => error.name === 'AbortError');
 		assert.equal(processor.pageCount, 23);
-
-		// Failure from a previous pool must not tear down the new one.
-		let rejectOld;
-		processor._remoteDecodePool = { destroy() {} };
-		const oldRead = processor._readRemoteRasters({ readRasters: () => new Promise((_, reject) => {
-			rejectOld = reject;
-		}) }, { signal: processor.loadSignal });
-		const current = processor._remoteDecodePool = { destroy() { assert.fail('new pool was destroyed'); } };
-		rejectOld(new Error('old worker closed'));
-		await assert.rejects(oldRead, /old worker closed/);
-		assert.strictEqual(processor._remoteDecodePool, current);
 	} finally {
 		await new Promise(resolve => server.close(resolve));
 	}

@@ -1839,9 +1839,11 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			const restored = deserializeRoisFromState(persistedState.measureRois);
 			// No history entry: restoring is not an edit the user should be able
 			// to undo into an empty document.
-			roiManager.withoutHistory(() => roiManager.replaceAll(restored, { recordHistory: false }));
+			// After setup, as for the channels panel below: restoring measures the
+			// regions and saves the state, both through variables declared later.
+			queueMicrotask(() => roiManager.withoutHistory(() => roiManager.replaceAll(restored, { recordHistory: false })));
 		}
-		if (persistedState.isMeasurePanelVisible) { measurePanel.show(); }
+		if (persistedState.isMeasurePanelVisible) { queueMicrotask(() => measurePanel.show()); }
 		if (Array.isArray(persistedState.channelSettings)) {
 			channelSettings = persistedState.channelSettings;
 		}

@@ -87,8 +87,8 @@ a sparse GeoTIFF never wrote read as zeros.
 Compression: none, LZW, Deflate, PackBits, Zstd, LZMA, LERC (including GDAL's
 LERC_DEFLATE and LERC_ZSTD), PNG-in-TIFF, JPEG, JPEG 2000 (including the
 Aperio 33003/33004/33005 codes slide scanners write), JPEG XR (34934, and the
-22610 code Hamamatsu NDPI files use), JPEG XL (50002), WebP, and CCITT Group 3/4 and Modified
-Huffman fax (stripped or tiled). Every one of these is decoded in pure Rust, so they
+22610 code Hamamatsu NDPI files use), JPEG XL (50002, and the 52546 that DNG 1.7
+defines), WebP, and CCITT Group 3/4 and Modified Huffman fax (stripped or tiled). Every one of these is decoded in pure Rust, so they
 work the same in VS Code Web as on the desktop. LERC is lossy when it was
 written that way; the decoder reproduces the reconstruction its own encoder
 defines. Pixels a LERC blob marks invalid read as NaN in float rasters, as
@@ -516,7 +516,7 @@ Its decoder is a **separate WebAssembly module** from the one every other
 format shares, downloaded the first time you open a `.jxl` or a TIFF/DICOM
 declaring JPEG XL, and never otherwise
 — it is large enough that carrying it in the main module would slow down every
-TIFF open to no purpose. TIFF compression 50002 and DICOM transfer syntaxes
+TIFF open to no purpose. TIFF compressions 50002 and 52546 and DICOM transfer syntaxes
 `.4.110`, `.4.111`, and `.4.112` retry the complete container through this
 module, preserving page, metadata, sample-type, and Bits Stored handling.
 
