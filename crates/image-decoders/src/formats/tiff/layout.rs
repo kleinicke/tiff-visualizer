@@ -5,6 +5,7 @@ use super::block_codecs::{
 };
 use super::codecs::CcittCoding;
 use super::directory::{self as tag, Directory};
+use super::ojpeg;
 use super::strips::FloatStripPlan;
 use crate::DecodeError;
 
@@ -107,7 +108,7 @@ impl PageLayout {
         let tile_width = page.number(tag::TILE_WIDTH, 0);
         let tile_length = page.number(tag::TILE_LENGTH, 0);
         let tiled = tile_width > 0 && tile_length > 0;
-        Ok(Self {
+        let mut layout = Self {
             width,
             height,
             channels,
@@ -134,7 +135,11 @@ impl PageLayout {
             tile_width: if tiled { tile_width } else { 0 },
             tile_length: if tiled { tile_length } else { 0 },
             fill_order: page.number(tag::FILL_ORDER, 1),
-        })
+        };
+        if codec == 6 {
+            ojpeg::repair_layout(&mut layout, page);
+        }
+        Ok(layout)
     }
 
     pub fn codec(&self) -> u32 {

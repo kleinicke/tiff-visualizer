@@ -12,6 +12,7 @@ pub(crate) mod directory;
 pub(crate) mod fax;
 pub(crate) mod geokeys;
 mod layout;
+mod ojpeg;
 mod orientation;
 pub(crate) mod pages;
 pub(crate) mod region;
@@ -136,6 +137,9 @@ fn decode_samples(
     let color_codec = matches!(codec, 7 | 33003 | 34712 | 34934 | 50001 | 50002);
     if matches!(codec, 34676 | 34677) {
         return decode_sgilog(data, page, layout);
+    }
+    if codec == 6 {
+        return ojpeg::decode(data, page, layout);
     }
     if photometric == 6 && layout.channels == 3 && !color_codec {
         return decode_ycbcr(data, page, layout);

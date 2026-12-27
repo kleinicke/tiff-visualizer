@@ -111,7 +111,12 @@ JPEG 2000, JPEG XR, LERC, LZMA, WebP and lossless or 12-bit JPEG are decoded by
 a second WebAssembly module downloaded only when a file declares one of them —
 see "How the decoder is packaged" below.
 
-Not decoded: old-style JPEG (compression 6), and the legacy
+Old-style JPEG (compression 6) opens in the forms found in scanner archives: a
+complete JPEG inside the file, a separate header, or bare tables with the image
+in strips. Three-channel pages are read as YCbCr even where the file says RGB,
+as libtiff does.
+
+Not decoded: lossless old-style JPEG stored as bare tables, and the legacy
 PixarLog, ThunderScan, NeXT and JBIG codecs. Files using any of these
 report the codec by name rather than failing silently.
 
