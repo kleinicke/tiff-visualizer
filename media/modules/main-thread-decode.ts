@@ -21,7 +21,7 @@ import { initWasm } from './tiff-wasm-wrapper.js';
 import { initJxlDecoder } from './jxl-wasm-wrapper.js';
 import {
 	decodeHdrWithWasm,
-	decodeTgaWithWasm,
+	decodeRgbaRasterWithWasm,
 	decodeSgiWithWasm,
 	decodeCziWithWasm,
 	decodeLifWithWasm,
@@ -66,7 +66,12 @@ export async function decodeHdrLocal(buffer: ArrayBuffer) {
 
 export async function decodeTgaLocal(buffer: ArrayBuffer) {
 	const wasm = await requireWasm('TGA');
-	return decodeTgaWithWasm(wasm.decode_tga_rgba, buffer, 'main');
+	return decodeRgbaRasterWithWasm(wasm.decode_tga_rgba, 'tga', buffer, 'main');
+}
+
+export async function decodeBmpLocal(buffer: ArrayBuffer) {
+	const wasm = await requireWasm('BMP');
+	return decodeRgbaRasterWithWasm(wasm.decode_bmp_rgba, 'bmp', buffer, 'main');
 }
 
 export async function decodePpmLocal(buffer: ArrayBuffer) {

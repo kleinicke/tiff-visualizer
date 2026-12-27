@@ -57,7 +57,7 @@ import {
 } from './modules/channel-composite.js';
 import { RoiManager } from './modules/measure/roi-manager.js';
 import { RoiOverlay } from './modules/measure/roi-overlay.js';
-import { calibrationFromOme, calibrationFromCzi, calibrationFromDicom, calibrationFromNifti, calibrationFromTagList } from './modules/measure/calibration.js';
+import { calibrationFromOme, calibrationFromMicroscopy, calibrationFromDicom, calibrationFromNifti, calibrationFromTagList } from './modules/measure/calibration.js';
 import { deserializeRoi, parseSidecar, serializeRoi } from './modules/measure/roi-io.js';
 import { toScalarPlane, UNCALIBRATED, type Calibration, type MeasurementSource } from './modules/measure/types.js';
 import type { TagEntry } from './modules/tiff-tag-utils.js';
@@ -267,6 +267,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	const layeredDecodeWorkerClient = new DecodeWorkerClient('layeredDecodeWorker.bundle.js', false);
 	const fastRawWorkerClient = new FastRawWorkerClient(decodeWorkerClient);
 	tgaProcessor.decodeWorker = fastRawWorkerClient;
+	webImageProcessor.decodeWorker = decodeWorkerClient;
 	const processorFamilyLoads = new Map<string, Promise<void>>();
 	const installProcessor = (processor: any, worker: DecodeWorkerClient | FastRawWorkerClient = decodeWorkerClient) => {
 		processor.decodeWorker = worker;
@@ -339,7 +340,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 					import('./modules/czi-processor.js'),
 					import('./modules/main-thread-decode.js'),
 				]);
-				fitsProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'fits', formatLabel: 'FITS', formatType: 'fits', cacheSourceInWorker: true, parse: (buffer: ArrayBuffer, options: any) => decoders.decodeFitsLocal(buffer, options || {}) }));
+				fitsProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'fits', formatLabel: 'FITS', formatType: 'fits', cacheSourceInWorker: true, ranged: 'fits', parse: (buffer: ArrayBuffer, options: any) => decoders.decodeFitsLocal(buffer, options || {}) }));
 				jxrProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'jxr', formatLabel: 'JPEG XR', formatType: 'jxr', parse: decoders.decodeJxrLocal }));
 				jp2Processor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'jp2', formatLabel: 'JPEG 2000', formatType: 'jp2', parse: decoders.decodeJp2Local }));
 				jxlProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'jxl', formatLabel: 'JPEG XL', formatType: 'jxl', formatTypeFor: domain => (domain.sampleFormat === 3 ? 'jxl-float' : 'jxl'), parse: decoders.decodeJxlLocal }));
@@ -1100,12 +1101,15 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// The displayed format gates each source as well: returning to a cached
 		// PNG after a TIFF, DICOM or CZI leaves that processor's state in place.
 		const dicom = dicomProcessor._lastRaw && currentLoadFormat === 'DICOM' ? calibrationFromDicom(dicomProcessor.metadata) : null;
-		const czi = cziProcessor._lastRaw && currentLoadFormat === 'CZI' ? calibrationFromCzi(cziProcessor.metadata) : null;
+		const microscopy = currentLoadFormat === 'CZI' && cziProcessor._lastRaw ? calibrationFromMicroscopy(cziProcessor.metadata, 'czi')
+			: currentLoadFormat === 'ND2' && nd2Processor._lastRaw ? calibrationFromMicroscopy(nd2Processor.metadata, 'nd2')
+				: currentLoadFormat === 'LIF' && lifProcessor._lastRaw ? calibrationFromMicroscopy(lifProcessor.metadata, 'lif')
+					: null;
 		const nifti = npyProcessor._lastRaw && currentLoadFormat === 'NIfTI' ? calibrationFromNifti(npyProcessor.metadata) : null;
 		const tiff = currentLoadFormat === 'TIFF';
 		const ome = tiff ? tiffProcessor.rawTiffData?.ome || null : null;
 		const fromTags = tiff ? calibrationFromTagList(tiffProcessor._lastAllTags as TagEntry[] | null) : null;
-		measureCalibration = dicom || czi || nifti
+		measureCalibration = dicom || microscopy || nifti
 			|| (ome ? calibrationFromOme(ome) : null) || fromTags || { ...UNCALIBRATED };
 		roiOverlay.scheduleRedraw();
 	}
@@ -5303,8 +5307,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	 * Update image rendering with new settings
 	 */
 	async function updateImageWithNewSettings() {
+		const processor = activeProcessor();
 		const canRenderLazyPng = pngProcessor && pngProcessor.hasLazyNativeReadback();
-		if (!canvas || (!primaryImageData && !canRenderLazyPng && !pngProcessor._lastRaw)) {
+		// Behind a native first paint there is no ImageData yet, only samples.
+		if (!canvas || (!primaryImageData && !canRenderLazyPng && !processor?.activeImage?.raster)) {
 			return;
 		}
 		if (canRenderLazyPng && pngProcessor.canUseLazyNativeCanvasForSettings(settingsManager.settings)) {
@@ -5333,7 +5339,6 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			return;
 		}
 
-		const processor = activeProcessor();
 		if (!processor) return;
 		const renderGeneration = navigation.generation;
 		const renderCanvas = canvas;
@@ -5387,7 +5392,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				await renderImageDataToCanvas(newImageData, ctx);
 				if (renderGeneration !== navigation.generation) return;
 			}
-			if (processor === ppmProcessor || processor === pngProcessor) swapImageElementToCanvas();
+			if (processor === ppmProcessor || imageElement instanceof HTMLImageElement) swapImageElementToCanvas();
 			primaryImageData = newImageData;
 			updateHistogramData();
 			if (processor === tiffProcessor) void updateDetailPatch();
@@ -6716,6 +6721,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			title: currentLoadFormat === 'NIfTI' ? 'NIfTI' : planeNavProcessor?.config.formatLabel || 'Image',
 			controls: planeControlsFromSelectors(metadata),
 			loading,
+			note: metadata.notice || '',
 		});
 	}
 
@@ -7888,7 +7894,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// overlay is driven by a host message (a DICOM manifest) they could stay
 		// gone entirely. Only a format that can never navigate clears it, and it
 		// is cleared as soon as the format is known rather than on every load.
-		const NAVIGABLE_KINDS = ['npy', 'tiff', 'dicom', 'netcdf', 'czi', 'nd2', 'lif', 'sdt', 'exr'];
+		const NAVIGABLE_KINDS = ['npy', 'fits', 'tiff', 'dicom', 'netcdf', 'czi', 'nd2', 'lif', 'sdt', 'exr'];
 		if (!format || !NAVIGABLE_KINDS.includes(format.kind)) {
 			hideNavOverlay();
 		}

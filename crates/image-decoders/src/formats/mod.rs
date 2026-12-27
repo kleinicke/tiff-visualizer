@@ -1,3 +1,5 @@
+#[cfg(feature = "bmp")]
+pub(crate) mod bmp;
 pub(crate) mod compression;
 #[cfg(feature = "czi")]
 pub(crate) mod czi;
@@ -119,3 +121,16 @@ pub(crate) mod tiff;
 pub(crate) mod sgi;
 #[cfg(feature = "tga")]
 pub(crate) mod tga;
+
+/// A top-down RGBA8 raster plus what the source file declared.
+#[cfg(any(feature = "bmp", feature = "tga"))]
+pub struct RgbaRaster {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+    /// Bits per pixel as stored (the index size for colour-mapped images).
+    pub pixel_depth: u32,
+    pub is_grey: bool,
+    pub run_length: bool,
+    pub has_alpha: bool,
+}

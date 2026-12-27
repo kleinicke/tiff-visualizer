@@ -239,25 +239,30 @@ export function calibrationFromDicom(metadata: {
 }
 
 /**
- * Derive calibration from CZI scaling metadata.
+ * Derive calibration from the pixel size a microscopy file (CZI, ND2, LIF)
+ * declares.
  *
- * CZI stores scaling in metres per pixel; the parser has already converted to
+ * The files store it in different units; the parsers have already converted to
  * micrometres, which is the unit microscopy works in and avoids reporting a
  * sub-nanometre float for every measurement. ScalingZ becomes the depth so a
  * z-stack measures through-plane distances correctly.
  */
-export function calibrationFromCzi(metadata: {
+export function calibrationFromMicroscopy(metadata: {
 	scalingXUm?: unknown;
 	scalingYUm?: unknown;
 	scalingZUm?: unknown;
-} | null | undefined): Calibration | null {
+	/** What the rows of the picture are when not Y: 'Z' or 'T' of a line scan. */
+	rowAxis?: unknown;
+} | null | undefined, origin: 'czi' | 'nd2' | 'lif'): Calibration | null {
 	if (!metadata) { return null; }
 	const positive = (raw: unknown): number | undefined => {
 		const value = typeof raw === 'number' ? raw : Number(raw);
 		return Number.isFinite(value) && value > 0 ? value : undefined;
 	};
 	const width = positive(metadata.scalingXUm);
-	// A CZI that declares only one lateral scaling is square by definition.
+	// Rows of an xt scan are moments, not distances.
+	if (metadata.rowAxis && !positive(metadata.scalingYUm)) { return null; }
+	// A file that declares only one lateral scaling is square by definition.
 	const height = positive(metadata.scalingYUm) ?? width;
 	if (!width || !height) { return null; }
 	return {
@@ -265,7 +270,7 @@ export function calibrationFromCzi(metadata: {
 		pixelHeight: height,
 		pixelDepth: positive(metadata.scalingZUm),
 		unit: 'µm',
-		origin: 'czi',
+		origin,
 	};
 }
 
@@ -340,7 +345,8 @@ export function describeCalibration(calibration: Calibration): string {
 			: calibration.origin === 'dicom' ? 'from DICOM Pixel Spacing'
 				: calibration.origin === 'dicom-detector' ? 'from DICOM Imager Pixel Spacing (detector plane)'
 				: calibration.origin === 'dicom-scanned' ? 'from DICOM Nominal Scanned Pixel Spacing (film plane)'
-					: calibration.origin === 'czi' ? 'from CZI scaling metadata'
+					: calibration.origin === 'czi' || calibration.origin === 'nd2' || calibration.origin === 'lif'
+						? `from ${calibration.origin.toUpperCase()} scaling metadata`
 						: calibration.origin === 'nifti' ? 'from NIfTI voxel geometry'
 						: calibration.origin === 'imported' ? 'from the ROI file'
 						: 'set manually';
