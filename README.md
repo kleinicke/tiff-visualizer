@@ -4,7 +4,7 @@ Rust-based image decoding and GPU accelerated rendering for high-bit-depth, floa
 
 Supports TIFF/OME-TIFF (including embedded multi-file filesets), EXR, NPY/NPZ, NIfTI-1/2, PNG, JPEG, WebP, AVIF, HDR, JXL, JPEG XR, JPEG 2000, SGI RGB, TGA, BMP, ICO, PPM, PFM, PBM, PGM, PAM, FITS (including fpack .fz and .fits.gz), DICOM, NetCDF (classic and NetCDF-4), Zeiss CZI, Nikon ND2, Leica LIF, and Becker & Hickl SDT.
 Layered creative documents
-are previewed from OpenRaster, Krita, Photoshop PSD/PSB, GIMP XCF, and Affinity Photo files.
+are previewed from OpenRaster, Krita, Photoshop PSD/PSB, GIMP XCF, and Affinity files.
 
 The viewer supports 8-bit and 16-bit integer images as well as 16-bit and 32-bit floating-point images. You can inspect exact pixel values, normalize image data to custom ranges, adjust gamma and brightness, compare images, and export rendered or layered results. Decoding runs in Rust compiled to WebAssembly and compositing runs on the GPU, so large scientific images open and respond at native speed.
 
@@ -30,7 +30,7 @@ The viewer supports 8-bit and 16-bit integer images as well as 16-bit and 32-bit
 | JPEG 2000 (`.jp2`, `.jpf`, `.jpx`, `.j2k`, `.j2c`, `.jpc`, `.jph`, `.jhc`) |   Yes |     Yes |      No |      No | Decoded in Rust at native precision; a 12-bit Sentinel-2 band normalizes against 4095, not 65535                                                                                                                                    |
 | NIfTI-1/2                                                  |   Yes |     Yes |      No |     Yes | Scalar and RGB(A) `.nii` and `.nii.gz`; Z, time and vector-component navigation; see format notes for spatial and precision limits                                                                                                                      |
 | Xenium (`.xenium`)                                         |     — |       — |       — |       — | 10x Genomics `morphology_focus` bundles; [details](docs/xenium.md)                                                                                                                                                                  |
-| ORA / KRA / PSD / PSB / XCF / Affinity Photo               |   Yes | PSD/PSB |      No | PSD/PSB | Saved/embedded previews; ORA, Krita paint layers, common XCF rasters, and PSD cached raster/group layers can also be composed; compatible PSD adjustments, Krita filter masks/layers, and XCF GIMP 3 layer effects are approximated |
+| ORA / KRA / PSD / PSB / XCF / Affinity               |   Yes | PSD/PSB |      No | PSD/PSB | Saved/embedded previews; ORA, Krita paint layers, common XCF rasters, and PSD cached raster/group layers can also be composed; compatible PSD adjustments, Krita filter masks/layers, and XCF GIMP 3 layer effects are approximated |
 
 Layered-document support reports approximated or unsupported operations instead of silently hiding them. Broader layer reconstruction and professional-tool compatibility are tracked in the [backlog](BACKLOG.md#5-layered-creative-document-formats-and-professional-layer-view).
 

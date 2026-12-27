@@ -480,7 +480,7 @@ function testCzi() {
 	// is part of the decoder's contract, not a display detail.
 	assert.deepStrictEqual(image.metadata.selectors, [
 		{ name: 'C', size: 2, value: 0, labels: ['DAPI', 'GFP'] },
-		{ name: 'Z', size: 3, value: 0 },
+		{ name: 'Z', size: 3, value: 0, valueLabel: '0 µm' },
 	]);
 	assert.deepStrictEqual(image.metadata.channelNames, ['DAPI', 'GFP']);
 	assert.strictEqual(image.metadata.channelName, 'DAPI');
