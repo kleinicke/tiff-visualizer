@@ -7,6 +7,7 @@ import io
 import itertools
 import struct
 import zlib
+from pathlib import PurePath
 
 import czifile
 import imagecodecs
@@ -47,7 +48,7 @@ def czi(tiles):
         dims = [('X', x, columns), ('Y', y, rows)] + [(axis, index, 1) for axis, index in axes.items()]
         if stack:
             dims.append(('Z', 0, data.shape[0]))
-        entry = b'DV' + struct.pack('<iqii', PIXEL_TYPES[data.dtype.str[1:], n], at, 0, compression) + bytes(6) + struct.pack('<i', len(dims))
+        entry = b'DV' + struct.pack('<iqii', {**PIXEL_TYPES, ('c8', 1): 10}[data.dtype.str[1:], n], at, 0, compression) + bytes(6) + struct.pack('<i', len(dims))
         for axis, start, size in dims:
             entry += axis.encode().ljust(4, b'\0') + struct.pack('<iifi', start, size, float(start), size)
         entries.append(entry)
@@ -126,6 +127,15 @@ def make_czi(c):
         low, high = a[0, 0], a[1, 0]
         c.path(name).write_bytes(czi([tile(high, x=20, C=0, M=1), tile(low, C=0, M=0)]))
         c.add(name, np.concatenate([low[:, :20], high], axis=1), decoder='czi', label=name)
+    # Complex samples are shown by their magnitude, to the last float32 digit.
+    with c.variant('complex.czi'):
+        name = 'complex.czi'
+        wave = (samples('f4', H, W, seed='real') + 1j * samples('f4', H, W, seed='imaginary')).astype('c8')
+        c.path(name).write_bytes(czi([(wave, 0, 0, {}, 0, wave.tobytes())]))
+        with czifile.CziFile(c.path(name)) as f:
+            read = np.squeeze(f.asarray())
+        assert np.array_equal(read, wave, equal_nan=True), 'czifile reads other samples'
+        c.add(name, np.abs(read), decoder='czi', label=name, tolerance=5e-4)
 
 
 # ---- LIF ----
@@ -149,6 +159,21 @@ def lif_file(channels, dims, block):
             + struct.pack('<IIBQBI', 0x70, 14 + 2 * len(name), 0x2A, len(block), 0x2A, len(name)) + name.encode('utf-16-le') + block)
 
 
+def object_file(channels, dims, block, container=True):
+    """One image as LAS X autosaves it (.lof): the pixels, then the description."""
+    def framed(text):
+        data = text.encode('utf-16-le')
+        return struct.pack('<IIBI', 0x70, len(data) + 5, 0x2A, len(text)) + data
+
+    lif = lif_file(channels, dims, b'')
+    xml = lif[13:].decode('utf-16-le', 'ignore')
+    data = xml[xml.index('<Data>'):xml.index('</Data>') + len('</Data>')]
+    if container:
+        data = ('<LMSDataContainerHeader Version="2"><Element Name="series" UniqueID="u">' + data
+                + f'<Memory Size="{len(block)}" MemoryBlockID="MemBlock_7"/></Element></LMSDataContainerHeader>')
+    return framed('LMS_Object_File') + struct.pack('<BIBIBQ', 0x2A, 2, 0x2A, 0, 0x2A, len(block)) + block + framed(data)
+
+
 def make_lif(c):
     for dt, channels in itertools.product(['u1', 'u2'], [1, 2]):
         name = f'{dt}-{channels}ch.lif'
@@ -168,7 +193,8 @@ def make_lif(c):
     # Layouts readlif does not know; liffile is the reference.
     def add(name, channels, dims, block, planes):
         with c.variant(name):
-            c.path(name).write_bytes(lif_file(channels, dims, block))
+            write = {'.lif': lif_file, '.lof': object_file}.get(PurePath(name).suffix)
+            c.path(name).write_bytes(write(channels, dims, block))
             with liffile.LifFile(c.path(name)) as f:
                 read = f.images[0].asarray()
             for label, index, options in planes:
@@ -178,6 +204,7 @@ def make_lif(c):
     size = [(1, W, 3), (2, H, 3 * W)]
     # Red, green and blue have the tags 1, 2 and 3, wherever they are stored.
     add('rgb.lif', [lif_channel(8, tag, at) for at, tag in enumerate((1, 2, 3))], size, colour, [('', ..., None)])
+    add('rgb.lof', [lif_channel(8, tag, at) for at, tag in enumerate((1, 2, 3))], size, colour, [('', ..., None)])
     add('bgr.lif', [lif_channel(8, tag, at) for at, tag in enumerate((3, 2, 1))], size, colour, [('', ..., None)])
     lines = samples('u2', H, W, seed='lines').tobytes()
     add('xz.lif', [lif_channel()], [(1, W, 2), (3, H, 2 * W)], lines, [('', ..., None)])

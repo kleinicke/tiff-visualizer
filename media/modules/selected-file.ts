@@ -71,6 +71,11 @@ export function takeSelectedSource(uri: string, signal?: AbortSignal): Promise<A
 	return pending.bytes;
 }
 
+/** Whether `uri` is already being read whole (`startSelectedSource`). */
+export function selectedSourceReadStarted(uri: string): boolean {
+	return page.__selectedSourceBytes?.uri === uri;
+}
+
 export function startSelectedTiff(uri: string, size: number, tag?: string): void {
 	if (!tag || !Number.isSafeInteger(size) || size <= 0 || size > FILE_PREVIEW_THRESHOLD || page.__tiffSelectedRead) { return; }
 	const controller = new AbortController();

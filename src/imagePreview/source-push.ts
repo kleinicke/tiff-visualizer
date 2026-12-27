@@ -39,13 +39,35 @@ export function canPushSource(resource: vscode.Uri): boolean {
 
 /** Probe a local file before committing to a whole-file push. */
 export async function readLocalPrefix(resource: vscode.Uri, length: number): Promise<Uint8Array | undefined> {
+	return withLocalFile(resource, read => read(0, length));
+}
+
+/** Opens a local file for reads of a few of its bytes; undefined for any other resource. */
+export async function withLocalFile<T>(
+	resource: vscode.Uri,
+	use: (read: (offset: number, length: number) => Promise<Uint8Array>) => Promise<T>,
+): Promise<T | undefined> {
 	const fs = nodeFs();
 	if (!fs || resource.scheme !== 'file') { return; }
 	const file = await fs.promises.open(resource.fsPath, 'r');
 	try {
-		const prefix = new Uint8Array(length);
-		const { bytesRead } = await file.read(prefix, 0, length, 0);
-		return prefix.subarray(0, bytesRead);
+		return await use(async (offset, length) => {
+			const bytes = new Uint8Array(length);
+			const { bytesRead } = await file.read(bytes, 0, length, offset);
+			return bytes.subarray(0, bytesRead);
+		});
+	} finally { await file.close(); }
+}
+
+/** The last `length` bytes of a local file, or undefined for one that is shorter or not local. */
+export async function readLocalEnd(resource: vscode.Uri, length: number): Promise<Uint8Array | undefined> {
+	const fs = nodeFs();
+	if (!fs || resource.scheme !== 'file') { return; }
+	const file = await fs.promises.open(resource.fsPath, 'r');
+	try {
+		const { size } = await file.stat();
+		const end = new Uint8Array(length);
+		return size >= length && (await file.read(end, 0, length, size - length)).bytesRead === length ? end : undefined;
 	} finally { await file.close(); }
 }
 

@@ -12,11 +12,11 @@
  * (compiled once, instantiated N times) because this runs from a blob URL and
  * cannot fetch webview-resource URLs itself.
  */
-import initTiffWasm, { decode_czi_tile, decode_exr_blocks_selected, decode_exr_zip_f32_blocks_selected, decode_exr_zip_f32_blocks_stats, decode_hdr_rows, decode_hdr_rgbe_rows, decode_psd_composite_rows, decode_tiff_float_strip_range_stats, decode_tiff_preview_range, decode_tiff_strip_range_raw_stats, decode_jpeg2000_from_parts, jpeg2000_code_block_part } from './wasm/tiff-wasm.js';
+import initTiffWasm, { decode_czi_tile, decode_dicom_from_parts, decode_exr_blocks_selected, decode_fits_ranged, decode_exr_zip_f32_blocks_selected, decode_exr_zip_f32_blocks_stats, decode_hdr_rows, decode_hdr_rgbe_rows, decode_psd_composite_rows, decode_tiff_float_strip_range_stats, decode_tiff_preview_range, decode_tiff_strip_range_raw_stats, decode_jpeg2000_from_parts, jpeg2000_code_block_part } from './wasm/tiff-wasm.js';
 import { cropDetailSamples } from './modules/native-tiff.js';
 import { orientTiffRange } from './modules/tiff-orientation-range.js';
 import { takeTiffExactSamples, type TiffExactSamples } from './modules/tiff-format-utils.js';
-import { decodeCziTileWithWasm, decodeJpeg2000FromPartsWithWasm } from './modules/wasm-decoders.js';
+import { decodeCziTileWithWasm, decodeDicomFromPartsWithWasm, decodeJpeg2000FromPartsWithWasm, decodeRangedWithWasm } from './modules/wasm-decoders.js';
 
 let ready: Promise<unknown> | null = null;
 
@@ -218,9 +218,19 @@ self.onmessage = async (event: MessageEvent) => {
 			const coefficients = new Float32Array(parts.reduce((sum, part) => sum + part.length, 0));
 			for (let i = 0, offset = 0; i < parts.length; offset += parts[i++].length) { coefficients.set(parts[i], offset); }
 			parts.length = 0;
-			const decoded = decodeJpeg2000FromPartsWithWasm(decode_jpeg2000_from_parts, job.blob,
-				coefficients, lengths, 'worker', started, job.view);
-			(self as any).postMessage({ id: job.id, decoded, ms: performance.now() - started }, [decoded.data.buffer]);
+			const decoded = job.dicom
+				? decodeDicomFromPartsWithWasm(decode_dicom_from_parts, job.dicom, job.blob, coefficients, lengths, 'worker', started)
+				: decodeJpeg2000FromPartsWithWasm(decode_jpeg2000_from_parts, job.blob, coefficients, lengths, 'worker', started, job.view);
+			(self as any).postMessage({ id: job.id, decoded, ms: performance.now() - started },
+				[decoded.data.buffer, ...(decoded.exactData ? [decoded.exactData.buffer] : [])]);
+			return;
+		}
+		if (job.kind === 'fits-band') {
+			// Some tile rows of a compressed FITS picture (fits-bands.ts), or
+			// the ranges of the file they still need, as an error.
+			const decoded = decodeRangedWithWasm(decode_fits_ranged, 'fits', job.blob, job.options, 'worker');
+			const transfer = [decoded.data.buffer, ...(decoded.exactData ? [decoded.exactData.buffer] : [])];
+			(self as any).postMessage({ id: job.id, decoded, ms: performance.now() - started }, transfer);
 			return;
 		}
 		if (job.kind === 'czi-tile') {

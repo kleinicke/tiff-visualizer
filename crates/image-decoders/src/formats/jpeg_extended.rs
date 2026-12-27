@@ -1,5 +1,6 @@
-//! Sequential DCT JPEG with Huffman coding (ITU-T T.81 processes 1, 2 and 4:
-//! `SOF0` and `SOF1`) at 8 or 12 bits per sample.
+//! DCT JPEG with Huffman coding at 8 or 12 bits per sample: sequential (ITU-T
+//! T.81 processes 1, 2 and 4: `SOF0` and `SOF1`) and progressive (`SOF2`, whose
+//! scans `jpeg_progressive` reads).
 //!
 //! Browsers and zune-jpeg decode 8-bit samples only, so a 12-bit `.jpg`, and
 //! DICOM's JPEG Extended transfer syntax (1.2.840.10008.1.2.4.51, common for
@@ -9,13 +10,14 @@
 //! The inverse DCT is libjpeg's accurate integer one (`jpeg_idct_islow`,
 //! with `PASS1_BITS` 1 at 12 bits and 2 at 8), so samples match libjpeg-turbo
 //! exactly. Chroma subsampled by two across, down or both (4:2:2, 4:4:0,
-//! 4:2:0) is upsampled as libjpeg's default "fancy" upsampling does, so
-//! colour samples match too; progressive, arithmetic and lossless
-//! frames are refused (lossless JPEG has its own decoder in `ljpeg`).
+//! 4:2:0) is upsampled as libjpeg's default "fancy" upsampling does and
+//! repeated at other whole ratios (4:1:1), so colour samples match too;
+//! arithmetic and lossless frames are refused (lossless JPEG has its own decoder in `ljpeg`).
 //!
 //! Like lossless JPEG it is rare outside DICOM, so it lives in the heavy-codec
 //! module (`codec-jpegls`); the core build reports `[external-codec:…]`.
 
+use super::jpeg_progressive::{Band, Coefficients, Scan};
 use crate::DecodeError;
 
 /// A decoded frame: samples pixel-interleaved in frame component order.
@@ -25,13 +27,15 @@ pub(crate) struct ExtendedJpeg {
     pub precision: u8,
     pub components: u8,
     pub samples: Vec<u16>,
+    /// Rows from the first one the data ends in or is damaged at.
+    pub missing_rows: u32,
 }
 
 /// Frames above this many samples are refused before any allocation.
 const MAX_SAMPLES: usize = 1 << 28;
 
 #[derive(Clone)]
-struct Component {
+pub(super) struct Component {
     id: u8,
     h: usize,
     v: usize,
@@ -46,10 +50,12 @@ struct Component {
     /// Samples per row of the padded plane (`blocks_w * 8`).
     stride: usize,
     plane: Vec<u16>,
+    /// The blocks of a progressive frame until its last scan.
+    coefficients: Option<Coefficients>,
 }
 
 #[derive(Clone)]
-struct Huffman {
+pub(super) struct Huffman {
     /// Codes of each length: `(first code, first index, count)` for 1..=16.
     lengths: [(u32, usize, usize); 17],
     values: Vec<u8>,
@@ -96,12 +102,14 @@ impl Huffman {
 
 /// The entropy-coded bits of a scan: 0xFF00 is a stuffed 0xFF; any other
 /// marker ends the data, after which zeros are read, as libjpeg does.
-struct Bits<'a> {
+pub(super) struct Bits<'a> {
     data: &'a [u8],
     pos: usize,
     acc: u64,
     count: u32,
     marker: bool,
+    /// Zero bits supplied past the end of the data.
+    invented: u32,
 }
 
 impl<'a> Bits<'a> {
@@ -112,13 +120,16 @@ impl<'a> Bits<'a> {
             acc: 0,
             count: 0,
             marker: false,
+            invented: 0,
         }
     }
 
     fn fill(&mut self) {
         while self.count <= 56 {
             let mut byte = 0u8;
-            if !self.marker && self.pos < self.data.len() {
+            if self.marker || self.pos >= self.data.len() {
+                self.invented += 8;
+            } else {
                 byte = self.data[self.pos];
                 if byte == 0xff {
                     let next = self.data.get(self.pos + 1).copied().unwrap_or(0);
@@ -127,6 +138,7 @@ impl<'a> Bits<'a> {
                     } else {
                         // A marker: stop here and feed zeros.
                         self.marker = true;
+                        self.invented += 8;
                         byte = 0;
                     }
                 } else {
@@ -150,7 +162,7 @@ impl<'a> Bits<'a> {
         self.count -= n;
     }
 
-    fn bits(&mut self, n: u32) -> u32 {
+    pub(super) fn bits(&mut self, n: u32) -> u32 {
         if n == 0 {
             return 0;
         }
@@ -159,7 +171,7 @@ impl<'a> Bits<'a> {
         value
     }
 
-    fn symbol(&mut self, table: &Huffman) -> Result<u8, DecodeError> {
+    pub(super) fn symbol(&mut self, table: &Huffman) -> Result<u8, DecodeError> {
         let fast = table.fast[self.peek(9) as usize];
         if fast != 0 {
             self.skip(u32::from(fast >> 8));
@@ -180,11 +192,17 @@ impl<'a> Bits<'a> {
         )))
     }
 
+    /// Whether bits that stand for missing data were used.
+    fn exhausted(&self) -> bool {
+        self.invented > self.count
+    }
+
     /// Discard the partial byte and step over an expected RSTn marker.
     fn restart(&mut self) -> Result<(), DecodeError> {
         self.acc = 0;
         self.count = 0;
         self.marker = false;
+        self.invented = 0;
         while self.pos + 1 < self.data.len() {
             if self.data[self.pos] == 0xff && (0xd0..=0xd7).contains(&self.data[self.pos + 1]) {
                 self.pos += 2;
@@ -197,7 +215,7 @@ impl<'a> Bits<'a> {
 }
 
 /// `value` received in `size` bits, sign-extended (T.81 F.2.2.1 EXTEND).
-fn extend(value: u32, size: u8) -> i32 {
+pub(super) fn extend(value: u32, size: u8) -> i32 {
     if size == 0 {
         return 0;
     }
@@ -209,7 +227,7 @@ fn extend(value: u32, size: u8) -> i32 {
     }
 }
 
-const ZIGZAG: [usize; 64] = [
+pub(super) const ZIGZAG: [usize; 64] = [
     0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20,
     13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59,
     52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
@@ -349,7 +367,7 @@ pub(crate) fn three_components_are_ycc(data: &[u8]) -> bool {
         match marker {
             0xe0 if body.starts_with(b"JFIF\0") => jfif = true,
             0xee if body.len() >= 12 && body.starts_with(b"Adobe") => return body[11] != 0,
-            0xc0 | 0xc1 if body.len() >= 15 && !jfif => {
+            0xc0..=0xc2 if body.len() >= 15 && !jfif => {
                 return !(body[6] == b'R' && body[9] == b'G' && body[12] == b'B');
             }
             0xda => return true,
@@ -367,7 +385,7 @@ fn be16(data: &[u8], at: usize) -> Result<usize, DecodeError> {
     }
 }
 
-/// Decode a sequential DCT, Huffman-coded JPEG at 8 or 12 bits.
+/// Decode a DCT, Huffman-coded JPEG at 8 or 12 bits.
 #[allow(clippy::too_many_lines)]
 pub(crate) fn decode(data: &[u8]) -> Result<ExtendedJpeg, DecodeError> {
     if !data.starts_with(&[0xff, 0xd8]) {
@@ -378,9 +396,12 @@ pub(crate) fn decode(data: &[u8]) -> Result<ExtendedJpeg, DecodeError> {
     let mut ac_tables: [Option<Huffman>; 4] = [None, None, None, None];
     let mut components: Vec<Component> = Vec::new();
     let (mut width, mut height, mut precision) = (0usize, 0usize, 0u8);
+    let mut progressive = false;
     let mut restart_interval = 0usize;
     let mut at = 2usize;
     let mut scans = 0usize;
+    let mut whole_rows = usize::MAX;
+    let mut coded = [false; 4];
     loop {
         // Next marker, skipping fill bytes and stray data.
         while at < data.len() && data[at] != 0xff {
@@ -398,10 +419,17 @@ pub(crate) fn decode(data: &[u8]) -> Result<ExtendedJpeg, DecodeError> {
             0xd0..=0xd7 | 0x01 => continue,
             _ => {}
         }
-        let length = be16(data, at)?;
-        let body = data
-            .get(at + 2..at + length.max(2))
-            .ok_or_else(|| DecodeError::new("JPEG: truncated marker segment"))?;
+        let segment = be16(data, at).and_then(|length| {
+            data.get(at + 2..at + length.max(2))
+                .map(|body| (length, body))
+                .ok_or_else(|| DecodeError::new("JPEG: truncated marker segment"))
+        });
+        let (length, body) = match segment {
+            Ok(segment) => segment,
+            // Cut between scans: the ones before it still show.
+            Err(_) if scans > 0 => break,
+            Err(error) => return Err(error),
+        };
         at += length.max(2);
         match marker {
             0xdb => {
@@ -449,14 +477,15 @@ pub(crate) fn decode(data: &[u8]) -> Result<ExtendedJpeg, DecodeError> {
                 }
             }
             0xdd => restart_interval = be16(body, 0)?,
-            0xc0 | 0xc1 => {
+            0xc0..=0xc2 => {
+                progressive = marker == 0xc2;
                 if body.len() < 6 {
                     return Err(DecodeError::new("JPEG: truncated frame header"));
                 }
                 precision = body[0];
                 if precision != 8 && precision != 12 {
                     return Err(DecodeError::new(format!(
-                        "JPEG: {precision}-bit sequential frames are not valid"
+                        "JPEG: {precision}-bit DCT frames are not valid"
                     )));
                 }
                 height = be16(body, 1)?;
@@ -492,6 +521,7 @@ pub(crate) fn decode(data: &[u8]) -> Result<ExtendedJpeg, DecodeError> {
                         own_h: 0,
                         stride: 0,
                         plane: Vec::new(),
+                        coefficients: None,
                     });
                 }
                 // One component is coded alone, whatever its factors say.
@@ -501,16 +531,13 @@ pub(crate) fn decode(data: &[u8]) -> Result<ExtendedJpeg, DecodeError> {
                 }
                 let h_max = components.iter().map(|c| c.h).max().unwrap_or(1);
                 let v_max = components.iter().map(|c| c.v).max().unwrap_or(1);
-                // Full size, or half across and/or down: what the upsampler
-                // below reproduces.
-                if h_max > 2
-                    || v_max > 2
-                    || components
-                        .iter()
-                        .any(|c| (c.h, c.v) != (h_max, v_max) && (c.h, c.v) != (1, 1))
+                // Ratios such as 3:2 have no upsampler, in libjpeg either.
+                if components
+                    .iter()
+                    .any(|c| h_max % c.h != 0 || v_max % c.v != 0)
                 {
                     return Err(DecodeError::new(
-                        "JPEG: this chroma subsampling is not supported at this precision",
+                        "JPEG: fractional chroma subsampling is not supported",
                     ));
                 }
                 let (mcus_w, mcus_h) = (width.div_ceil(8 * h_max), height.div_ceil(8 * v_max));
@@ -524,58 +551,121 @@ pub(crate) fn decode(data: &[u8]) -> Result<ExtendedJpeg, DecodeError> {
                         (mcus_w * component.h, mcus_h * component.v)
                     };
                     component.stride = component.blocks_w * 8;
-                    component.plane = vec![0u16; component.stride * component.blocks_h * 8];
+                    // Mid grey wherever no data arrives, as decoders usually show it.
+                    component.plane =
+                        vec![1 << (precision - 1); component.stride * component.blocks_h * 8];
                 }
             }
-            0xc2 | 0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf => {
+            0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf => {
                 return Err(DecodeError::new(format!(
-                    "JPEG: frame type {marker:#04x} is not a sequential Huffman DCT frame"
+                    "JPEG: frame type {marker:#04x} is not a Huffman DCT frame"
                 )));
             }
             0xda => {
                 if components.is_empty() {
                     return Err(DecodeError::new("JPEG: scan before frame header"));
                 }
-                // A sequential frame codes each component in exactly one scan.
+                // A sequential frame codes each component in exactly one scan;
+                // a progressive one sends each of 64 coefficients in up to 14.
                 scans += 1;
-                if scans > components.len() {
+                if scans > components.len() * if progressive { 64 * 14 } else { 1 } {
                     return Err(DecodeError::new("JPEG: more scans than components"));
                 }
                 let count = usize::from(*body.first().unwrap_or(&0));
                 if count == 0 || body.len() < 1 + 2 * count + 3 {
                     return Err(DecodeError::new("JPEG: truncated scan header"));
                 }
-                let mut scan = Vec::with_capacity(count);
+                if progressive {
+                    let band = Band::new(&body[1 + 2 * count..4 + 2 * count], count)?;
+                    let mut indices = Vec::with_capacity(count);
+                    let mut tables = Vec::with_capacity(count);
+                    for j in 0..count {
+                        let id = body[1 + 2 * j];
+                        let index =
+                            components.iter().position(|c| c.id == id).ok_or_else(|| {
+                                DecodeError::new("JPEG: scan names an unknown component")
+                            })?;
+                        let choice = body[2 + 2 * j];
+                        let table = if band.is_dc() {
+                            dc_tables.get(usize::from(choice >> 4))
+                        } else {
+                            ac_tables.get(usize::from(choice & 15))
+                        };
+                        let table = table.and_then(Option::as_ref);
+                        if table.is_none() && band.needs_table() {
+                            return Err(DecodeError::new("JPEG: missing Huffman table"));
+                        }
+                        coded[index] |= band.is_dc();
+                        indices.push(index);
+                        tables.push(table);
+                    }
+                    for &index in &indices {
+                        let component = &mut components[index];
+                        let blocks = component.blocks_w * component.blocks_h;
+                        component
+                            .coefficients
+                            .get_or_insert_with(|| Coefficients::new(blocks))
+                            .note(&band);
+                    }
+                    let first = band.is_dc() && band.needs_table();
+                    let mut reader = Scan::new(band, tables);
+                    let (end, damaged) = decode_scan(
+                        data,
+                        at,
+                        &mut components,
+                        &indices,
+                        (width, height),
+                        restart_interval,
+                        scans == 1,
+                        &mut reader,
+                    )?;
+                    at = end;
+                    if let Some(row) = damaged {
+                        // Without the first scan a row holds nothing; without a
+                        // later one it lacks detail, wherever that scan ended.
+                        whole_rows = whole_rows.min(if first { row } else { 0 });
+                    }
+                    continue;
+                }
+                let mut indices = Vec::with_capacity(count);
+                let mut tables = Vec::with_capacity(count);
                 for j in 0..count {
-                    let (id, tables) = (body[1 + 2 * j], body[2 + 2 * j]);
+                    let (id, choice) = (body[1 + 2 * j], body[2 + 2 * j]);
                     let index = components
                         .iter()
                         .position(|c| c.id == id)
                         .ok_or_else(|| DecodeError::new("JPEG: scan names an unknown component"))?;
                     let dc = dc_tables
-                        .get(usize::from(tables >> 4))
+                        .get(usize::from(choice >> 4))
                         .and_then(Option::as_ref)
                         .ok_or_else(|| DecodeError::new("JPEG: missing DC Huffman table"))?
                         .clone();
                     let ac = ac_tables
-                        .get(usize::from(tables & 15))
+                        .get(usize::from(choice & 15))
                         .and_then(Option::as_ref)
                         .ok_or_else(|| DecodeError::new("JPEG: missing AC Huffman table"))?
                         .clone();
-                    scan.push((index, dc, ac));
+                    coded[index] = true;
+                    tables.push((dc, ac, quant[components[index].quant]));
+                    indices.push(index);
                 }
-                let quants: Vec<[i64; 64]> = components.iter().map(|c| quant[c.quant]).collect();
-                at = decode_scan(
+                let mut reader = Sequential {
+                    predictors: vec![0; count],
+                    tables,
+                    precision,
+                };
+                let (end, damaged) = decode_scan(
                     data,
                     at,
                     &mut components,
-                    &scan,
-                    &quants,
-                    precision,
-                    width,
-                    height,
+                    &indices,
+                    (width, height),
                     restart_interval,
+                    scans == 1,
+                    &mut reader,
                 )?;
+                at = end;
+                whole_rows = whole_rows.min(damaged.unwrap_or(usize::MAX));
             }
             _ => {}
         }
@@ -584,8 +674,32 @@ pub(crate) fn decode(data: &[u8]) -> Result<ExtendedJpeg, DecodeError> {
         return Err(DecodeError::new("JPEG: no scan before the end of the data"));
     }
     let count = components.len();
+    for component in &mut components {
+        let Some(coefficients) = component.coefficients.take() else {
+            continue;
+        };
+        if !coefficients.complete() {
+            whole_rows = 0;
+        }
+        let quant = quant[component.quant];
+        for (index, block) in coefficients.values.as_chunks::<64>().0.iter().enumerate() {
+            let (bx, by) = (index % component.blocks_w, index / component.blocks_w);
+            component.draw(
+                bx,
+                by,
+                &std::array::from_fn(|i| i64::from(block[i]) * quant[i]),
+                precision,
+            );
+        }
+    }
     let h_max = components.iter().map(|c| c.h).max().unwrap_or(1);
     let v_max = components.iter().map(|c| c.v).max().unwrap_or(1);
+    if !coded[..count].iter().all(|&coded| coded) {
+        whole_rows = 0;
+    } else if whole_rows < height && components.iter().any(|c| c.v < v_max) {
+        // Upsampling mixed the first missing chroma row into the one above.
+        whole_rows = whole_rows.saturating_sub(1);
+    }
     let mut samples = vec![0u16; width * height * count];
     for (c, component) in components.iter().enumerate() {
         let full = upsample(component, h_max / component.h, v_max / component.v);
@@ -605,6 +719,7 @@ pub(crate) fn decode(data: &[u8]) -> Result<ExtendedJpeg, DecodeError> {
         precision,
         components: count as u8,
         samples,
+        missing_rows: height.saturating_sub(whole_rows) as u32,
     })
 }
 
@@ -687,108 +802,185 @@ fn upsample(component: &Component, across: usize, down: usize) -> Option<(Vec<u1
     Some((out, out_stride))
 }
 
-/// Decode one scan into the component planes; returns where its data ends.
+impl Component {
+    /// Transform one block's dequantized coefficients into the plane.
+    fn draw(&mut self, bx: usize, by: usize, block: &[i64; 64], precision: u8) {
+        let origin = by * 8 * self.stride + bx * 8;
+        idct_islow(block, precision, &mut self.plane[origin..], self.stride);
+    }
+}
+
+/// How the blocks of one scan are coded.
+trait BlockReader {
+    /// A restart marker was passed.
+    fn restart(&mut self);
+    /// Read the block at `(bx, by)` of the scan's component `j`.
+    fn block(
+        &mut self,
+        bits: &mut Bits,
+        j: usize,
+        component: &mut Component,
+        bx: usize,
+        by: usize,
+    ) -> Result<(), DecodeError>;
+}
+
+/// The one scan that holds a component of a sequential frame.
+struct Sequential {
+    predictors: Vec<i32>,
+    /// DC and AC codes and the quantization of each component.
+    tables: Vec<(Huffman, Huffman, [i64; 64])>,
+    precision: u8,
+}
+
+impl BlockReader for Sequential {
+    fn restart(&mut self) {
+        self.predictors.fill(0);
+    }
+
+    fn block(
+        &mut self,
+        bits: &mut Bits,
+        j: usize,
+        component: &mut Component,
+        bx: usize,
+        by: usize,
+    ) -> Result<(), DecodeError> {
+        let (dc, ac, quant) = &self.tables[j];
+        let mut block = [0i64; 64];
+        let size = bits.symbol(dc)?;
+        if size > 16 {
+            return Err(DecodeError::new("JPEG: DC difference category above 16"));
+        }
+        let difference = extend(bits.bits(u32::from(size)), size);
+        self.predictors[j] = self.predictors[j].wrapping_add(difference);
+        block[0] = i64::from(self.predictors[j]) * quant[0];
+        let mut k = 1;
+        while k < 64 {
+            let rs = bits.symbol(ac)?;
+            let (run, size) = (usize::from(rs >> 4), rs & 15);
+            if size == 0 {
+                if run == 15 {
+                    k += 16;
+                    continue;
+                }
+                break;
+            }
+            k += run;
+            if k > 63 {
+                return Err(DecodeError::new("JPEG: coefficient index past 63"));
+            }
+            let at = ZIGZAG[k];
+            block[at] = i64::from(extend(bits.bits(u32::from(size)), size)) * quant[at];
+            k += 1;
+        }
+        component.draw(bx, by, &block, self.precision);
+        Ok(())
+    }
+}
+
+impl BlockReader for Scan<'_> {
+    fn restart(&mut self) {
+        Scan::restart(self);
+    }
+
+    fn block(
+        &mut self,
+        bits: &mut Bits,
+        j: usize,
+        component: &mut Component,
+        bx: usize,
+        by: usize,
+    ) -> Result<(), DecodeError> {
+        let at = (by * component.blocks_w + bx) * 64;
+        match &mut component.coefficients {
+            Some(coefficients) => self.read(bits, j, &mut coefficients.values[at..at + 64]),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Decode one scan of the components `scan` into them. Returns where its data
+/// ends, and the first image row it did not fill when it is damaged or cut.
 #[allow(clippy::too_many_arguments)]
 fn decode_scan(
     data: &[u8],
     start: usize,
     components: &mut [Component],
-    scan: &[(usize, Huffman, Huffman)],
-    quants: &[[i64; 64]],
-    precision: u8,
-    width: usize,
-    height: usize,
+    scan: &[usize],
+    (width, height): (usize, usize),
     restart_interval: usize,
-) -> Result<usize, DecodeError> {
+    first: bool,
+    reader: &mut impl BlockReader,
+) -> Result<(usize, Option<usize>), DecodeError> {
     let mut bits = Bits::new(data, start);
-    let mut predictors = vec![0i32; scan.len()];
     let single = scan.len() == 1;
     let h_max = components.iter().map(|c| c.h).max().unwrap_or(1);
     let v_max = components.iter().map(|c| c.v).max().unwrap_or(1);
     // A non-interleaved scan covers the component's own blocks, not whole
     // MCUs (T.81 A.2.2); an interleaved one covers whole MCUs.
     let (mcus_w, mcus_h) = if single {
-        let c = &components[scan[0].0];
+        let c = &components[scan[0]];
         (c.own_w.div_ceil(8), c.own_h.div_ceil(8))
     } else {
         (width.div_ceil(8 * h_max), height.div_ceil(8 * v_max))
     };
-    let mut coef = [0i32; 64];
-    let mut block = [0i64; 64];
-    for mcu in 0..mcus_w * mcus_h {
-        if restart_interval > 0 && mcu > 0 && mcu % restart_interval == 0 {
+    // Rows of the image one row of MCUs covers.
+    let mcu_rows = if single {
+        8 * v_max / components[scan[0]].v
+    } else {
+        8 * v_max
+    };
+    let mut decode_mcu = |mcu: usize| -> Result<bool, DecodeError> {
+        if restart_interval > 0 && mcu > 0 && mcu.is_multiple_of(restart_interval) {
             bits.restart()?;
-            predictors.fill(0);
+            reader.restart();
         }
         let (mx, my) = (mcu % mcus_w, mcu / mcus_w);
-        for (j, (index, dc, ac)) in scan.iter().enumerate() {
+        for (j, &index) in scan.iter().enumerate() {
+            let component = &mut components[index];
             let (h, v) = if single {
                 (1, 1)
             } else {
-                (components[*index].h, components[*index].v)
+                (component.h, component.v)
             };
             for by in 0..v {
                 for bx in 0..h {
-                    coef.fill(0);
-                    let size = bits.symbol(dc)?;
-                    if size > 16 {
-                        return Err(DecodeError::new("JPEG: DC difference category above 16"));
-                    }
-                    let diff = extend(bits.bits(u32::from(size)), size);
-                    predictors[j] = predictors[j].wrapping_add(diff);
-                    coef[0] = predictors[j];
-                    let mut k = 1;
-                    while k < 64 {
-                        let rs = bits.symbol(ac)?;
-                        let (run, size) = (usize::from(rs >> 4), rs & 15);
-                        if size == 0 {
-                            if run == 15 {
-                                k += 16;
-                                continue;
-                            }
-                            break;
-                        }
-                        k += run;
-                        if k > 63 {
-                            return Err(DecodeError::new("JPEG: coefficient index past 63"));
-                        }
-                        coef[ZIGZAG[k]] = extend(bits.bits(u32::from(size)), size);
-                        k += 1;
-                    }
-                    let q = &quants[*index];
-                    for i in 0..64 {
-                        block[i] = i64::from(coef[i]) * q[i];
-                    }
-                    let component = &mut components[*index];
-                    let (bx, by) = if single {
-                        (mx, my)
-                    } else {
-                        (mx * h + bx, my * v + by)
-                    };
-                    if bx < component.blocks_w && by < component.blocks_h {
-                        let stride = component.stride;
-                        let origin = by * 8 * stride + bx * 8;
-                        idct_islow(&block, precision, &mut component.plane[origin..], stride);
-                    }
+                    reader.block(&mut bits, j, component, mx * h + bx, my * v + by)?;
                 }
             }
+        }
+        Ok(!bits.exhausted())
+    };
+    let mut damaged = None;
+    for mcu in 0..mcus_w * mcus_h {
+        // The decoded rows stay; the caller says how many are missing.
+        if !decode_mcu(mcu).unwrap_or(false) {
+            // Nothing at all is an error, not an empty picture.
+            if mcu == 0 && first {
+                return Err(DecodeError::new(
+                    "JPEG: the image data is missing or damaged",
+                ));
+            }
+            damaged = Some(mcu / mcus_w * mcu_rows);
+            break;
         }
     }
     // The scan ends at the next marker that is not a restart.
     let mut end = bits.pos;
     while end + 1 < data.len() {
         if data[end] == 0xff && data[end + 1] != 0 && !(0xd0..=0xd7).contains(&data[end + 1]) {
-            return Ok(end);
+            return Ok((end, damaged));
         }
         end += 1;
     }
-    Ok(data.len())
+    Ok((data.len(), damaged))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::formats::ljpeg::sequential_precision;
+    use crate::formats::ljpeg::huffman_dct_precision;
 
     /// FNV-1a over the samples, as 16-bit words.
     fn hash(samples: &[u16]) -> u64 {
@@ -803,7 +995,7 @@ mod tests {
     #[test]
     fn twelve_bit_greyscale_matches_libjpeg() {
         let data = include_bytes!("../../../../test-samples/extended-12bit.jpg");
-        assert_eq!(sequential_precision(data), Some(12));
+        assert_eq!(huffman_dct_precision(data), Some(12));
         let image = decode(data).unwrap();
         assert_eq!(
             (image.width, image.height, image.components, image.precision),
@@ -850,10 +1042,42 @@ mod tests {
     }
 
     #[test]
+    fn progressive_and_four_to_one_subsampled_frames_match_libjpeg() {
+        for (data, size, reference) in [
+            // 4:2:0, a restart marker every three MCUs.
+            (
+                &include_bytes!("../../../../test-samples/jpegfamily/progressive-12bit-420.jpg")[..],
+                (140, 57),
+                0x998b_c045_2800_1f01,
+            ),
+            (
+                &include_bytes!("../../../../test-samples/jpegfamily/extended-12bit-411.jpg")[..],
+                (33, 17),
+                0x1684_793e_a1ff_2ab1,
+            ),
+        ] {
+            let mut image = decode(data).unwrap();
+            assert_eq!((image.width, image.height), size);
+            assert_eq!(image.missing_rows, 0);
+            ycc_to_rgb(&mut image.samples, image.precision);
+            assert_eq!(hash(&image.samples), reference);
+            for cut in (0..data.len() - 2).step_by(41) {
+                // Later scans refine every row, so all of them are incomplete.
+                if let Ok(image) = decode(&data[..cut]) {
+                    assert!(image.missing_rows > 0, "{cut}");
+                }
+                let mut flipped = data.to_vec();
+                flipped[cut] ^= 0x5a;
+                let _ = decode(&flipped);
+            }
+        }
+    }
+
+    #[test]
     fn restart_intervals_reset_the_predictors() {
         // 8-bit, a restart marker every three blocks (Pillow's encoder).
         let data = include_bytes!("../../../../test-samples/baseline-restart-interval.jpg");
-        assert_eq!(sequential_precision(data), Some(8));
+        assert_eq!(huffman_dct_precision(data), Some(8));
         let image = decode(data).unwrap();
         assert_eq!((image.width, image.height, image.components), (61, 45, 1));
         assert_eq!(hash(&image.samples), 0x89d8_a364_9473_9b4e);
@@ -874,14 +1098,34 @@ mod tests {
 
     #[test]
     fn other_processes_are_refused() {
-        // Progressive and lossless frame headers.
-        for marker in [0xc2u8, 0xc3, 0xc9] {
+        // Lossless and arithmetic frame headers.
+        for marker in [0xc3u8, 0xc9] {
             let header = [
                 0xff, 0xd8, 0xff, marker, 0x00, 0x0b, 12, 0x00, 0x08, 0x00, 0x08, 0x01, 0x01, 0x11,
                 0x00, 0xff, 0xd9,
             ];
-            assert_eq!(sequential_precision(&header), None);
+            assert_eq!(huffman_dct_precision(&header), None);
             assert!(decode(&header).is_err());
+        }
+    }
+
+    #[test]
+    fn a_cut_stream_keeps_its_whole_rows_and_counts_the_others() {
+        for data in [
+            include_bytes!("../../../../test-samples/extended-12bit.jpg").as_slice(),
+            include_bytes!("../../../../test-samples/extended-12bit-420.jpg").as_slice(),
+        ] {
+            let whole = decode(data).unwrap();
+            assert_eq!(whole.missing_rows, 0);
+            let row = whole.width as usize * usize::from(whole.components);
+            for percent in [60, 75, 95] {
+                let cut = decode(&data[..data.len() * percent / 100]).unwrap();
+                let rows = (cut.height - cut.missing_rows) as usize;
+                assert!(cut.missing_rows > 0);
+                assert_eq!(cut.samples[..rows * row], whole.samples[..rows * row]);
+            }
+            // Only the end marker is missing.
+            assert_eq!(decode(&data[..data.len() - 2]).unwrap().missing_rows, 0);
         }
     }
 }

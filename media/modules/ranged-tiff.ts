@@ -1,17 +1,7 @@
 "use strict";
 
 import { parsePageDirectory, type TiffPageEntry } from './tiff-pages.js';
-import type { Slice } from './remote-tiff-source.js';
-
-/** Byte ranges of a file that is not in memory as a whole. */
-export interface TiffByteSource {
-	/** Bytes of a directory or a block index; the source may keep them. May end early at the end of the file. */
-	header(offset: number, length: number, signal?: AbortSignal): Promise<ArrayBuffer>;
-	/** Compressed blocks. */
-	fetch(slices: Slice[], signal?: AbortSignal): Promise<ArrayBuffer[]>;
-	setLoadSignal?(signal?: AbortSignal): void;
-	close(): Promise<void>;
-}
+import { HEADER_BLOCK, MemoryByteSource, type CachedByteSource, type Slice, type TiffByteSource } from './tiff-byte-source.js';
 
 interface IndexTable { tag: number; count: number; offset: number; itemBytes: number }
 
@@ -23,6 +13,8 @@ interface DirectoryPlan {
 	tables: IndexTable[];
 	values: Slice[];
 	subIfds: { count: number, offset: number, itemBytes: number } | null;
+	/** The Orientation tag: how a decoded page is turned and mirrored. */
+	orientation: number;
 	/** Width, height, samples, bits, photometric, subfile type, tile size, rows per strip, SubIFDs. */
 	facts: number[];
 }
@@ -39,9 +31,33 @@ export interface TiffPart extends Rect {
 const MAX_DIRECTORIES = 4096;
 /** More levels than this below one page is a damaged file, not a pyramid. */
 const MAX_LEVELS = 64;
+/** Directories that are requested before their predecessors have been read. */
+const READ_AHEAD = 8;
 /** Neighbouring blocks are read together across a gap of this many bytes. */
 const MERGE_GAP = 4 * 1024;
 const MERGE_BYTES = 4 * 1024 * 1024;
+/** Blocks of directory bytes `moveTo` hands over at most (8 MB). */
+const MOVED_BLOCKS = 512;
+
+/** A rectangle of a page as it is shown, in the pixels the file stores. */
+function toStored({ x, y, width, height }: Rect, orientation: number, stored: { width: number, height: number }): Rect {
+	const turned = orientation >= 5 ? { x: y, y: x, width: height, height: width } : { x, y, width, height };
+	return mirror(turned, orientation, stored);
+}
+
+/** The opposite of `toStored`. */
+function toShown(rect: Rect, orientation: number, stored: { width: number, height: number }): Rect {
+	const { x, y, width, height } = mirror(rect, orientation, stored);
+	return orientation >= 5 ? { x: y, y: x, width: height, height: width } : { x, y, width, height };
+}
+
+function mirror({ x, y, width, height }: Rect, orientation: number, stored: { width: number, height: number }): Rect {
+	return {
+		x: [2, 3, 7, 8].includes(orientation) ? stored.width - x - width : x,
+		y: [3, 4, 6, 7].includes(orientation) ? stored.height - y - height : y,
+		width, height,
+	};
+}
 
 /** Join byte ranges that (nearly) touch, so that a row of tiles is one request. */
 export function mergeSlices(slices: Slice[]): { offset: number, length: number, members: number[] }[] {
@@ -68,21 +84,28 @@ export function mergeSlices(slices: Slice[]): { offset: number, length: number, 
  * requested blocks, which the ordinary decoders then open.
  */
 export class RangedTiff {
-	/** Pages in file order, then levels that are stored as SubIFDs. */
+	/** Pages in file order, then levels that are stored as SubIFDs. Sizes are those of the turned page. */
 	readonly pageDirectory: TiffPageEntry[];
+	/** The same with the sizes the file stores. */
+	private readonly stored: TiffPageEntry[];
 	/** Images of the main chain; `pageDirectory` may hold SubIFDs after them. */
 	readonly chainLength: number;
 
 	private constructor(
-		private readonly source: TiffByteSource,
+		private source: TiffByteSource,
 		private readonly wasm: any,
 		private readonly fileHeader: Uint8Array,
 		private readonly littleEndian: boolean,
 		private readonly pages: Page[],
 	) {
 		this.chainLength = pages.filter(page => page.parent < 0).length;
-		this.pageDirectory = parsePageDirectory(wasm.remote_tiff_page_directory(
+		this.stored = parsePageDirectory(wasm.remote_tiff_page_directory(
 			Float64Array.from(pages.flatMap(page => [...page.plan.facts, page.parent]))));
+		this.pageDirectory = this.stored.map((entry, index) => {
+			const orientation = pages[index].plan.orientation;
+			return orientation >= 5 && orientation <= 8
+				? { ...entry, width: entry.height, height: entry.width, blockWidth: entry.blockHeight, blockHeight: entry.blockWidth } : entry;
+		});
 	}
 
 	static async open(source: TiffByteSource, wasm: any, signal?: AbortSignal): Promise<RangedTiff> {
@@ -100,8 +123,17 @@ export class RangedTiff {
 		};
 		const pages: Page[] = [];
 		const visited = new Set<number>();
+		let previous = 0, distance = 0;
 		for (let offset = layout.firstOffset; offset;) {
 			signal?.throwIfAborted();
+			// Pages of one size stand at equal distances: read ahead.
+			if (distance > HEADER_BLOCK && offset - previous === distance) {
+				for (let ahead = 1; ahead <= READ_AHEAD; ahead++) {
+					void source.header(offset + ahead * distance, 8, signal).catch((): void => undefined);
+				}
+			}
+			distance = offset - previous;
+			previous = offset;
 			if (visited.has(offset) || pages.length >= MAX_DIRECTORIES) { throw new Error('Invalid TIFF directory chain'); }
 			visited.add(offset);
 			const page = await readPage(offset, -1);
@@ -127,6 +159,21 @@ export class RangedTiff {
 		}));
 		console.log(`[RangedTIFF] Read ${pages.length} pages and ${nested.flat().length} nested levels`);
 		return new RangedTiff(source, wasm, header, layout.littleEndian, [...pages, ...nested.flat()]);
+	}
+
+	get inMemory(): boolean { return this.source instanceof MemoryByteSource; }
+
+	/** Go on reading from `file`, which holds the same bytes, and hand it the directories. */
+	async moveTo(file: CachedByteSource): Promise<void> {
+		const starts = new Set<number>([0]);
+		for (const { plan } of this.pages) {
+			const tables = plan.tables.map(({ offset, count, itemBytes }) => ({ offset, length: count * itemBytes }));
+			for (const { offset, length } of [...plan.values, ...tables]) {
+				for (let at = offset - offset % HEADER_BLOCK; at < offset + length && starts.size < MOVED_BLOCKS; at += HEADER_BLOCK) { starts.add(at); }
+			}
+		}
+		for (const start of starts) { file.seed(start, await this.source.header(start, HEADER_BLOCK)); }
+		this.source = file;
 	}
 
 	/** Load whose cancellation ends reads shared between views. */
@@ -174,12 +221,14 @@ export class RangedTiff {
 	}
 
 	/**
-	 * Read the blocks of a page that touch `rect`, or the whole page. The
+	 * Read the blocks of a page that touch `shown`, or the whole page. The
 	 * result covers whole blocks; its position is in pixels of the page.
 	 */
-	async read(index: number, rect: Rect | null, signal?: AbortSignal): Promise<TiffPart> {
+	async read(index: number, shown: Rect | null, signal?: AbortSignal): Promise<TiffPart> {
 		const page = this.page(index);
-		const { width, height, blockWidth, blockHeight } = this.pageDirectory[index];
+		const { width, height, blockWidth, blockHeight } = this.stored[index];
+		const { orientation } = page.plan;
+		const rect = shown && toStored(shown, orientation, { width, height });
 		const column = rect ? Math.floor(rect.x / blockWidth) : 0;
 		const row = rect ? Math.floor(rect.y / blockHeight) : 0;
 		const across = Math.ceil(width / blockWidth);
@@ -199,9 +248,8 @@ export class RangedTiff {
 			this.values(page, signal),
 		]);
 		signal?.throwIfAborted();
-		const whole = columns === across && rows === down;
 		const head: Uint8Array = this.wasm.remote_tiff_page_head(this.fileHeader, page.ifd, values,
-			Uint32Array.of(column, row, columns, rows), counts, whole);
+			Uint32Array.of(column, row, columns, rows), counts);
 		const bytes = new Uint8Array(head.length + counts.reduce((sum, count) => sum + count, 0));
 		bytes.set(head);
 		// A block that a sparse file never wrote has no bytes to ask for.
@@ -221,7 +269,8 @@ export class RangedTiff {
 			}
 		}));
 		const x = column * blockWidth, y = row * blockHeight;
-		return { bytes, x, y, width: Math.min(width - x, columns * blockWidth), height: Math.min(height - y, rows * blockHeight) };
+		const part = { x, y, width: Math.min(width - x, columns * blockWidth), height: Math.min(height - y, rows * blockHeight) };
+		return { bytes, ...toShown(part, orientation, { width, height }) };
 	}
 
 	/** Entries of a block index for a window, row by row and plane by plane. */

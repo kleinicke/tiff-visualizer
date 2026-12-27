@@ -48,50 +48,25 @@ fn luminance_f32(color: [f32; 3]) -> f32 {
     0.2126 * color[0] + 0.7152 * color[1] + 0.0722 * color[2]
 }
 
-fn hue_range_weight_f32(hue: f32, center: f32) -> f32 {
-    let distance = ((hue - center + 540.0).rem_euclid(360.0) - 180.0).abs();
-    if distance <= 30.0 {
-        1.0
-    } else if distance >= 60.0 {
-        0.0
-    } else {
-        (60.0 - distance) / 30.0
-    }
+/// The luminosity of Photoshop and of the PDF blend modes, on encoded values.
+fn document_luminosity(color: [f32; 3]) -> f32 {
+    0.3 * color[0] + 0.59 * color[1] + 0.11 * color[2]
 }
 
-pub(crate) fn configured_hue_range_weight_f32(
-    hue: f32,
-    mut boundaries: [f32; 4],
-    fallback_center: f32,
-) -> f32 {
-    if boundaries.iter().any(|value| !value.is_finite()) {
-        return hue_range_weight_f32(hue, fallback_center);
+/// A color moved to a luminosity, desaturated as far as it leaves the range.
+fn with_luminosity(color: [f32; 3], luminosity: f32) -> [f32; 3] {
+    let shift = luminosity - document_luminosity(color);
+    let shifted = color.map(|value| value + shift);
+    let low = shifted[0].min(shifted[1]).min(shifted[2]);
+    let high = shifted[0].max(shifted[1]).max(shifted[2]);
+    let mut scale: f32 = 1.0;
+    if low < 0.0 {
+        scale = scale.min(luminosity / (luminosity - low));
     }
-    while boundaries[1] < boundaries[0] {
-        boundaries[1] += 360.0;
+    if high > 1.0 {
+        scale = scale.min((1.0 - luminosity) / (high - luminosity));
     }
-    while boundaries[2] < boundaries[1] {
-        boundaries[2] += 360.0;
-    }
-    while boundaries[3] < boundaries[2] {
-        boundaries[3] += 360.0;
-    }
-    let mut weight: f32 = 0.0;
-    let mut candidate = hue - 360.0;
-    while candidate <= hue + 720.0 {
-        if candidate >= boundaries[0] && candidate <= boundaries[3] {
-            let value = if candidate < boundaries[1] {
-                (candidate - boundaries[0]) / (boundaries[1] - boundaries[0]).max(1e-6)
-            } else if candidate <= boundaries[2] {
-                1.0
-            } else {
-                (boundaries[3] - candidate) / (boundaries[3] - boundaries[2]).max(1e-6)
-            };
-            weight = weight.max(value);
-        }
-        candidate += 360.0;
-    }
-    weight.clamp(0.0, 1.0)
+    shifted.map(|value| luminosity + (value - luminosity) * scale)
 }
 
 pub(crate) fn validate_direct_adjustment(
@@ -99,13 +74,11 @@ pub(crate) fn validate_direct_adjustment(
     parameters: &[f32],
 ) -> Result<(), JsValue> {
     let valid = match operation {
-        2 => parameters.len() >= 2,
-        3 => parameters.len() >= 3,
-        4 => true,
         5 => parameters.len() >= 17,
         6 => parameters.len() >= 10,
-        7 => parameters.len() >= 6,
-        8 | 9 => !parameters.is_empty(),
+        7 => parameters.len() >= 10,
+        8 => parameters.len() >= 2,
+        9 => parameters.len() >= 3,
         10 => parameters.len() == 256 * 3,
         _ => false,
     };
@@ -125,27 +98,6 @@ pub(crate) fn apply_direct_adjustment(
 ) -> [f32; 3] {
     let [mut red, mut green, mut blue] = color;
     match operation {
-        2 => {
-            let brightness = parameters[0] / 100.0;
-            let contrast = (parameters[1] / 100.0).clamp(-0.99, 0.99);
-            let factor = (1.0 + contrast) / (1.0 - contrast);
-            red = (red - 0.5) * factor + 0.5 + brightness;
-            green = (green - 0.5) * factor + 0.5 + brightness;
-            blue = (blue - 0.5) * factor + 0.5 + brightness;
-        }
-        3 => {
-            let multiplier = 2.0_f32.powf(parameters[0]);
-            let offset = parameters[1];
-            let gamma = parameters[2].max(0.01);
-            red = (red * multiplier + offset).max(0.0).powf(1.0 / gamma);
-            green = (green * multiplier + offset).max(0.0).powf(1.0 / gamma);
-            blue = (blue * multiplier + offset).max(0.0).powf(1.0 / gamma);
-        }
-        4 => {
-            red = 1.0 - red;
-            green = 1.0 - green;
-            blue = 1.0 - blue;
-        }
         5 => {
             let source = [red, green, blue];
             let mix = |base: usize| {
@@ -189,25 +141,32 @@ pub(crate) fn apply_direct_adjustment(
             }
         }
         7 => {
-            let (hue, saturation, _) = rgb_to_hsl_f32(red, green, blue);
-            let centers = [0.0, 60.0, 120.0, 180.0, 240.0, 300.0];
-            let mut weighted = 0.0;
-            let mut total = 0.0;
-            for index in 0..6 {
-                let weight = hue_range_weight_f32(hue, centers[index]);
-                weighted += parameters[index] * weight;
-                total += weight;
-            }
-            let gray = luminance_f32([red, green, blue])
-                + (((if total > 0.0 { weighted / total } else { 50.0 }) - 50.0) / 100.0)
-                    * saturation
-                    * 0.5;
-            red = gray;
-            green = gray;
-            blue = gray;
+            let maximum = red.max(green).max(blue);
+            let minimum = red.min(green).min(blue);
+            let delta = maximum - minimum;
+            let sextant = if delta <= 0.0 {
+                0.0
+            } else if maximum == red {
+                ((green - blue) / delta).rem_euclid(6.0)
+            } else if maximum == green {
+                (blue - red) / delta + 2.0
+            } else {
+                (red - green) / delta + 4.0
+            };
+            let low = (sextant as usize).min(5);
+            let weight = parameters[low]
+                + (parameters[(low + 1) % 6] - parameters[low]) * (sextant - low as f32);
+            let gray = clamp_unit_f32(minimum + delta * weight / 100.0);
+            [red, green, blue] = if parameters[6] > 0.5 {
+                with_luminosity([parameters[7], parameters[8], parameters[9]], gray)
+            } else {
+                [gray; 3]
+            };
         }
         8 => {
-            let value = if luminance_f32([red, green, blue]) * 255.0 >= parameters[0] {
+            let steps = parameters[1];
+            let gray = (document_luminosity([red, green, blue]) * steps + 0.5).floor() / steps;
+            let value = if gray * 255.0 + 1e-3 >= parameters[0] {
                 1.0
             } else {
                 0.0
@@ -218,7 +177,14 @@ pub(crate) fn apply_direct_adjustment(
         }
         9 => {
             let levels = parameters[0].round().clamp(2.0, 255.0);
-            let quantize = |value: f32| (value * (levels - 1.0)).round() / (levels - 1.0);
+            let steps = parameters[1];
+            let quantize = |value: f32| {
+                if parameters[2] > 0.5 {
+                    return (clamp_unit_f32(value) * (levels - 1.0) + 0.5).floor() / (levels - 1.0);
+                }
+                let sample = (clamp_unit_f32(value) * steps + 0.5).floor();
+                (sample / (steps + 1.0) * levels + 1e-3).floor() / (levels - 1.0)
+            };
             red = quantize(red);
             green = quantize(green);
             blue = quantize(blue);

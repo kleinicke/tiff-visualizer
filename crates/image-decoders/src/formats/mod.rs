@@ -12,6 +12,8 @@ pub(crate) mod dicom_frames;
 #[cfg(feature = "dicom")]
 pub(crate) mod dicom_items;
 #[cfg(feature = "dicom")]
+pub(crate) mod dicom_ranged;
+#[cfg(feature = "dicom")]
 pub(crate) mod dicom_tags;
 pub(crate) mod exif;
 #[cfg(feature = "exr")]
@@ -39,6 +41,8 @@ pub(crate) mod hdr;
 #[cfg(feature = "netcdf")]
 pub(crate) mod cf_time;
 pub(crate) mod external_codec;
+#[cfg(any(feature = "fits", feature = "npy"))]
+pub(crate) mod gzip;
 pub(crate) mod half;
 #[cfg(feature = "codec-hdf5")]
 pub(crate) mod hdf5_filters;
@@ -51,8 +55,16 @@ pub(crate) mod jpeg2000;
     any(feature = "tiff", feature = "dicom", feature = "exr")
 ))]
 pub(crate) mod jpeg2000_embedded;
-#[cfg(all(feature = "codec-jpegls", any(feature = "png", feature = "dicom")))]
+#[cfg(all(
+    feature = "codec-jpegls",
+    any(feature = "png", feature = "dicom", feature = "tiff")
+))]
 pub(crate) mod jpeg_extended;
+#[cfg(all(
+    feature = "codec-jpegls",
+    any(feature = "png", feature = "dicom", feature = "tiff")
+))]
+mod jpeg_progressive;
 #[cfg(feature = "jpegxr")]
 pub(crate) mod jpegxr;
 #[cfg(any(
@@ -74,7 +86,7 @@ pub(crate) mod json_value;
 pub(crate) mod jxl;
 #[cfg(feature = "lif")]
 pub(crate) mod lif;
-#[cfg(any(feature = "png", feature = "dicom"))]
+#[cfg(any(feature = "png", feature = "dicom", feature = "tiff"))]
 pub(crate) mod ljpeg;
 #[cfg(feature = "codec-jpegls")]
 pub(crate) mod ljpeg_fast;
@@ -97,6 +109,10 @@ pub(crate) mod ljpeg_fast;
     feature = "heif"
 ))]
 pub(crate) mod metadata;
+#[cfg(feature = "npy")]
+pub(crate) mod metaimage;
+#[cfg(feature = "npy")]
+pub(crate) mod mrc;
 #[cfg(feature = "nd2")]
 pub(crate) mod nd2;
 #[cfg(feature = "netcdf")]
@@ -112,6 +128,8 @@ pub(crate) mod npy_header;
 #[cfg(feature = "npy")]
 pub(crate) mod npy_sparse;
 #[cfg(feature = "npy")]
+pub(crate) mod nrrd;
+#[cfg(feature = "npy")]
 pub(crate) mod numpy_dataset;
 #[cfg(any(feature = "netpbm", feature = "pfm", feature = "hdr", feature = "sgi"))]
 pub(crate) mod partial;
@@ -121,6 +139,8 @@ pub(crate) mod pfm;
 pub(crate) mod png;
 #[cfg(feature = "psd")]
 pub(crate) mod psd;
+#[cfg(feature = "npy")]
+pub(crate) mod raw_volume;
 #[cfg(any(
     feature = "jpeg2000",
     feature = "jpegxr",

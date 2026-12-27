@@ -63,12 +63,12 @@ heavy-codecs = [
 ]
 codec-jpeg2000 = ["dep:hayro-jpeg2000"]
 codec-jpegxr = ["dep:jpegxr-wasm"]
-# JPEG-LS, lossless JPEG and 12-bit sequential JPEG: DICOM transfer syntaxes
+# JPEG-LS, lossless, 12-bit and arithmetic-coded JPEG: DICOM transfer syntaxes
 # and the rare standalone `.jpg` a browser cannot draw.
-codec-jpegls = ["dep:pure_jpegls", "dep:pure_jpegli"]
-codec-lerc = ["dep:lerc-reader"]
+codec-jpegls = ["jpeg", "dep:pure_jpegls", "dep:pure_jpegli", "zune-jpeg/arith"]
+codec-lerc = ["dep:lerc-reader", "dep:lerc-core"]
 codec-lzma = ["dep:xz4rust"]
-codec-webp = ["tiff?/webp"]
+codec-webp = ["dep:image-webp"]
 # NetCDF-4, which is HDF5 underneath. About 400 KiB gzipped, so it rides in the
 # codec module; a classic CDF file never loads it.
 codec-hdf5 = ["netcdf", "dep:hdf5-pure", "dep:flate2", "dep:ruzstd"]
@@ -97,7 +97,7 @@ psd = []
 pfm = []
 netpbm = []
 npy = ["dep:flate2", "dep:zune-inflate"]
-fits = ["dep:flate2"]
+fits = ["dep:flate2", "dep:zune-inflate"]
 netcdf = []
 # `jpeg` is not optional here: DICOM's JPEG Baseline transfer syntax is decoded
 # by the same zune-jpeg the TIFF path uses, rather than by a second JPEG crate.
@@ -112,17 +112,19 @@ heif = []
 demosaic = []
 
 [dependencies]
-# The crate's own defaults (deflate, fax, jpeg, lzw) are the common codecs and
-# stay on. `webp` is NOT: image-webp is 129 KiB and TIFF compression 34927 is
-# rare, so `codec-webp` turns it on for the codec module only.
-tiff = { version = "0.11.3", features = ["deflate", "fax", "jpeg", "lzw"], default-features = false, optional = true }
+# Only the names of the tags; reading and decoding is this crate's own.
+tiff = { version = "0.11.3", default-features = false, optional = true }
 exr = { version = "1.74", default-features = false, optional = true }
 zune-inflate = { version = "0.2.54", default-features = false, features = ["zlib"], optional = true }
 png = { version = "0.18", default-features = false, optional = true }
 ruzstd = { version = "0.9", optional = true }
-xz4rust = { version = "0.2.1", default-features = false, features = ["alloc", "crc64", "delta", "std"], optional = true }
+xz4rust = { version = "0.2.1", default-features = false, features = ["alloc", "bcj", "crc64", "delta", "sha256", "std"], optional = true }
+# WebP in TIFF (compression 50001, and 34927 in old files).
+image-webp = { version = "0.2", default-features = false, optional = true }
 # LERC decoding only; `default-features = false` drops its ndarray dependency.
 lerc-reader = { version = "0.5", default-features = false, optional = true }
+# The sample types of `lerc-reader`, which does not export them.
+lerc-core = { version = "0.5", default-features = false, optional = true }
 # JPEG 2000 at NATIVE bit depth (`decode_native`). The sibling `pdfluent-jpeg2000`
 # shares the codestream reader but its `decode()` flattens 16-bit samples to 8,
 # which is wrong for scientific data — this is the variant to use.

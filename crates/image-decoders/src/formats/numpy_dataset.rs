@@ -5,7 +5,7 @@ use super::json_value::{self, to_json_string, JsonValue as J};
 use super::npy::{numeric_info_from_dtype, read_npy_exact, read_npy_samples};
 use super::npy_header::{date_unit, Field, Header};
 use super::npy_sparse::{Layout as SparseLayout, Sparse};
-use super::scientific_common::SparseFile;
+use super::scientific_common::{SparseFile, NEED_RANGE_MARKER};
 use crate::{DecodeError, DecodedArray};
 use std::borrow::Cow;
 use std::io::Read;
@@ -28,11 +28,14 @@ fn u16_at(data: &[u8], offset: usize) -> Result<usize, DecodeError> {
 fn u32_at(data: &[u8], offset: usize) -> Result<usize, DecodeError> {
     Ok(u32::from_le_bytes(bytes(data, offset, 4)?.try_into().unwrap()) as usize)
 }
-fn u64_at(data: &[u8], offset: usize) -> Result<usize, DecodeError> {
-    usize::try_from(u64::from_le_bytes(
+fn u64_at(data: &[u8], offset: usize) -> Result<u64, DecodeError> {
+    Ok(u64::from_le_bytes(
         bytes(data, offset, 8)?.try_into().unwrap(),
     ))
-    .map_err(|_| error("NumPy archive exceeds addressable memory"))
+}
+/// A length or offset inside memory, or an error where it cannot be one.
+fn in_memory(value: u64) -> Result<usize, DecodeError> {
+    usize::try_from(value).map_err(|_| error("NumPy archive exceeds addressable memory"))
 }
 fn string(value: impl Into<String>) -> J {
     J::Str(value.into())
@@ -67,9 +70,10 @@ fn selector(name: &str, size: usize, value: usize, labels: Option<Vec<J>>) -> J 
 
 struct Entry {
     name: String,
-    offset: usize,
-    compressed: usize,
-    size: usize,
+    // 64-bit, so that WebAssembly reaches every member of a large archive.
+    offset: u64,
+    compressed: u64,
+    size: u64,
     method: usize,
     crc: u32,
     header: Result<Header, String>,
@@ -167,7 +171,7 @@ pub struct NumpyDataset {
     loaded: Option<Loaded>,
 }
 impl NumpyDataset {
-    fn single_array(data: &[u8], size: usize) -> Entry {
+    fn single_array(data: &[u8], size: u64) -> Entry {
         Entry {
             name: "array".into(),
             offset: 0,
@@ -183,52 +187,17 @@ impl NumpyDataset {
     pub fn new(source: Vec<u8>) -> Result<Self, DecodeError> {
         if source.starts_with(b"\x93NUMPY") {
             return Ok(Self {
-                entries: vec![Self::single_array(&source, source.len())],
+                entries: vec![Self::single_array(&source, source.len() as u64)],
                 source,
                 loaded: None,
             });
         }
-        let mut entries = directory(&source)?;
-        for entry in &mut entries {
-            if entry.method == 0 {
-                entry.header = bytes(&source, entry.offset, entry.compressed)
-                    .and_then(Header::parse)
-                    .map_err(|e| e.to_string());
-            } else if entry.method == 8 {
-                // Inflate only a bounded header prefix during discovery.
-                entry.header = (|| {
-                    let mut decoder = flate2::read::DeflateDecoder::new(bytes(
-                        &source,
-                        entry.offset,
-                        entry.compressed,
-                    )?);
-                    let mut prefix = [0u8; 12];
-                    decoder
-                        .read_exact(&mut prefix)
-                        .map_err(|_| error("Invalid compressed NPY header"))?;
-                    let start = if prefix[6] == 1 { 10 } else { 12 };
-                    let len = if start == 10 {
-                        u16_at(&prefix, 8)?
-                    } else {
-                        u32_at(&prefix, 8)?
-                    };
-                    if len > 1024 * 1024 {
-                        return Err(error("NPY header exceeds 1 MiB"));
-                    }
-                    let total = start + len;
-                    if total < prefix.len() || total > entry.size {
-                        return Err(error("Invalid NPY header length"));
-                    }
-                    let mut header = vec![0; total];
-                    header[..12].copy_from_slice(&prefix);
-                    decoder
-                        .read_exact(&mut header[12..])
-                        .map_err(|_| error("Truncated compressed NPY header"))?;
-                    Header::parse(&header)
-                })()
-                .map_err(|e: DecodeError| e.to_string());
-            }
-        }
+        let entries = {
+            let file = SparseFile::whole(&source);
+            let mut entries = directory(&file)?;
+            read_headers(&file, &mut entries)?;
+            entries
+        };
         if entries.is_empty() {
             return Err(error("NPZ contains no .npy arrays"));
         }
@@ -279,7 +248,7 @@ impl NumpyDataset {
             name: sparse.label(&format),
             offset: 0,
             compressed: 0,
-            size: usize::MAX,
+            size: u64::MAX,
             method: 0,
             crc: 0,
             header: Ok(Header {
@@ -300,34 +269,39 @@ impl NumpyDataset {
     /// they are read in place.
     fn member(&self, index: usize) -> Result<(Cow<'_, [u8]>, bool), DecodeError> {
         let entry = &self.entries[index];
-        let raw = bytes(&self.source, entry.offset, entry.compressed)?;
+        let raw = bytes(
+            &self.source,
+            in_memory(entry.offset)?,
+            in_memory(entry.compressed)?,
+        )?;
         if entry.method == 0 {
             return Ok((Cow::Borrowed(raw), false));
         }
-        if entry.method != 8 {
-            return Err(error("Unsupported NPZ compression"));
+        let (data, damaged) = inflate_member(raw, entry)?;
+        Ok((Cow::Owned(data), damaged))
+    }
+
+    /// [`NumpyDataset::load`] from an archive of which only some ranges are
+    /// present. An array that must be inflated, or computed from others, is
+    /// kept between planes when the whole archive is in memory, so ask for all
+    /// of it while a page can hold it.
+    fn load_ranged(&mut self, index: usize, file: &SparseFile<'_>) -> Result<(), DecodeError> {
+        let entry = &self.entries[index];
+        if entry.method == 0 {
+            return Ok(());
         }
-        if let Some(data) = inflate_checked(raw, entry.size, entry.crc) {
-            return Ok((Cow::Owned(data), false));
+        if file.size() <= WHOLE_READ_MAX {
+            file.slice_at(0, in_memory(file.size())?, 0, "Compressed NPZ")?;
         }
-        // Deflate expands at most 1032 times; a larger claim is damage, not
-        // a reason to reserve that much.
-        if entry.size > raw.len().saturating_mul(1032).saturating_add(64) {
-            return Err(error("NPZ member size mismatch"));
-        }
-        let mut data = Vec::new();
-        data.try_reserve_exact(entry.size)
-            .map_err(|_| error("NPZ member is too large to allocate"))?;
-        flate2::read::DeflateDecoder::new(raw)
-            .take(entry.size as u64 + 1)
-            .read_to_end(&mut data)
-            .map_err(|_| error("Invalid NPZ Deflate stream"))?;
-        if data.len() != entry.size {
-            return Err(error("NPZ member size mismatch"));
-        }
-        let mut crc = flate2::Crc::new();
-        crc.update(&data);
-        Ok((Cow::Owned(data), crc.sum() != entry.crc))
+        let length = in_memory(entry.compressed)?;
+        let raw = file.slice_at(entry.offset, length, length, "NPZ member")?;
+        let (data, damaged) = inflate_member(raw, entry)?;
+        self.loaded = Some(Loaded {
+            entry: index,
+            data,
+            damaged,
+        });
+        Ok(())
     }
 
     /// The values of a one-dimensional integer member.
@@ -401,15 +375,37 @@ impl NumpyDataset {
         file: &SparseFile<'_>,
         options_json: &str,
     ) -> Result<DecodedArray, DecodeError> {
-        let prefix = file.slice(0, 12, "NPY prefix")?;
-        let (_, end) = super::npy::header_extent(prefix, true)?;
-        let header = file.slice(0, end, "NPY header")?;
+        let entries = if file.slice(0, 12, "NumPy file")?.starts_with(b"PK") {
+            Self::archive_ranged(file)?
+        } else {
+            vec![Self::single_array(npy_header(file, 0)?, file.size())]
+        };
         Self {
             source: Vec::new(),
-            entries: vec![Self::single_array(header, file.len())],
+            entries,
             loaded: None,
         }
         .decode_plane(options_json, Some(file))
+    }
+
+    /// The members of an archive of which only some ranges are present.
+    fn archive_ranged(file: &SparseFile<'_>) -> Result<Vec<Entry>, DecodeError> {
+        let mut entries = directory(file)?;
+        let has = |name: &str| entries.iter().any(|e| e.name == name);
+        // Each header is a read of its own, and a sparse matrix is computed
+        // from whole members: read such an archive whole while a page can.
+        // A larger one opens with the stored members of the matrix.
+        if file.size() <= WHOLE_READ_MAX
+            && (entries.len() > MAX_RANGED_MEMBERS
+                || ["format", "shape", "data"].into_iter().all(has))
+        {
+            file.slice_at(0, in_memory(file.size())?, 0, "NPZ archive")?;
+        }
+        read_headers(file, &mut entries)?;
+        if entries.is_empty() {
+            return Err(error("NPZ contains no .npy arrays"));
+        }
+        Ok(entries)
     }
 
     fn decode_plane(
@@ -467,7 +463,10 @@ impl NumpyDataset {
             .unwrap_or(0);
         let choice = index(&options, "Array", candidates.len(), default);
         let selected = candidates[choice];
-        self.load(selected)?;
+        match file {
+            Some(file) => self.load_ranged(selected, file)?,
+            None => self.load(selected)?,
+        }
         let entry = &self.entries[selected];
         let header = entry.header.as_ref().unwrap();
         let field_choice = index(&options, "Field", header.fields.len(), 0);
@@ -634,8 +633,7 @@ impl NumpyDataset {
             .length()?
             .checked_add(header.offset as u64)
             .ok_or_else(|| error("NPY length overflow"))?;
-        let available = file.map_or(entry.size as u64, SparseFile::size);
-        if expected > available {
+        if expected > entry.size {
             return Err(error("Truncated NPY samples"));
         }
         // Offsets are 64-bit: a ranged file may be larger than WebAssembly's
@@ -679,16 +677,14 @@ impl NumpyDataset {
             .sum::<u64>()
             + size as u64;
         let span = usize::try_from(span).map_err(|_| error("NumPy plane size overflow"))?;
-        let data = if let Some(file) = file {
-            file.slice_at(base, span, span, "NPY plane")?
+        let loaded = self.loaded.as_ref().filter(|l| l.entry == selected);
+        let data = if let Some(loaded) = loaded {
+            bytes(&loaded.data, in_memory(base)?, span)?
+        } else if let Some(file) = file {
+            // Cannot overflow: the member lies in the file, the plane in it.
+            file.slice_at(entry.offset + base, span, span, "NPY plane")?
         } else {
-            let member = match &self.loaded {
-                Some(loaded) if loaded.entry == selected => &loaded.data[..],
-                _ => bytes(&self.source, entry.offset, entry.size)?,
-            };
-            // The member is in memory, so its offsets fit.
-            #[allow(clippy::cast_possible_truncation)]
-            bytes(member, base as usize, span)?
+            bytes(&self.source, in_memory(entry.offset + base)?, span)?
         };
         let contiguous = (width == 1 || steps[1] == (channels * size) as u64)
             && (height == 1 || steps[0] == (width * channels * size) as u64)
@@ -848,54 +844,183 @@ pub(super) fn complex_view(
         .collect()
 }
 
+/// The largest archive a page can hold in one buffer. Larger ones are only
+/// ever read in ranges.
+const WHOLE_READ_MAX: u64 = 0x7fff_ffff;
+/// With more members than this, reading an archive whole costs less than a
+/// read for each header.
+const MAX_RANGED_MEMBERS: usize = 256;
+/// What is read with a member's local header, to include its NPY header.
+const MEMBER_PROBE: usize = 512;
+/// Compressed bytes that hold any ordinary NPY header, and any at all.
+const COMPRESSED_PROBE: u64 = 4096;
+const COMPRESSED_PROBE_MAX: u64 = 1024 * 1024 + 64 * 1024;
+
+/// Whether `reason` asks for bytes instead of refusing the file.
+fn needs_range(reason: &DecodeError) -> bool {
+    reason.to_string().starts_with(NEED_RANGE_MARKER)
+}
+
+/// One error that asks for everything `missing` names, so that the page reads
+/// it all at once.
+fn all_missing(missing: &[String]) -> Result<(), DecodeError> {
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(error(&missing.join(" ")))
+}
+
+/// The NPY array at `offset` up to the end of its header.
+fn npy_header<'a>(file: &SparseFile<'a>, offset: u64) -> Result<&'a [u8], DecodeError> {
+    let prefix = file.slice_at(offset, 12, MEMBER_PROBE, "NPY prefix")?;
+    let (_, end) = super::npy::header_extent(prefix, true)?;
+    file.slice_at(offset, end, end, "NPY header")
+}
+
+/// The header of a Deflate member, from a bounded prefix of it.
+fn compressed_header(file: &SparseFile<'_>, entry: &Entry) -> Result<Header, DecodeError> {
+    let read = |length: u64| {
+        let raw = file.slice_at(entry.offset, in_memory(length)?, 0, "NPZ member")?;
+        let mut decoder = flate2::read::DeflateDecoder::new(raw);
+        let mut prefix = [0u8; 12];
+        decoder
+            .read_exact(&mut prefix)
+            .map_err(|_| error("Invalid compressed NPY header"))?;
+        let (_, total) = super::npy::header_extent(&prefix, true)?;
+        if total > 1024 * 1024 + prefix.len() {
+            return Err(error("NPY header exceeds 1 MiB"));
+        }
+        if total < prefix.len() || total as u64 > entry.size {
+            return Err(error("Invalid NPY header length"));
+        }
+        let mut header = vec![0; total];
+        header[..12].copy_from_slice(&prefix);
+        decoder
+            .read_exact(&mut header[12..])
+            .map_err(|_| error("Truncated compressed NPY header"))?;
+        Header::parse(&header)
+    };
+    let first = entry.compressed.min(COMPRESSED_PROBE);
+    match read(first) {
+        Err(reason) if first < entry.compressed && !needs_range(&reason) => {
+            read(entry.compressed.min(COMPRESSED_PROBE_MAX))
+        }
+        header => header,
+    }
+}
+
+/// Read the NPY header of every member that can be read. Samples stay unread.
+fn read_headers(file: &SparseFile<'_>, entries: &mut [Entry]) -> Result<(), DecodeError> {
+    let mut missing = Vec::new();
+    for entry in entries {
+        let header = match entry.method {
+            0 => npy_header(file, entry.offset).and_then(Header::parse),
+            8 => compressed_header(file, entry),
+            _ => continue,
+        };
+        entry.header = header.map_err(|reason| {
+            let text = reason.to_string();
+            if needs_range(&reason) {
+                missing.push(text.clone());
+            }
+            text
+        });
+    }
+    all_missing(&missing)
+}
+
+/// The samples of a Deflate member, and whether they contradict the archive's
+/// checksum.
+fn inflate_member(raw: &[u8], entry: &Entry) -> Result<(Vec<u8>, bool), DecodeError> {
+    if entry.method != 8 {
+        return Err(error("Unsupported NPZ compression"));
+    }
+    let size = in_memory(entry.size)?;
+    if let Some(data) = inflate_checked(raw, size, entry.crc) {
+        return Ok((data, false));
+    }
+    // Deflate expands at most 1032 times; a larger claim is damage, not
+    // a reason to reserve that much.
+    if size > raw.len().saturating_mul(1032).saturating_add(64) {
+        return Err(error("NPZ member size mismatch"));
+    }
+    let mut data = Vec::new();
+    data.try_reserve_exact(size)
+        .map_err(|_| error("NPZ member is too large to allocate"))?;
+    flate2::read::DeflateDecoder::new(raw)
+        .take(entry.size + 1)
+        .read_to_end(&mut data)
+        .map_err(|_| error("Invalid NPZ Deflate stream"))?;
+    if data.len() != size {
+        return Err(error("NPZ member size mismatch"));
+    }
+    let mut crc = flate2::Crc::new();
+    crc.update(&data);
+    Ok((data, crc.sum() != entry.crc))
+}
+
 /// Resolve extents from the central directory, including ZIP64 and data
 /// descriptors. Never scan sample bytes for signatures that may occur in data.
-fn directory(data: &[u8]) -> Result<Vec<Entry>, DecodeError> {
-    let end = (data.len().saturating_sub(65557)..data.len().saturating_sub(21))
+fn directory(file: &SparseFile<'_>) -> Result<Vec<Entry>, DecodeError> {
+    let tail_at = file.size().saturating_sub(65557);
+    let tail = file.slice_at(tail_at, in_memory(file.size() - tail_at)?, 0, "NPZ tail")?;
+    let end = (0..tail.len().saturating_sub(21))
         .rev()
         .find(|&i| {
-            data.get(i..i + 4) == Some(b"PK\x05\x06")
-                && u16_at(data, i + 20).is_ok_and(|n| i + 22 + n == data.len())
+            tail.get(i..i + 4) == Some(b"PK\x05\x06")
+                && u16_at(tail, i + 20).is_ok_and(|n| i + 22 + n == tail.len())
         })
         .ok_or_else(|| error("NPZ ZIP directory not found"))?;
-    if u16_at(data, end + 4)? != 0 || u16_at(data, end + 6)? != 0 {
+    if u16_at(tail, end + 4)? != 0 || u16_at(tail, end + 6)? != 0 {
         return Err(error("Multi-disk NPZ archives are unsupported"));
     }
-    let mut count = u16_at(data, end + 10)?;
-    let mut cursor = u32_at(data, end + 16)?;
+    let mut count = u16_at(tail, end + 10)? as u64;
+    let mut length = u32_at(tail, end + 12)? as u64;
+    let mut cursor = u32_at(tail, end + 16)? as u64;
     if count == 0xffff || cursor == 0xffff_ffff {
-        let locator = end
+        let locator = (tail_at + end as u64)
             .checked_sub(20)
             .ok_or_else(|| error("Missing ZIP64 locator"))?;
-        if bytes(data, locator, 4)? != b"PK\x06\x07" {
+        let locator = file.slice_at(locator, 20, 0, "ZIP64 locator")?;
+        if !locator.starts_with(b"PK\x06\x07") {
             return Err(error("Missing ZIP64 locator"));
         }
-        let zip64 = u64_at(data, locator + 8)?;
-        if bytes(data, zip64, 4)? != b"PK\x06\x06" {
+        let zip64 = file.slice_at(u64_at(locator, 8)?, 56, 0, "ZIP64 directory")?;
+        if !zip64.starts_with(b"PK\x06\x06") {
             return Err(error("Invalid ZIP64 directory"));
         }
-        count = u64_at(data, zip64 + 32)?;
-        cursor = u64_at(data, zip64 + 48)?;
+        count = u64_at(zip64, 32)?;
+        length = u64_at(zip64, 40)?;
+        cursor = u64_at(zip64, 48)?;
     }
-    if count > data.len() / 46 {
+    if count > file.size() / 46 {
         return Err(error("Invalid NPZ entry count"));
     }
+    // The recorded length only sizes the read; records are followed by their
+    // own lengths, as ever.
+    let mut left = length.min(file.size());
     let mut result = Vec::new();
+    let mut missing = Vec::new();
     for _ in 0..count {
-        if bytes(data, cursor, 4)? != b"PK\x01\x02" {
+        let want = usize::try_from(left).unwrap_or(0);
+        let record = file.slice_at(cursor, 46, want, "NPZ directory")?;
+        if !record.starts_with(b"PK\x01\x02") {
             return Err(error("Invalid NPZ central directory"));
         }
-        let central = cursor;
-        let flags = u16_at(data, cursor + 8)?;
-        let method = u16_at(data, cursor + 10)?;
-        let mut compressed = u32_at(data, cursor + 20)?;
-        let mut size = u32_at(data, cursor + 24)?;
-        let name_len = u16_at(data, cursor + 28)?;
-        let extra_len = u16_at(data, cursor + 30)?;
-        let comment_len = u16_at(data, cursor + 32)?;
-        let mut local = u32_at(data, cursor + 42)?;
-        let name = String::from_utf8_lossy(bytes(data, cursor + 46, name_len)?).into_owned();
-        let extra = bytes(data, cursor + 46 + name_len, extra_len)?;
+        let name_len = u16_at(record, 28)?;
+        let extra_len = u16_at(record, 30)?;
+        let comment_len = u16_at(record, 32)?;
+        let record = file.slice_at(cursor, 46 + name_len + extra_len, want, "NPZ directory")?;
+        let step = (46 + name_len + extra_len + comment_len) as u64;
+        cursor += step;
+        left = left.saturating_sub(step);
+        let flags = u16_at(record, 8)?;
+        let method = u16_at(record, 10)?;
+        let mut compressed = u32_at(record, 20)? as u64;
+        let mut size = u32_at(record, 24)? as u64;
+        let mut local = u32_at(record, 42)? as u64;
+        let name = String::from_utf8_lossy(&record[46..46 + name_len]).into_owned();
+        let extra = &record[46 + name_len..];
         if size == 0xffff_ffff || compressed == 0xffff_ffff || local == 0xffff_ffff {
             let mut p = 0;
             let mut found = false;
@@ -925,15 +1050,26 @@ fn directory(data: &[u8]) -> Result<Vec<Entry>, DecodeError> {
                 return Err(error("Missing ZIP64 entry sizes"));
             }
         }
-        cursor += 46 + name_len + extra_len + comment_len;
         if !name.to_ascii_lowercase().ends_with(".npy") {
             continue;
         }
-        if bytes(data, local, 4)? != b"PK\x03\x04" {
+        let header = match file.slice_at(local, 30, name_len + MEMBER_PROBE, "NPZ local header") {
+            Err(reason) if needs_range(&reason) => {
+                missing.push(reason.to_string());
+                continue;
+            }
+            header => header?,
+        };
+        if !header.starts_with(b"PK\x03\x04") {
             return Err(error("Invalid NPZ local header"));
         }
-        let offset = local + 30 + u16_at(data, local + 26)? + u16_at(data, local + 28)?;
-        bytes(data, offset, compressed)?;
+        let offset = local + 30 + (u16_at(header, 26)? + u16_at(header, 28)?) as u64;
+        if offset
+            .checked_add(compressed)
+            .is_none_or(|end| end > file.size())
+        {
+            return Err(error("Truncated NumPy data"));
+        }
         if method == 0 && compressed != size {
             return Err(error("Stored NPZ member size mismatch"));
         }
@@ -950,11 +1086,12 @@ fn directory(data: &[u8]) -> Result<Vec<Entry>, DecodeError> {
             compressed,
             size,
             method: if flags & 1 != 0 { usize::MAX } else { method },
-            crc: u32_at(data, central + 16)? as u32,
+            crc: u32_at(record, 16)? as u32,
             header: Err(reason.into()),
             sparse: None,
         });
     }
+    all_missing(&missing)?;
     Ok(result)
 }
 

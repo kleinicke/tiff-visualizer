@@ -1,7 +1,9 @@
 "use strict";
 
 import type { ImageSettings } from './settings-manager.js';
-import { compositeRegion, evaluateCurvePoints, type Layer, type LayerAdjustment, type AdjustmentChannel } from './layer-compositor.js';
+import { LABEL_COLORMAP } from './colormap-choices.js';
+import { adjustmentTables, adjustmentTableSize, directAdjustment, gradientTables } from './layer-adjustment-math.js';
+import { compositeRegion, DOCUMENT_MODE_NUMBERS, resolvePassThroughGroups, type Layer, type LayerAdjustment } from './layer-compositor.js';
 import { getColormapLut } from './colormaps.js';
 
 type SupportedPixels =
@@ -30,14 +32,7 @@ type IsolatedStackCacheEntry = {
 };
 
 const GPU_BLEND_MODES = new Map<string, number>([
-	['normal', 0],
-	['multiply', 1],
-	['screen', 2],
-	['overlay', 3],
-	['darken', 4],
-	['lighten', 5],
-	['difference', 6],
-	['exclusion', 7],
+	...DOCUMENT_MODE_NUMBERS,
 	['add', 8],
 	['subtract', 9],
 	['raw-difference', 10],
@@ -47,6 +42,8 @@ const GPU_BLEND_MODES = new Map<string, number>([
 	['max', 14],
 	['average', 15],
 	['mask', 16],
+	// Not a layer's mode: how a `mixesBackdrop` group returns to the stack.
+	['mix', 35],
 ]);
 
 /**
@@ -78,7 +75,8 @@ export class WebGL2LayerCompositor {
 	private outputUsesFloat = false;
 	private compositionTypeMax = 1;
 	private textureCache = new Map<object, TextureEntry>();
-	private adjustmentLutCache = new Map<object, WebGLTexture>();
+	/** By adjustment object, with the settings each was made from: callers may edit one in place. */
+	private adjustmentLutCache = new Map<object, { texture: WebGLTexture; settings: string }>();
 	private ownedTextures = new Set<WebGLTexture>();
 	private dummyFloat: WebGLTexture | null = null;
 	private dummyUint: WebGLTexture | null = null;
@@ -169,7 +167,7 @@ export class WebGL2LayerCompositor {
 			if (width > maximumTextureSize || height > maximumTextureSize) {
 				throw new Error(`document surface ${width}×${height} exceeds MAX_TEXTURE_SIZE ${maximumTextureSize}`);
 			}
-			const renderLayers = this.foldGroupOffsets(layers);
+			const renderLayers = this.foldGroupOffsets(resolvePassThroughGroups(layers));
 			this.pruneTextureCache(new Set(
 				renderLayers.flatMap(layer => [
 					...(layer.data && this.isSupportedPixels(layer.data) ? [layer.data as object] : []),
@@ -291,12 +289,16 @@ export class WebGL2LayerCompositor {
 		});
 	}
 
-	private drawStack(layers: Layer[], parentId: string | undefined, scale: number, depth: number, ancestors: Set<string>): number {
+	private drawStack(layers: Layer[], parentId: string | undefined, scale: number, depth: number, ancestors: Set<string>, below?: number): number {
 		const first = depth * 2, second = first + 1;
 		// Every destination pass covers the complete surface; only the initial
 		// transparent "below" surface must be cleared.
 		this.clearSurface(first);
 		let previous = first;
+		if (below !== undefined) {
+			this.drawSurfaceLayer((this.outputTextures as WebGLTexture[])[below], first, second, 1, 'normal');
+			previous = second;
+		}
 		const siblings = layers.filter(layer => (layer.parentId || undefined) === parentId);
 		for (let index = 0; index < siblings.length;) {
 			const layer = siblings[index];
@@ -308,8 +310,14 @@ export class WebGL2LayerCompositor {
 				const id = layer.id || '';
 				if (!id || ancestors.has(id)) { index = end; continue; }
 				const nextAncestors = new Set(ancestors); nextAncestors.add(id);
-				const childSurface = this.drawStack(layers, id, scale, depth + 1, nextAncestors);
-				previous = this.drawIsolatedSurfaceStack(layer, effects, childSurface, scale, previous);
+				const childSurface = this.drawStack(layers, id, scale, depth + 1, nextAncestors, layer.mixesBackdrop ? previous : undefined);
+				if (layer.mixesBackdrop) {
+					const destination = previous === first ? second : first;
+					this.drawSurfaceLayer((this.outputTextures as WebGLTexture[])[childSurface], previous, destination, layer.opacity ?? 1, 'mix', 0, 0, layer, scale);
+					previous = destination;
+				} else {
+					previous = this.drawIsolatedSurfaceStack(layer, effects, childSurface, scale, previous);
+				}
 			} else if (layer.data) {
 				if (effects.length) {
 					previous = this.drawIsolatedStack(layer, effects, scale, previous);
@@ -689,6 +697,7 @@ export class WebGL2LayerCompositor {
 			blendMode: layer.blendMode || 'normal',
 			visible: layer.visible !== false,
 			clipped: !!layer.clipped,
+			mixesBackdrop: !!layer.mixesBackdrop,
 			maskCondition: layer.maskCondition,
 			rasterMask: layer.rasterMask ? {
 				data: this.objectId(layer.rasterMask.data as object),
@@ -940,18 +949,18 @@ export class WebGL2LayerCompositor {
 		gl.uniform1f(gl.getUniformLocation(program, 'u_adjustmentMaskValueScale'), maskValueScale);
 		const parameters = new Float32Array(45);
 		gl.uniform1iv(gl.getUniformLocation(program, 'u_flags'), new Int32Array(8));
-		if (adjustment.type === 'levels' || adjustment.type === 'curves') {
-			const lut = this.createAdjustmentLut(adjustment);
+		const lut = this.adjustmentLut(adjustment);
+		if (lut) {
 			// LUT creation binds its new texture on the currently active unit.
 			// Restore every typed sampler binding before issuing the draw;
 			// WebGL rejects a program if an integer sampler is left pointing at
-			// the normalized LUT texture, even when the mask branch is disabled.
+			// the LUT texture, even when the mask branch is disabled.
 			this.bindTexture(program, 'u_source', 0, (this.outputTextures as WebGLTexture[])[source]);
 			this.bindTexture(program, 'u_lut', 1, lut);
 			this.bindTexture(program, 'u_adjustmentMaskFloat', 2, mask?.encoding === 0 ? mask.texture : this.dummyFloat as WebGLTexture);
 			this.bindTexture(program, 'u_adjustmentMaskUint', 3, mask?.encoding === 1 ? mask.texture : this.dummyUint as WebGLTexture);
 			this.bindTexture(program, 'u_adjustmentMaskInt', 4, mask?.encoding === 2 ? mask.texture : this.dummyInt as WebGLTexture);
-			gl.uniform1i(gl.getUniformLocation(program, 'u_type'), 0);
+			gl.uniform1i(gl.getUniformLocation(program, 'u_type'), adjustment.type === 'gradient map' ? 10 : 0);
 			gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 			return;
 		}
@@ -980,43 +989,10 @@ export class WebGL2LayerCompositor {
 					], base);
 				}
 			}
-		} else if (adjustment.type === 'brightness/contrast') {
-			type = 2; parameters.set([adjustment.brightness || 0, adjustment.contrast || 0]);
-		} else if (adjustment.type === 'exposure') {
-			type = 3; parameters.set([adjustment.exposure || 0, adjustment.offset || 0, adjustment.gamma ?? 1]);
-		} else if (adjustment.type === 'invert') {
-			type = 4;
-		} else if (adjustment.type === 'channel mixer') {
-			type = 5; flags[0] = adjustment.monochrome ? 1 : 0;
-			const values = (channel: any, fallback: Record<string, number>) => {
-				const value = channel || fallback;
-				return [value.red ?? 0, value.green ?? 0, value.blue ?? 0, value.constant ?? 0];
-			};
-			parameters.set([
-				...values(adjustment.red, { red: 100 }), ...values(adjustment.green, { green: 100 }),
-				...values(adjustment.blue, { blue: 100 }), ...values(adjustment.gray, { red: 40, green: 40, blue: 20 }),
-			]);
-		} else if (adjustment.type === 'color balance') {
-			type = 6; flags[0] = adjustment.preserveLuminosity ? 1 : 0;
-			const values = (range: any) => [range?.cyanRed || 0, range?.magentaGreen || 0, range?.yellowBlue || 0];
-			parameters.set([...values(adjustment.shadows), ...values(adjustment.midtones), ...values(adjustment.highlights)]);
-		} else if (adjustment.type === 'black & white') {
-			type = 7; parameters.set([
-				adjustment.reds ?? 40, adjustment.yellows ?? 60, adjustment.greens ?? 40,
-				adjustment.cyans ?? 60, adjustment.blues ?? 20, adjustment.magentas ?? 80,
-			]);
-		} else if (adjustment.type === 'threshold') {
-			type = 8; parameters[0] = adjustment.level ?? 128;
-		} else if (adjustment.type === 'posterize') {
-			type = 9; parameters[0] = adjustment.levels ?? 4;
-		} else if (adjustment.type === 'gradient map') {
-			type = 10;
-			const lut = this.createAdjustmentLut(adjustment);
-			this.bindTexture(program, 'u_source', 0, (this.outputTextures as WebGLTexture[])[source]);
-			this.bindTexture(program, 'u_lut', 1, lut);
-			this.bindTexture(program, 'u_adjustmentMaskFloat', 2, mask?.encoding === 0 ? mask.texture : this.dummyFloat as WebGLTexture);
-			this.bindTexture(program, 'u_adjustmentMaskUint', 3, mask?.encoding === 1 ? mask.texture : this.dummyUint as WebGLTexture);
-			this.bindTexture(program, 'u_adjustmentMaskInt', 4, mask?.encoding === 2 ? mask.texture : this.dummyInt as WebGLTexture);
+		} else if (adjustment.type === 'channel mixer' || adjustment.type === 'color balance' || adjustment.type === 'black & white'
+			|| adjustment.type === 'threshold' || adjustment.type === 'posterize') {
+			const direct = directAdjustment(adjustment, this.compositionTypeMax);
+			type = direct.operation; parameters.set(direct.parameters);
 		}
 		gl.uniform1i(gl.getUniformLocation(program, 'u_type'), type);
 		gl.uniform1fv(gl.getUniformLocation(program, 'u_parameters'), parameters);
@@ -1024,53 +1000,35 @@ export class WebGL2LayerCompositor {
 		gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 	}
 
-	private createAdjustmentLut(adjustment: Extract<LayerAdjustment, { type: 'levels' | 'curves' | 'gradient map' }>): WebGLTexture {
+	/** The tables of a per-channel adjustment or gradient map as a texture, or null for the others. */
+	private adjustmentLut(adjustment: LayerAdjustment): WebGLTexture | null {
 		const gl = this.gl as WebGL2RenderingContext;
+		const settings = JSON.stringify(adjustment);
 		const cached = this.adjustmentLutCache.get(adjustment as object);
-		if (cached) { return cached; }
-		const data = new Uint8Array(256 * 4);
-		for (let input = 0; input < 256; input++) {
-			if (adjustment.type === 'gradient map') {
-				const defaults = [{ position: 0, color: { r: 0, g: 0, b: 0 } }, { position: 1, color: { r: 255, g: 255, b: 255 } }];
-				const stops = (adjustment.stops?.length ? adjustment.stops : defaults)
-					.map(stop => ({ ...stop, position: Math.max(0, Math.min(1, stop.position)) }))
-					.sort((a, b) => a.position - b.position);
-				const position = adjustment.reverse ? 1 - input / 255 : input / 255;
-				let low = stops[0], high = stops[0], amount = 0;
-				if (position >= stops[stops.length - 1].position) { low = high = stops[stops.length - 1]; }
-				else if (position > stops[0].position) for (let index = 1; index < stops.length; index++) if (position <= stops[index].position) {
-					low = stops[index - 1]; high = stops[index];
-					amount = (position - low.position) / Math.max(1e-6, high.position - low.position);
-					break;
-				}
-				for (let channel = 0; channel < 3; channel++) {
-					const name = ['r', 'g', 'b'][channel] as 'r' | 'g' | 'b';
-					data[input * 4 + channel] = Math.max(0, Math.min(255, Math.round(low.color[name] + (high.color[name] - low.color[name]) * amount)));
-				}
-			} else {
-				for (let channel = 0; channel < 3; channel++) {
-					const name = ['red', 'green', 'blue'][channel] as 'red' | 'green' | 'blue';
-					data[input * 4 + channel] = Math.max(0, Math.min(255, Math.round(this.adjustmentCurve(
-						this.adjustmentCurve(input, adjustment.rgb),
-						adjustment[name],
-					))));
-				}
-			}
-			data[input * 4 + 3] = 255;
+		if (cached?.settings === settings) { return cached.texture; }
+		const gradient = adjustment.type === 'gradient map';
+		const size = gradient ? 256 : adjustmentTableSize(this.compositionTypeMax);
+		const tables = gradient ? gradientTables(adjustment.stops, adjustment.reverse, size) : adjustmentTables(adjustment, size);
+		if (!tables) { return null; }
+		const data = new Float32Array(size * 4);
+		for (let index = 0; index < size; index++) {
+			for (let channel = 0; channel < 3; channel++) { data[index * 4 + channel] = tables[channel * size + index]; }
+			data[index * 4 + 3] = 1;
 		}
+		if (cached) { gl.deleteTexture(cached.texture); this.ownedTextures.delete(cached.texture); }
 		const texture = gl.createTexture();
 		if (!texture) { throw new Error('Could not create adjustment LUT'); }
 		this.ownedTextures.add(texture);
 		gl.bindTexture(gl.TEXTURE_2D, texture);
 		this.configureTexture();
-		gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
-		this.adjustmentLutCache.set(adjustment as object, texture);
+		gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, size, 1, 0, gl.RGBA, gl.FLOAT, data);
+		this.adjustmentLutCache.set(adjustment as object, { texture, settings });
 		return texture;
 	}
 
 	private pruneAdjustmentLutCache(retained: Set<object>): void {
 		const gl = this.gl as WebGL2RenderingContext;
-		for (const [adjustment, texture] of this.adjustmentLutCache) {
+		for (const [adjustment, { texture }] of this.adjustmentLutCache) {
 			if (retained.has(adjustment)) { continue; }
 			gl.deleteTexture(texture);
 			this.ownedTextures.delete(texture);
@@ -1078,15 +1036,6 @@ export class WebGL2LayerCompositor {
 		}
 	}
 
-	private adjustmentCurve(value: number, channel: AdjustmentChannel | undefined): number {
-		if (!channel) { return value; }
-		if (Array.isArray(channel)) { return evaluateCurvePoints(channel, value); }
-		const low = channel.shadowInput ?? 0, high = channel.highlightInput ?? 255;
-		const gamma = Math.max(0.01, channel.midtoneInput ?? 1);
-		const normalized = Math.max(0, Math.min(1, (value - low) / Math.max(1e-6, high - low)));
-		const outputLow = channel.shadowOutput ?? 0, outputHigh = channel.highlightOutput ?? 255;
-		return outputLow + Math.pow(normalized, 1 / gamma) * (outputHigh - outputLow);
-	}
 
 	private validateNativeSamples(layers: Layer[], width: number, height: number, surface: number): void {
 		const gl = this.gl as WebGL2RenderingContext;
@@ -1239,6 +1188,7 @@ export class WebGL2LayerCompositor {
 		gl.uniform1f(gl.getUniformLocation(program, 'u_exposure'), settings.brightness?.offset ?? 0);
 		gl.uniform3f(gl.getUniformLocation(program, 'u_nanColor'), nanColor.r / 255, nanColor.g / 255, nanColor.b / 255);
 		gl.uniform1i(gl.getUniformLocation(program, 'u_useDisplayColormap'), this.colormapName !== 'none' && !!this.colormapTexture ? 1 : 0);
+		gl.uniform1i(gl.getUniformLocation(program, 'u_labels'), colormapName === LABEL_COLORMAP && !!this.colormapTexture ? 1 : 0);
 		gl.uniform1i(gl.getUniformLocation(program, 'u_rgb24'), rgb24 ? 1 : 0);
 		gl.uniform1f(gl.getUniformLocation(program, 'u_rgb24Maximum'), outputTypeMax);
 		gl.uniform1f(gl.getUniformLocation(program, 'u_rgb24Divisor'), outputTypeMax > 255 ? 257 : 1);
@@ -1327,6 +1277,22 @@ export class WebGL2LayerCompositor {
 	}
 }
 
+/** Shared by the blend and the adjustment shader. */
+const DOCUMENT_COLOR_SHADER = `// The luminosity of Photoshop and of the PDF blend modes, on encoded values.
+float documentLuminosity(vec3 color) {
+	return dot(color, vec3(0.3, 0.59, 0.11));
+}
+// A color moved to a luminosity, desaturated as far as it leaves the range.
+vec3 withLuminosity(vec3 color, float luminosity) {
+	vec3 shifted = color + vec3(luminosity - documentLuminosity(color));
+	float low = min(shifted.r, min(shifted.g, shifted.b)), high = max(shifted.r, max(shifted.g, shifted.b));
+	float scale = 1.0;
+	if (low < 0.0) { scale = min(scale, luminosity / (luminosity - low)); }
+	if (high > 1.0) { scale = min(scale, (1.0 - luminosity) / (high - luminosity)); }
+	return vec3(luminosity) + (shifted - vec3(luminosity)) * scale;
+}
+`;
+
 const VERTEX_SHADER = `#version 300 es
 layout(location = 0) in vec2 a_position;
 void main() { gl_Position = vec4(a_position, 0.0, 1.0); }`;
@@ -1399,6 +1365,37 @@ float maskFactor(ivec2 outputPixel, int logicalY) {
 	float factor = isinf(value.r) || isnan(value.r) ? 0.0 : clamp(value.r * u_maskValueScale, 0.0, 1.0);
 	return u_maskInvert == 1 ? 1.0 - factor : factor;
 }
+${DOCUMENT_COLOR_SHADER}// One channel of the modes that divide or work by halves: blendUnitValue in layer-compositor.ts.
+float blendUnit(float b, float s) {
+	switch (u_blendMode) {
+		case 17: return b >= 1.0 ? 1.0 : s <= 0.0 ? 0.0 : 1.0 - min(1.0, (1.0 - b) / s);
+		case 18: return max(0.0, b + s - 1.0);
+		case 20: return b <= 0.0 ? 0.0 : s >= 1.0 ? 1.0 : min(1.0, b / (1.0 - s));
+		case 21: return min(1.0, b + s);
+		case 23: {
+			if (s <= 0.5) { return b - (1.0 - 2.0 * s) * b * (1.0 - b); }
+			float lifted = b <= 0.25 ? ((16.0 * b - 12.0) * b + 4.0) * b : sqrt(b);
+			return b + (2.0 * s - 1.0) * (lifted - b);
+		}
+		case 24: return s <= 0.5 ? 2.0 * b * s : 1.0 - 2.0 * (1.0 - b) * (1.0 - s);
+		case 25:
+			if (s <= 0.0) { return 0.0; }
+			if (s >= 1.0) { return 1.0; }
+			return s <= 0.5 ? 1.0 - min(1.0, (1.0 - b) / (2.0 * s)) : min(1.0, b / (2.0 * (1.0 - s)));
+		case 26: return clamp(b + 2.0 * s - 1.0, 0.0, 1.0);
+		case 27: return s <= 0.5 ? min(b, 2.0 * s) : max(b, 2.0 * s - 1.0);
+		case 28: return b + s > 1.0 + 1e-5 || (b + s >= 1.0 - 1e-5 && b > 0.5) ? 1.0 : 0.0;
+		case 29: return max(0.0, b - s);
+		case 30: return s <= 0.0 ? (b <= 0.0 ? 0.0 : 1.0) : min(1.0, b / s);
+	}
+	return s;
+}
+float saturationOf(vec3 color) { return max(color.r, max(color.g, color.b)) - min(color.r, min(color.g, color.b)); }
+// A color with its spread of channels set, darkest channel at zero.
+vec3 withSaturation(vec3 color, float saturation) {
+	float low = min(color.r, min(color.g, color.b)), spread = saturationOf(color);
+	return spread > 0.0 ? (color - vec3(low)) * (saturation / spread) : vec3(0.0);
+}
 vec3 blendValue(vec3 below, vec3 source) {
 	if (u_blendMode == 1) { return below * source; }
 	if (u_blendMode == 2) { return vec3(1.0) - (vec3(1.0) - below) * (vec3(1.0) - source); }
@@ -1423,6 +1420,13 @@ vec3 blendValue(vec3 below, vec3 source) {
 	if (u_blendMode == 13) { return min(below, source); }
 	if (u_blendMode == 14) { return max(below, source); }
 	if (u_blendMode == 15) { return (below + source) * 0.5; }
+	if (u_blendMode == 19) { return documentLuminosity(source) < documentLuminosity(below) ? source : below; }
+	if (u_blendMode == 22) { return documentLuminosity(source) > documentLuminosity(below) ? source : below; }
+	if (u_blendMode == 31) { return withLuminosity(withSaturation(source, saturationOf(below)), documentLuminosity(below)); }
+	if (u_blendMode == 32) { return withLuminosity(withSaturation(below, saturationOf(source)), documentLuminosity(below)); }
+	if (u_blendMode == 33) { return withLuminosity(source, documentLuminosity(below)); }
+	if (u_blendMode == 34) { return withLuminosity(below, documentLuminosity(source)); }
+	if (u_blendMode >= 17) { return vec3(blendUnit(below.r, source.r), blendUnit(below.g, source.g), blendUnit(below.b, source.b)); }
 	return source;
 }
 bool keepMask(float value) {
@@ -1457,6 +1461,14 @@ void main() {
 		return;
 	}
 	if (isnan(source.a) || isinf(source.a)) { outColor = vec4(vec3(nanValue()), 1.0); return; }
+	if (u_blendMode == 35) {
+		// mixPassThrough in layer-compositor.ts.
+		float amount = clamp(u_opacity * maskFactor(outputPixel, logicalY), 0.0, 1.0);
+		float kept = below.a * (1.0 - amount), added = source.a * amount, alpha = kept + added;
+		vec3 total = (kept > 0.0 ? below.rgb * kept : vec3(0.0)) + (added > 0.0 ? source.rgb * added : vec3(0.0));
+		outColor = alpha > 0.0 ? vec4(total / alpha, alpha) : vec4(0.0);
+		return;
+	}
 	float clipAlpha = u_hasClip == 1 ? texelFetch(u_clipSurface, outputPixel, 0).a : 1.0;
 	float sourceAlpha = clamp(source.a * u_opacity * maskFactor(outputPixel, logicalY) * clipAlpha, 0.0, 1.0);
 	if (sourceAlpha <= 0.0) { outColor = below; return; }
@@ -1511,9 +1523,10 @@ uniform ivec2 u_adjustmentMaskLayerSize;
 uniform float u_adjustmentMaskValueScale;
 out vec4 outColor;
 vec3 sampleLut(vec3 color) {
-	vec3 position = clamp(color, 0.0, 1.0) * 255.0;
+	int last = textureSize(u_lut, 0).x - 1;
+	vec3 position = clamp(color, 0.0, 1.0) * float(last);
 	ivec3 low = ivec3(floor(position));
-	ivec3 high = min(low + ivec3(1), ivec3(255));
+	ivec3 high = min(low + ivec3(1), ivec3(last));
 	vec3 fraction = position - vec3(low);
 	vec3 lowValue = vec3(
 		texelFetch(u_lut, ivec2(low.r, 0), 0).r,
@@ -1557,6 +1570,22 @@ vec3 hslToRgb(vec3 hsl) {
 float luminance(vec3 color) {
 	return dot(color, vec3(0.2126, 0.7152, 0.0722));
 }
+${DOCUMENT_COLOR_SHADER}// The hue, saturation and lightness steps of Hue::apply in exact.rs.
+vec3 saturated(vec3 hsl, float amount) {
+	return vec3(hsl.x, clamp(amount > 0.0 ? hsl.y / (1.0 - amount + 0.01) : hsl.y * (1.0 + amount), 0.0, 1.0), hsl.z);
+}
+vec3 rangeLightness(vec3 hsl, float light) {
+	float value = hsl.z + hsl.y * min(hsl.z, 1.0 - hsl.z);
+	float purity = value > 0.0 ? 2.0 * (1.0 - hsl.z / value) : 0.0;
+	if (light > 0.0) { purity *= 1.0 - light; }
+	else {
+		value *= 1.0 + light * purity;
+		float inverse = 1.0 / (purity + 0.001), divisor = -light - inverse + 0.001;
+		purity = divisor == 0.0 ? 1.0 : clamp(1.0 + (inverse - 1.0) / divisor, 0.0, 1.0);
+	}
+	float lightness = value * (1.0 - purity * 0.5), room = min(lightness, 1.0 - lightness);
+	return vec3(hsl.x, room > 0.0 ? (value - lightness) / room : 0.0, lightness);
+}
 float hueRangeWeight(float hue, float center) {
 	float distance = abs(mod(hue - center + 540.0, 360.0) - 180.0);
 	return distance <= 30.0 ? 1.0 : distance >= 60.0 ? 0.0 : (60.0 - distance) / 30.0;
@@ -1585,19 +1614,8 @@ float mixer(vec3 color, int base) {
 }
 vec3 directAdjustment(vec3 color) {
 	vec3 result = color;
-	if (u_type == 2) {
-		float brightness = u_parameters[0] / 100.0;
-		float contrast = clamp(u_parameters[1] / 100.0, -0.99, 0.99);
-		float factor = (1.0 + contrast) / (1.0 - contrast);
-		result = (result - vec3(0.5)) * factor + vec3(0.5 + brightness);
-	} else if (u_type == 3) {
-		float multiplier = exp2(u_parameters[0]);
-		result = pow(max(vec3(0.0), result * multiplier + vec3(u_parameters[1])), vec3(1.0 / max(0.01, u_parameters[2])));
-	} else if (u_type == 4) {
-		result = vec3(1.0) - result;
-	} else if (u_type == 5) {
-		if (u_flags[0] == 1) { result = vec3(mixer(result, 12)); }
-		else { result = vec3(mixer(result, 0), mixer(result, 4), mixer(result, 8)); }
+	if (u_type == 5) {
+		result = u_parameters[0] > 0.5 ? vec3(mixer(result, 13)) : vec3(mixer(result, 1), mixer(result, 5), mixer(result, 9));
 	} else if (u_type == 6) {
 		float originalLightness = rgbToHsl(result).z;
 		float light = luminance(result);
@@ -1606,25 +1624,29 @@ vec3 directAdjustment(vec3 color) {
 			int base = range * 3;
 			result += vec3(u_parameters[base], u_parameters[base + 1], u_parameters[base + 2]) / 100.0 * weights[range];
 		}
-		if (u_flags[0] == 1) {
+		if (u_parameters[9] > 0.5) {
 			vec3 hsl = rgbToHsl(clamp(result, 0.0, 1.0));
 			result = hslToRgb(vec3(hsl.xy, originalLightness));
 		}
 	} else if (u_type == 7) {
-		vec3 hsl = rgbToHsl(result);
-		float weighted = 0.0, total = 0.0;
-		for (int range = 0; range < 6; range++) {
-			float weight = hueRangeWeight(hsl.x, float(range) * 60.0);
-			weighted += u_parameters[range] * weight;
-			total += weight;
+		float maximum = max(result.r, max(result.g, result.b)), minimum = min(result.r, min(result.g, result.b));
+		float delta = maximum - minimum, sextant = 0.0;
+		if (delta > 0.0) {
+			sextant = maximum == result.r ? mod((result.g - result.b) / delta, 6.0)
+				: maximum == result.g ? (result.b - result.r) / delta + 2.0 : (result.r - result.g) / delta + 4.0;
 		}
-		float gray = luminance(result) + (((total > 0.0 ? weighted / total : 50.0) - 50.0) / 100.0) * hsl.y * 0.5;
-		result = vec3(gray);
+		int low = min(5, int(floor(sextant)));
+		float weight = mix(u_parameters[low], u_parameters[(low + 1) % 6], sextant - float(low));
+		float gray = clamp(minimum + delta * weight / 100.0, 0.0, 1.0);
+		result = u_parameters[6] > 0.5 ? withLuminosity(vec3(u_parameters[7], u_parameters[8], u_parameters[9]), gray) : vec3(gray);
 	} else if (u_type == 8) {
-		result = vec3(luminance(result) * 255.0 >= u_parameters[0] ? 1.0 : 0.0);
+		float gray = floor(documentLuminosity(result) * u_parameters[1] + 0.5) / u_parameters[1];
+		result = vec3(gray * 255.0 + 0.001 >= u_parameters[0] ? 1.0 : 0.0);
 	} else if (u_type == 9) {
 		float levels = clamp(floor(u_parameters[0] + 0.5), 2.0, 255.0);
-		result = floor(result * (levels - 1.0) + 0.5) / (levels - 1.0);
+		vec3 color = clamp(result, 0.0, 1.0), samples = floor(color * u_parameters[1] + 0.5);
+		result = (u_parameters[2] > 0.5 ? floor(color * (levels - 1.0) + 0.5)
+			: floor(samples / (u_parameters[1] + 1.0) * levels + 0.001)) / (levels - 1.0);
 	} else if (u_type == 10) {
 		float position = clamp(luminance(result), 0.0, 1.0) * 255.0;
 		int low = int(floor(position)), high = min(255, low + 1);
@@ -1660,24 +1682,27 @@ void main() {
 	if (u_type == 0) {
 		adjusted = sampleLut(source.rgb);
 	} else if (u_type == 1) {
-		vec3 hsl = rgbToHsl(clamp(source.rgb, 0.0, 1.0));
+		vec3 color = clamp(source.rgb, 0.0, 1.0);
+		float veil = u_flags[0] == 1 ? 0.0 : clamp(u_parameters[2] / 100.0, -1.0, 1.0);
+		vec3 hsl = rgbToHsl(veil > 0.0 ? mix(color, vec3(1.0), veil) : color * (1.0 + veil));
 		if (u_flags[0] == 1) {
 			hsl.x = mod(u_parameters[0] + 360.0, 360.0);
 			hsl.y = clamp(u_parameters[1], 0.0, 1.0);
 			float delta = clamp(u_parameters[2], -1.0, 1.0);
 			hsl.z = delta < 0.0 ? hsl.z * (1.0 + delta) : hsl.z + (1.0 - hsl.z) * delta;
 		} else {
-			float sourceHue = hsl.x;
-			hsl.x = mod(hsl.x + u_parameters[0] + 360.0, 360.0);
-			hsl.y = clamp(hsl.y + u_parameters[1] / 100.0, 0.0, 1.0);
-			hsl.z = clamp(hsl.z + u_parameters[2] / 100.0, 0.0, 1.0);
+			float turn = 0.0, light = 0.0, vivid = 0.0;
 			for (int range = 0; range < 6; range++) {
 				int base = 3 + range * 7;
-				float weight = configuredHueRangeWeight(sourceHue, range, float(range) * 60.0);
-				hsl.x = mod(hsl.x + u_parameters[base + 4] * weight + 360.0, 360.0);
-				hsl.y = clamp(hsl.y + u_parameters[base + 5] / 100.0 * weight, 0.0, 1.0);
-				hsl.z = clamp(hsl.z + u_parameters[base + 6] / 100.0 * weight, 0.0, 1.0);
+				float weight = configuredHueRangeWeight(hsl.x, range, float(range) * 60.0);
+				turn += u_parameters[base + 4] * weight;
+				light = clamp(light + u_parameters[base + 6] / 100.0 * weight, -1.0, 1.0);
+				float amount = u_parameters[base + 5] / 100.0 * weight;
+				vivid = vivid > 0.0 && amount > 0.0 ? vivid + amount - vivid * amount : clamp(vivid + amount, -1.0, 1.0);
 			}
+			if (light != 0.0) { hsl = rangeLightness(hsl, light); }
+			hsl = saturated(saturated(hsl, u_parameters[1] / 100.0), vivid);
+			hsl.x = mod(hsl.x + turn + u_parameters[0] + 720.0, 360.0);
 		}
 		adjusted = hslToRgb(hsl);
 	} else {
@@ -1700,12 +1725,18 @@ uniform float u_gammaOut;
 uniform float u_exposure;
 uniform vec3 u_nanColor;
 uniform int u_useDisplayColormap;
+uniform int u_labels;
 uniform int u_rgb24;
 uniform float u_rgb24Maximum;
 uniform float u_rgb24Divisor;
 uniform float u_rgb24Min;
 uniform float u_rgb24InverseRange;
 out vec4 outColor;
+// As labelColorIndex in colormaps.ts.
+int labelIndex(float value) {
+	int label = int(floor(abs(value) + 0.5));
+	return label == 0 ? 0 : (label - 1) % 255 + 1;
+}
 void main() {
 	ivec2 outputPixel = ivec2(gl_FragCoord.xy);
 	ivec2 compositePixel = outputPixel;
@@ -1721,6 +1752,10 @@ void main() {
 		gray *= exp2(u_exposure);
 		gray = pow(max(gray, 0.0), 1.0 / max(0.0001, u_gammaOut));
 		outColor = vec4(vec3(clamp(gray, 0.0, 1.0)), value.a);
+		return;
+	}
+	if (u_labels == 1) {
+		outColor = vec4(texelFetch(u_displayColormap, ivec2(labelIndex(value.r * u_rgb24Maximum), 0), 0).rgb, value.a);
 		return;
 	}
 	vec3 normalized = clamp((value.rgb - vec3(u_min)) * u_inverseRange, 0.0, 1.0);

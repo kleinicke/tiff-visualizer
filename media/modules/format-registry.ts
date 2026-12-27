@@ -55,6 +55,8 @@ export interface FormatEntry {
 	 * to it; `undefined` for every other kind.
 	 */
 	readonly layeredFormat?: 'ora' | 'kra' | 'psd' | 'psb' | 'xcf' | 'affinity';
+	/** An `npy` entry read by the volume decoder instead of the NumPy one. */
+	readonly volume?: true;
 }
 
 /**
@@ -67,7 +69,12 @@ export const FORMATS: readonly FormatEntry[] = [
 	{ kind: 'pfm', label: 'PFM', extensions: ['pfm', 'phm', 'pf4'] },
 	{ kind: 'netpbm', label: 'NetPBM', extensions: ['ppm', 'pgm', 'pbm', 'pnm', 'pam'] },
 	{ kind: 'png', label: 'PNG/JPEG', extensions: ['png', 'apng', 'jpg', 'jpeg', 'jpe', 'jfif', 'jif', 'jps', 'mpo', 'thm', 'jls'] },
-	{ kind: 'npy', label: 'NumPy / NIfTI', extensions: ['npy', 'npz', 'nii'] },
+	{ kind: 'npy', label: 'NumPy', extensions: ['npy', 'npz'] },
+	// Volumes behind a header of their own share NumPy's plane navigation.
+	{ kind: 'npy', label: 'NIfTI', extensions: ['nii'], volume: true },
+	{ kind: 'npy', label: 'NRRD', extensions: ['nrrd'], volume: true },
+	{ kind: 'npy', label: 'MetaImage', extensions: ['mha'], volume: true },
+	{ kind: 'npy', label: 'MRC', extensions: ['mrc', 'mrcs', 'ccp4'], volume: true },
 	{ kind: 'hdr', label: 'Radiance HDR', extensions: ['hdr'] },
 	{ kind: 'sgi', label: 'SGI RGB', extensions: ['rgb', 'rgba', 'sgi', 'bw'] },
 	{ kind: 'tga', label: 'TGA', extensions: ['tga', 'icb', 'vda'] },
@@ -84,7 +91,7 @@ export const FORMATS: readonly FormatEntry[] = [
 	{ kind: 'netcdf', label: 'NetCDF', extensions: ['nc', 'nc4', 'cdf'] },
 	{ kind: 'czi', label: 'Zeiss CZI', extensions: ['czi'] },
 	{ kind: 'nd2', label: 'Nikon ND2', extensions: ['nd2'] },
-	{ kind: 'lif', label: 'Leica LIF', extensions: ['lif'] },
+	{ kind: 'lif', label: 'Leica LIF', extensions: ['lif', 'lof'] },
 	{ kind: 'sdt', label: 'Becker & Hickl SDT', extensions: ['sdt'] },
 	{ kind: 'layered', label: 'OpenRaster', extensions: ['ora'], layeredFormat: 'ora' },
 	{ kind: 'layered', label: 'Krita', extensions: ['kra', 'krz'], layeredFormat: 'kra' },
@@ -112,14 +119,30 @@ const BY_EXTENSION: ReadonlyMap<string, FormatEntry> = (() => {
 
 /** Gzip-compressed files that open like the format inside, by its extension. */
 const GZIPPED = ['nii', 'fits', 'fit', 'fts'];
+/** The same for the formats whose decoders read only the file inside (`gzip-source.ts`). */
+const GZIP_WRAPPED = ['tif', 'tiff', 'exr', 'pfm', 'ppm', 'pgm', 'pbm', 'pam', 'npy', 'nc', 'dcm', 'mrc'];
 
 /** Two-part suffixes the viewer opens besides `allExtensions()`, such as `nii.gz`. */
-export const COMPOUND_EXTENSIONS: readonly string[] = GZIPPED.map(extension => `${extension}.gz`);
+export const COMPOUND_EXTENSIONS: readonly string[] = [...GZIPPED, ...GZIP_WRAPPED].map(extension => `${extension}.gz`);
 
 /** The format a `name.<extension>.gz` file holds, if it is one that opens compressed. */
 function gzippedFormat(path: string): FormatEntry | undefined {
-	const inner = /\.([a-z]+)\.gz$/i.exec(path)?.[1].toLowerCase();
-	return inner && GZIPPED.includes(inner) ? BY_EXTENSION.get(inner) : undefined;
+	const inner = gzippedExtension(path);
+	return GZIPPED.includes(inner) || GZIP_WRAPPED.includes(inner) ? BY_EXTENSION.get(inner) : undefined;
+}
+
+function gzippedExtension(path: string): string {
+	return /\.([a-z]+)\.gz$/i.exec(path)?.[1].toLowerCase() ?? '';
+}
+
+/** Whether the viewer has to unpack this file before a decoder reads it. */
+export function opensUnwrapped(path: string): boolean {
+	return GZIP_WRAPPED.includes(gzippedExtension(path.split(/[?#]/, 1)[0]));
+}
+
+/** `path` without the `.gz` of a file the viewer unpacks. */
+export function unwrappedPath(path: string): string {
+	return opensUnwrapped(path) ? path.replace(/\.gz(?=$|[?#])/i, '') : path;
 }
 
 /** Every extension the viewer claims, sorted — used to check package.json. */
@@ -175,6 +198,22 @@ export function resolveFormat(path: string, formatHint?: string): FormatEntry | 
 		return FORMATS.find(entry => entry.kind === 'dicom') || null;
 	}
 	return BY_EXTENSION.get(extension) || null;
+}
+
+/** The volume format of `path` (or of its recognised content), or '' for any other file. */
+export function volumeFormatOf(path: string, formatHint?: string): string {
+	const entry = resolveFormat(path, formatHint);
+	return entry?.volume ? entry.label : '';
+}
+
+/** Whether `path` is a volume whose slices can be read without unpacking the file first, as far as its name tells. */
+export function isRawVolume(path: string, formatHint?: string): boolean {
+	return !!volumeFormatOf(path, formatHint) && (!!formatHint || !/\.gz(?:[?#]|$)/i.test(path));
+}
+
+/** Whether `label`, a loaded image's format, is one of the volume formats. */
+export function isVolumeFormat(label: string | null | undefined): boolean {
+	return FORMATS.some(entry => entry.volume && entry.label === label);
 }
 
 /** Formats whose decoded data can be opened as a point cloud, by settings key. */

@@ -19,6 +19,7 @@
     allow(dead_code)
 )]
 
+use super::json_value::JsonValue;
 use crate::DecodeError;
 
 /// Intermediate result shared by the FITS and NetCDF entry points, before
@@ -72,6 +73,52 @@ pub(crate) fn scaled_domain(
     let first = offset + scale * stored_min;
     let last = offset + scale * stored_max;
     (first.min(last), first.max(last))
+}
+
+/// A distance from the first plane, as the viewer shows it beside a slider.
+pub(crate) fn micrometres_text(micrometres: f64) -> String {
+    format!("{} \u{b5}m", rounded(micrometres))
+}
+
+/// A time since the first plane.
+pub(crate) fn seconds_text(seconds: f64) -> String {
+    let whole = seconds.round();
+    if whole.abs() < 60.0 {
+        return format!("{} s", rounded(seconds));
+    }
+    let (minutes, rest) = ((whole / 60.0).floor(), whole.rem_euclid(60.0));
+    if minutes < 60.0 {
+        return format!("{minutes} min {rest} s");
+    }
+    format!(
+        "{} h {} min",
+        (minutes / 60.0).floor(),
+        minutes.rem_euclid(60.0)
+    )
+}
+
+/// At most three decimals, and none that are 0.
+pub(crate) fn rounded(value: f64) -> f64 {
+    (value * 1000.0).round() / 1000.0
+}
+
+/// `channelColors`: the display colour of every channel as `#rrggbb`, empty
+/// where the file has none; absent when it has none at all.
+pub(crate) fn channel_colors_json(colors: &[Option<[u8; 3]>]) -> Option<JsonValue> {
+    colors.iter().any(Option::is_some).then(|| {
+        JsonValue::Arr(
+            colors
+                .iter()
+                .map(|color| {
+                    JsonValue::Str(
+                        color.map_or_else(String::new, |[r, g, b]| {
+                            format!("#{r:02x}{g:02x}{b:02x}")
+                        }),
+                    )
+                })
+                .collect(),
+        )
+    })
 }
 
 /// Loose JS `Number(str)` equivalent: a FULL-STRING (not prefix) parse,
@@ -130,6 +177,16 @@ pub(crate) fn get_slice<'a>(
 /// and calls the decoder again (`media/modules/ranged-source.ts`).
 #[allow(dead_code)] // absent from builds without a ranged decoder
 pub(crate) const NEED_RANGE_MARKER: &str = "[need-range:";
+
+/// The bytes the error `reason` of a [`SparseFile`] read asks for.
+#[allow(dead_code)] // absent from builds without a ranged decoder
+pub(crate) fn needed_range(reason: &DecodeError) -> Option<std::ops::Range<u64>> {
+    let text = reason.to_string();
+    let (range, _) = text.strip_prefix(NEED_RANGE_MARKER)?.split_once(']')?;
+    let (offset, length) = range.split_once(':')?;
+    let offset: u64 = offset.parse().ok()?;
+    Some(offset..offset.checked_add(length.parse().ok()?)?)
+}
 
 /// The bytes of a file of known size of which only some ranges are present,
 /// addressed by absolute file offset. A decoder written against it reads a
@@ -262,4 +319,19 @@ pub(crate) fn is_need_range(error: &DecodeError) -> bool {
 #[allow(dead_code)] // absent from narrow TIFF+DICOM+JXL builds
 pub(crate) fn ceil4(n: usize) -> usize {
     n.checked_add(3).map(|v| v / 4 * 4).unwrap_or(usize::MAX)
+}
+
+#[cfg(test)]
+mod reading_tests {
+    use super::{micrometres_text, seconds_text};
+
+    #[test]
+    fn readings_are_short() {
+        assert_eq!(micrometres_text(0.3 * 7.0), "2.1 \u{b5}m");
+        assert_eq!(seconds_text(0.0), "0 s");
+        assert_eq!(seconds_text(12.345_678), "12.346 s");
+        assert_eq!(seconds_text(59.7), "1 min 0 s");
+        assert_eq!(seconds_text(1_199.6), "20 min 0 s");
+        assert_eq!(seconds_text(7_500.0), "2 h 5 min");
+    }
 }

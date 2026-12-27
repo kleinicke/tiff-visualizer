@@ -244,10 +244,13 @@ export async function decodeSgiLocal(buffer: ArrayBuffer) {
 
 export async function decodeNumpySelectedLocal(buffer: ArrayBuffer, options: Record<string, any> = {}) {
     const wasm = await requireWasm('NumPy');
-    if (options.niftiDataset) {
-        const dataset = new wasm.NiftiDataset(new Uint8Array(buffer));
-        try { return decodeNumpySelectedWithWasm(json => dataset.decode(json), options, 'main'); }
-        finally { dataset.free(); }
+    if (options.volumeFormat) {
+        const dataset = new wasm.VolumeDataset(new Uint8Array(buffer));
+        try {
+            // All of a compressed volume, so that damage anywhere is reported.
+            dataset.unpack_more(0xffffffff);
+            return decodeNumpySelectedWithWasm(json => dataset.decode(json), options, 'main');
+        } finally { dataset.free(); }
     }
     return decodeNumpySelectedWithWasm(json => wasm.decode_numpy_selected(new Uint8Array(buffer), json), options, 'main');
 }

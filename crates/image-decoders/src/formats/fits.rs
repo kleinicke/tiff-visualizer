@@ -11,6 +11,7 @@
 //! are big-endian, rows run bottom-up, and headers and data are padded to
 //! 2880-byte blocks.
 
+use super::fits_tiles::Window;
 use super::json_value::{push_opt, to_json_string, JsonValue};
 use super::scientific_common::{
     ascii, get_slice, is_need_range, js_number, scaled_domain, ScientificParsed, SparseFile,
@@ -442,6 +443,15 @@ struct Geometry {
 }
 
 impl Geometry {
+    /// Columns and rows of a plane.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn size(&self) -> (usize, usize) {
+        (
+            self.axes[self.column] as usize,
+            self.axes[self.row] as usize,
+        )
+    }
+
     fn of(axes: Vec<f64>) -> Option<Self> {
         if axes.len() < 2 || axes.iter().any(|&size| size < 1.0) {
             return None;
@@ -796,41 +806,24 @@ pub(crate) fn decode_fits_impl(data: &[u8]) -> Result<ScientificParsed, DecodeEr
     decode_fits_with(data, "")
 }
 
-/// The bytes of a gzip-compressed FITS file (`.fits.gz`), which may consist
-/// of several gzip members.
-fn inflate_file(data: &[u8]) -> Result<Vec<u8>, DecodeError> {
-    use std::io::Read;
-    const LIMIT: usize = 1 << 30;
-    let failed =
-        |e: std::io::Error| DecodeError::new(format!("Invalid gzip-compressed FITS file: {e}"));
-    let mut out: Vec<u8> = Vec::new();
-    // The last four bytes hold the size, a hint a corrupt file can fake.
-    if let Some(tail) = data.last_chunk::<4>() {
-        let hint = u32::from_le_bytes(*tail) as usize;
-        if hint <= (256 << 20).min(data.len().saturating_mul(256)) {
-            let _ = out.try_reserve_exact(hint + 32);
-        }
-    }
-    let mut stream = flate2::read::MultiGzDecoder::new(data).take(LIMIT as u64 + 1);
-    stream.read_to_end(&mut out).map_err(failed)?;
-    if out.len() > LIMIT {
-        return Err(DecodeError::new(
-            "The gzip-compressed FITS file is larger than 1 GiB; decompress it to open it",
-        ));
-    }
-    Ok(out)
-}
-
 /// [`decode_fits_impl`] at the picture `options_json` selects:
 /// `{"indices":{"HDU":n,"Axis 3":k,"Axis 4":j}}`, the n-th HDU that holds a
 /// picture and an index for each further axis (each clamped; absent means 0).
 /// The metadata reports what there is to choose as `selectors`.
+///
+/// `"region": {"x","y","width","height","factor"}` asks for every
+/// `factor`-th sample only, in coordinates of the picture so reduced, and
+/// reports the picture's full size as `imageSize`. `"scene": true` does the
+/// same for one sample if the picture is too large to decode whole.
+/// `"band": [k, n]` asks for the k-th of n parts of a tile-compressed picture,
+/// each made of whole tile rows, and reports its first row as `imageRow`.
 pub(crate) fn decode_fits_with(
     data: &[u8],
     options_json: &str,
 ) -> Result<ScientificParsed, DecodeError> {
-    if data.starts_with(&[0x1f, 0x8b]) {
-        let inflated = inflate_file(data)?;
+    if super::gzip::is_gzip(data) {
+        // What an interrupted download holds is shown, like a plain file.
+        let inflated = super::gzip::gunzip_or_start(data, 2880)?;
         return decode_fits_sparse(&SparseFile::whole(&inflated), options_json);
     }
     decode_fits_sparse(&SparseFile::whole(data), options_json)
@@ -861,6 +854,10 @@ pub(crate) fn decode_fits_sparse(
         })
         .collect();
     let picture = Picture {
+        window: match options.get("band") {
+            Some(band) => Some(tile_band(band, hdu)?),
+            None => requested_window(&options, &hdu.geometry)?,
+        },
         hdus: &hdus,
         primary: &primary,
         selected_hdu: selected,
@@ -871,6 +868,136 @@ pub(crate) fn decode_fits_sparse(
     } else {
         decode_stored_hdu(file, &picture)
     }
+}
+
+/// Pictures above this many pixels, or wider or higher than a canvas may be,
+/// are shown through windows.
+const SCENE_MIN_PIXELS: usize = 130_000_000;
+const MAX_CANVAS_SIDE: usize = 32_767;
+
+fn requested_window(
+    options: &JsonValue,
+    geometry: &Geometry,
+) -> Result<Option<Window>, DecodeError> {
+    let (columns, rows) = geometry.size();
+    let Some(region) = options.get("region") else {
+        let scene = matches!(options.get("scene"), Some(JsonValue::Bool(true)))
+            && (columns.saturating_mul(rows) > SCENE_MIN_PIXELS
+                || columns.max(rows) > MAX_CANVAS_SIDE);
+        return Ok(scene.then_some(Window {
+            column: 0,
+            row: 0,
+            width: 1,
+            height: 1,
+            factor: 1,
+        }));
+    };
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let number = |name: &str| {
+        let value = region.get(name).and_then(JsonValue::as_num);
+        value.filter(|v| (0.0..1e9).contains(v)).map(|v| v as usize)
+    };
+    let window = || {
+        let factor = number("factor")?.max(1);
+        let (width, height) = (number("width")?, number("height")?);
+        let last = |from: usize, count: usize| (from + count.checked_sub(1)?).checked_mul(factor);
+        if last(number("x")?, width)? >= columns {
+            return None;
+        }
+        Some(Window {
+            column: number("x")?.checked_mul(factor)?,
+            // Rows run upwards in the file.
+            row: (rows - 1).checked_sub(last(number("y")?, height)?)?,
+            width,
+            height,
+            factor,
+        })
+    };
+    let outside = || DecodeError::new("FITS region outside the image");
+    window().map(Some).ok_or_else(outside)
+}
+
+/// Part `k` of `n` of a tile-compressed picture, for decoding the parts at the
+/// same time. No tile belongs to two parts.
+fn tile_band(band: &JsonValue, hdu: &PictureHdu) -> Result<Window, DecodeError> {
+    let (width, height) = hdu.geometry.size();
+    let row_axis = hdu.geometry.row;
+    // Whole rows are the default tile.
+    let whole = if row_axis == 0 { height } else { 1 };
+    let tile = header_usize(&hdu.header, &format!("ZTILE{}", row_axis + 1)).unwrap_or(whole);
+    let tile = tile.clamp(1, height.max(1));
+    let tiles = height.div_ceil(tile);
+    let numbers: &[JsonValue] = match band {
+        JsonValue::Arr(numbers) => numbers,
+        _ => &[],
+    };
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let parts: Vec<usize> = numbers
+        .iter()
+        .filter_map(|n| n.as_num().map(|n| n as usize))
+        .collect();
+    match parts[..] {
+        [part, count] if hdu.tiled && part < count && count <= tiles => {
+            let row = tiles * part / count * tile;
+            Ok(Window {
+                column: 0,
+                row,
+                width,
+                height: (tiles * (part + 1) / count * tile).min(height) - row,
+                factor: 1,
+            })
+        }
+        _ => Err(DecodeError::new("FITS image does not split into bands")),
+    }
+}
+
+/// The stored samples of a `window` into the plane at `plane_start`, packed
+/// row by row. Only the first `present` rows of the plane are in the file; the
+/// bytes of other samples are `missing`.
+fn stored_window(
+    file: &SparseFile<'_>,
+    window: Window,
+    plane_start: u64,
+    row_bytes: u64,
+    sample_bytes: usize,
+    present: usize,
+    missing: u8,
+) -> Result<Vec<u8>, DecodeError> {
+    const BAND_BYTES: u64 = 8 << 20;
+    const CONTEXT: &str = "FITS image data";
+    let span = ((window.width - 1) * window.factor + 1) * sample_bytes;
+    let first = plane_start + window.row as u64 * row_bytes + (window.column * sample_bytes) as u64;
+    let stride = window.factor as u64 * row_bytes;
+    let rows = present
+        .saturating_sub(window.row)
+        .div_ceil(window.factor)
+        .min(window.height);
+    let mut out = Vec::with_capacity(window.width * window.height * sample_bytes);
+    let mut needed = String::new();
+    if rows > 0 {
+        // Rows close to each other are read as one band.
+        let band = (rows as u64 - 1) * stride + span as u64;
+        if band <= BAND_BYTES {
+            #[allow(clippy::cast_possible_truncation)]
+            file.slice_at(first, band as usize, band as usize, CONTEXT)?;
+        }
+    }
+    for row in 0..rows as u64 {
+        match file.slice_at(first + row * stride, span, span, CONTEXT) {
+            Ok(bytes) => {
+                for sample in bytes.chunks(window.factor * sample_bytes) {
+                    out.extend_from_slice(&sample[..sample_bytes]);
+                }
+            }
+            Err(error) if is_need_range(&error) => needed.push_str(&error.to_string()),
+            Err(error) => return Err(error),
+        }
+    }
+    if !needed.is_empty() {
+        return Err(DecodeError::new(needed));
+    }
+    out.resize(window.width * window.height * sample_bytes, missing);
+    Ok(out)
 }
 
 /// The index `options` select along `name`, clamped to its `size`.
@@ -893,6 +1020,29 @@ struct Picture<'a> {
     selected_hdu: usize,
     /// One index for each of the picture's `geometry.planes`.
     plane: &'a [usize],
+    /// The part of the plane that is wanted, if not all of it.
+    window: Option<Window>,
+}
+
+/// The Bayer pattern of a raw camera frame, as it lies in the image drawn
+/// here, whose top row is the last one stored. `BAYERPAT` describes the sensor
+/// from its top: the first stored row, unless `ROWORDER` says `BOTTOM-UP`.
+fn displayed_bayer_pattern(header: &Header, height: usize) -> Option<&'static str> {
+    const PATTERNS: [&str; 4] = ["rggb", "grbg", "gbrg", "bggr"];
+    let pattern = ["BAYERPAT", "COLORTYP"].iter().find_map(|key| {
+        let name = header_str(header, key)?.to_ascii_lowercase();
+        PATTERNS.iter().position(|pattern| *pattern == name)
+    })?;
+    let odd = |key: &str| {
+        #[allow(clippy::float_cmp)] // a remainder of whole numbers
+        header_num(header, key).is_some_and(|offset| offset.rem_euclid(2.0) == 1.0)
+    };
+    let bottom_up =
+        header_str(header, "ROWORDER").is_some_and(|order| order.eq_ignore_ascii_case("BOTTOM-UP"));
+    let flipped = !bottom_up && height.is_multiple_of(2);
+    // Bit 0 swaps the columns of the pattern, bit 1 its rows.
+    let swap = usize::from(odd("XBAYROFF")) | usize::from(odd("YBAYROFF") != flipped) << 1;
+    Some(PATTERNS[pattern ^ swap])
 }
 
 /// An image stored as plain samples: read the plane's bytes.
@@ -911,16 +1061,66 @@ fn decode_stored_hdu(
         geometry.axes[geometry.column] * geometry.axes[geometry.row] * hdu.bitpix.abs() / 8.0;
     let start = hdu.data_offset as f64 + plane_number * plane_bytes;
     let end = start + plane_bytes;
-    if !end.is_finite() || end > file.size() as f64 {
+    let row_bytes = geometry.axes[geometry.column] * hdu.bitpix.abs() / 8.0;
+    let present = ((file.size() as f64 - start) / row_bytes).floor();
+    if !end.is_finite() || present.is_nan() || present < 1.0 {
         return Err(DecodeError::new("Truncated FITS image data"));
+    }
+    let height = geometry.axes[geometry.row];
+    // Every bit set is a NaN.
+    let missing = if hdu.bitpix < 0.0 { 0xff } else { 0 };
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // positive
+    if let Some(window) = picture.window {
+        let samples = stored_window(
+            file,
+            window,
+            start as u64,
+            row_bytes as u64,
+            hdu.bitpix.abs() as usize / 8,
+            present.min(height) as usize,
+            missing,
+        )?;
+        let damage = (present < height).then(|| cut_short(present, height));
+        return decode_samples(picture, &samples, hdu.bitpix, &hdu.header, None, damage);
     }
     if plane_bytes > isize::MAX as f64 {
         return Err(DecodeError::new("FITS image is too large to decode"));
     }
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // checked above
     let (start, length) = (start as u64, plane_bytes as usize);
-    let samples = file.slice_at(start, length, length, "FITS image data")?;
-    decode_samples(picture, samples, hdu.bitpix, &hdu.header, None)
+    if present >= height {
+        let samples = file.slice_at(start, length, length, "FITS image data")?;
+        return decode_samples(picture, samples, hdu.bitpix, &hdu.header, None, None);
+    }
+    // An interrupted download or a camera still writing: the rows that are
+    // there, and the rest (the top, rows run upwards) as missing samples.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // smaller than `length`
+    let available = (present * row_bytes) as usize;
+    let samples = file.slice_at(start, available, available, "FITS image data")?;
+    if length > 1 << 30 {
+        return Err(DecodeError::new("Truncated FITS image data"));
+    }
+    let mut padded = Vec::with_capacity(length);
+    padded.extend_from_slice(samples);
+    match header_num(&hdu.header, "BLANK").filter(|_| hdu.bitpix > 0.0) {
+        #[allow(clippy::cast_possible_truncation)]
+        Some(blank) => {
+            let blank = (blank as i64).to_be_bytes();
+            let bytes = hdu.bitpix as usize / 8;
+            while padded.len() < length {
+                padded.extend_from_slice(&blank[8 - bytes..]);
+            }
+        }
+        None => padded.resize(length, missing),
+    }
+    let damage = Some(cut_short(present, height));
+    decode_samples(picture, &padded, hdu.bitpix, &hdu.header, None, damage)
+}
+
+fn cut_short(present: f64, height: f64) -> String {
+    format!(
+        "This FITS file is cut short: {present} of the {height} rows are there, the rest is left empty."
+    )
 }
 
 fn header_str(header: &Header, key: &str) -> Option<String> {
@@ -1040,7 +1240,7 @@ fn decode_tiled_hdu(
         zzero: header_num(header, "ZZERO"),
         zblank: header_num(header, "ZBLANK").map(|v| v as i64),
     };
-    let plane = decode_plane(&image, picture.plane)?;
+    let plane = decode_plane(&image, picture.plane, picture.window)?;
     // The image header this table stands for: its own keywords (BSCALE,
     // BZERO, OBJECT, BUNIT) with the Z-prefixed ones restored.
     let mut image_header = header.clone();
@@ -1053,13 +1253,14 @@ fn decode_tiled_hdu(
         f64::from(plane.bitpix),
         &image_header,
         Some(&compression),
+        plane.damage,
     )
 }
 
 /// The physical values of one plane, from its big-endian `data` of `bitpix`
 /// type stored bottom row first and the image's `header` (BSCALE, BZERO,
 /// BLANK, OBJECT, BUNIT). `compression` names the tile compression the
-/// samples came from.
+/// samples came from, `damage` tells what the file lacks.
 #[allow(clippy::too_many_lines)]
 fn decode_samples(
     picture: &Picture<'_>,
@@ -1067,22 +1268,20 @@ fn decode_samples(
     bitpix: f64,
     header: &Header,
     compression: Option<&str>,
+    damage: Option<String>,
 ) -> Result<ScientificParsed, DecodeError> {
     let &Picture {
         hdus,
         primary,
         selected_hdu,
         plane,
+        window,
     } = picture;
     let hdu = &hdus[selected_hdu];
     let geometry = &hdu.geometry;
     let hdu_index = hdu.index;
     let data_offset = 0usize;
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let (width, height) = (
-        geometry.axes[geometry.column] as usize,
-        geometry.axes[geometry.row] as usize,
-    );
+    let (width, height) = window.map_or_else(|| geometry.size(), |w| (w.width, w.height));
 
     let scale = finite_number(header.get("BSCALE"), 1.0);
     let zero = finite_number(header.get("BZERO"), 0.0);
@@ -1315,6 +1514,21 @@ fn decode_samples(
             JsonValue::Str(compression.to_string()),
         ));
     }
+    push_opt(
+        &mut fields,
+        "cfaPattern",
+        displayed_bayer_pattern(header, geometry.size().1).map(|s| JsonValue::Str(s.to_string())),
+    );
+    if let Some(window) = window {
+        let size = [geometry.axes[geometry.column], geometry.axes[geometry.row]];
+        let size = size.map(JsonValue::Num).to_vec();
+        fields.push(("imageSize".to_string(), JsonValue::Arr(size)));
+        // Rows run upwards in the file.
+        let last = window.row + (window.height - 1) * window.factor;
+        let first = geometry.size().1.saturating_sub(last + 1);
+        fields.push(("imageRow".to_string(), JsonValue::Num(first as f64)));
+    }
+    push_opt(&mut fields, "decodeWarning", damage.map(JsonValue::Str));
     // The plane-navigation contract the other dataset formats share.
     let mut selectors = Vec::new();
     let mut selected = JsonValue::obj();
@@ -1809,9 +2023,10 @@ mod tests {
         // fsbits 4: code 1 => FS 0. Differences 0, +1 (mapped 2), -1 (mapped 1).
         // Bits: 0001 1 001 01 | 0000 ... (low entropy: code 0 => FS -1)
         let stream = [0x00, 0x0a, 0b0001_1001, 0b0100_0000, 0];
-        let values = super::super::fits_tiles::rice_decode(&stream, 6, 3, 2).unwrap();
+        let mut values = Vec::new();
+        super::super::fits_tiles::rice_decode(&stream, 6, 3, 2, &mut values).unwrap();
         assert_eq!(values, vec![10, 11, 10, 10, 10, 10]);
-        assert!(super::super::fits_tiles::rice_decode(&stream[..3], 6, 3, 2).is_err());
+        assert!(super::super::fits_tiles::rice_decode(&stream[..3], 6, 3, 2, &mut values).is_err());
     }
 
     #[test]
@@ -1831,7 +2046,8 @@ mod tests {
                 .chunks(8)
                 .map(|byte| u8::from_str_radix(std::str::from_utf8(byte).unwrap(), 2).unwrap()),
         );
-        let values = super::super::fits_tiles::rice_decode(&stream, 2, 32, 1).unwrap();
+        let mut values = Vec::new();
+        super::super::fits_tiles::rice_decode(&stream, 2, 32, 1, &mut values).unwrap();
         assert_eq!(values, vec![0, 60]);
     }
 
@@ -2136,8 +2352,13 @@ mod tests {
             let got = decode_fits_impl(&packed).unwrap();
             assert!(same_samples(&got.data, &want.data));
             assert_eq!(got.metadata_json, want.metadata_json);
-            assert!(decode_fits_impl(&packed[..packed.len() / 2]).is_err());
         }
+        // Most of a download shows most of the picture, and says so.
+        let packed = member(&plain);
+        let part = decode_fits_impl(&packed[..packed.len() * 9 / 10]).unwrap();
+        assert!(part.metadata_json.contains("cut short"));
+        assert_eq!((part.width, part.height), (want.width, want.height));
+        assert!(decode_fits_impl(&packed[..60]).is_err());
     }
 
     #[test]
@@ -2221,6 +2442,140 @@ mod tests {
         .is_none());
         assert!(value(&["CRVAL3  = 1.0", "CD3_3   = 1.0", "CD3_1   = 0.1"], 0).is_none());
         assert!(value(&["CTYPE3  = 'FREQ    '"], 0).is_none());
+    }
+
+    #[test]
+    fn truncated_images_show_the_rows_they_hold() {
+        let whole: Vec<u8> = (0u16..12).flat_map(|v| v.to_be_bytes()).collect();
+        let build = |extra: &[&str]| {
+            let mut file = build(16, 3, 4, extra, &whole);
+            let data = file.len() - 2880;
+            file.truncate(data + 15); // two rows and a half
+            file
+        };
+        let image = decode_fits_impl(&build(&[])).unwrap();
+        // Rows run upwards, so the top is missing.
+        assert_eq!(image.data, [0., 0., 0., 0., 0., 0., 3., 4., 5., 0., 1., 2.]);
+        assert!(image.metadata_json.contains("2 of the 4 rows"));
+        let image = decode_fits_impl(&build(&["BLANK   =                   -1"])).unwrap();
+        assert!(image.data[..6].iter().all(|v| v.is_nan()));
+        assert_eq!(image.data[9..], [0., 1., 2.]);
+        let mut none = build(&[]);
+        none.truncate(2880 + 5);
+        assert!(decode_fits_impl(&none).is_err());
+    }
+
+    /// Every part of a picture equals the same samples of the whole one.
+    #[test]
+    fn regions_are_parts_of_the_whole_picture() {
+        for name in [
+            "synthetic-gradient.fits",
+            "synthetic-gradient-rice.fits.fz",
+            "synthetic-hcompress-smooth.fits.fz",
+            "synthetic-float-dither.fits.fz",
+            "synthetic-cube-rice.fits.fz",
+            "synthetic-cube.fits",
+        ] {
+            let bytes = scientific_sample(name);
+            let whole = decode_fits_impl(&bytes).unwrap();
+            let (w, h) = (whole.width as usize, whole.height as usize);
+            for factor in [1, 2, 3, 7] {
+                let (lw, lh) = (w.div_ceil(factor), h.div_ceil(factor));
+                for (x, y, rw, rh) in [(0, 0, lw, lh), (1, 1, lw - 2, lh - 2), (lw - 1, 0, 1, lh)] {
+                    let options = format!(
+                        r#"{{"region":{{"x":{x},"y":{y},"width":{rw},"height":{rh},"factor":{factor}}}}}"#
+                    );
+                    let part = decode_fits_with(&bytes, &options).unwrap();
+                    let want: Vec<f32> = (y..y + rh)
+                        .flat_map(|j| (x..x + rw).map(move |i| (j * factor) * w + i * factor))
+                        .map(|at| whole.data[at])
+                        .collect();
+                    assert_eq!((part.width as usize, part.height as usize), (rw, rh));
+                    assert!(same_samples(&part.data, &want), "{name} {options}");
+                    assert!(part
+                        .metadata_json
+                        .contains(&format!(r#""imageSize":[{w},{h}]"#)));
+                }
+            }
+            let outside = format!(
+                r#"{{"region":{{"x":0,"y":0,"width":{},"height":1,"factor":1}}}}"#,
+                w + 1
+            );
+            assert!(decode_fits_with(&bytes, &outside).is_err());
+        }
+    }
+
+    #[test]
+    fn bands_make_up_the_whole_picture() {
+        for name in [
+            "synthetic-gradient-rice.fits.fz",
+            "synthetic-hcompress-smooth.fits.fz",
+            "synthetic-float-dither.fits.fz",
+            "synthetic-cube-rice.fits.fz",
+        ] {
+            let bytes = scientific_sample(name);
+            let whole = decode_fits_impl(&bytes).unwrap();
+            let count = 2;
+            let mut samples = Vec::new();
+            // The first band holds the bottom rows.
+            for part in (0..count).rev() {
+                let band =
+                    decode_fits_with(&bytes, &format!(r#"{{"band":[{part},{count}]}}"#)).unwrap();
+                let row = samples.len() / whole.width as usize;
+                let at = format!(
+                    r#""imageSize":[{},{}],"imageRow":{row}"#,
+                    whole.width, whole.height
+                );
+                assert!(band.metadata_json.contains(&at), "{name} {at}");
+                assert_eq!(band.width, whole.width);
+                samples.extend(band.data);
+            }
+            assert!(same_samples(&samples, &whole.data), "{name}");
+            for refused in ["[0,9999]", "[2,2]", "[0,0]", "[]", "true"] {
+                assert!(decode_fits_with(&bytes, &format!(r#"{{"band":{refused}}}"#)).is_err());
+            }
+        }
+        let plain = scientific_sample("synthetic-gradient.fits");
+        assert!(decode_fits_with(&plain, r#"{"band":[0,2]}"#).is_err());
+    }
+
+    #[test]
+    fn a_damaged_tile_costs_only_its_pixels() {
+        let whole = scientific_sample("synthetic-float-dither.fits.fz");
+        let good = decode_fits_impl(&whole).unwrap();
+        // The table (24 rows of 32 bytes) and half of its heap.
+        let image = decode_fits_impl(&whole[..8640 + 24 * 32 + 700]).unwrap();
+        assert!(image.metadata_json.contains("tiles could not be read"));
+        let missing = image.data.iter().filter(|v| v.is_nan()).count();
+        assert!(missing > 0 && missing < image.data.len());
+        let kept = image.data.iter().zip(&good.data);
+        assert!(kept.into_iter().all(|(a, b)| a.is_nan() || a == b));
+    }
+
+    #[test]
+    fn bayer_patterns_are_given_as_displayed() {
+        let pattern = |cards: &[&str], height| {
+            let header = cards
+                .iter()
+                .map(|c| parse_card(&card(c)))
+                .map(|c| (c.key, c.value))
+                .collect();
+            displayed_bayer_pattern(&header, height)
+        };
+        let rggb = "BAYERPAT= 'RGGB    '";
+        assert_eq!(pattern(&[rggb], 4), Some("gbrg"));
+        assert_eq!(pattern(&[rggb], 5), Some("rggb"));
+        assert_eq!(pattern(&[rggb, "ROWORDER= 'TOP-DOWN'"], 4), Some("gbrg"));
+        assert_eq!(pattern(&[rggb, "ROWORDER= 'BOTTOM-UP'"], 4), Some("rggb"));
+        assert_eq!(
+            pattern(&[rggb, "XBAYROFF=                    1"], 5),
+            Some("grbg")
+        );
+        assert_eq!(
+            pattern(&[rggb, "YBAYROFF=                    1"], 4),
+            Some("rggb")
+        );
+        assert_eq!(pattern(&["BAYERPAT= 'NONE    '"], 4), None);
     }
 
     #[test]

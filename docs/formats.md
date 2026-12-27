@@ -10,10 +10,11 @@
 | EXR | No | No | Yes | Yes | HDR floating-point |
 | NPY / NPZ | Yes | Yes | Yes | Yes | Also float64 and signed/unsigned integers up to 64 bit |
 | NIfTI-1/2 | Yes | Yes | No | Yes | Scalar and RGB(A) `.nii` and `.nii.gz`; Z and time navigation |
+| NRRD / MetaImage / MRC | Yes | Yes | No | Yes | Scalar, vector and RGB(A) `.nrrd`, `.mha`, `.mrc`, `.mrcs`, `.ccp4`; see [volumes](#nrrd-metaimage-and-mrc) |
 | FITS / DICOM / NetCDF | Yes | Yes | No | Yes | Numeric HDUs, DICOM series/frames, classic and NetCDF-4 variables, MPAS meshes |
 | CZI | Yes | Yes | No | Yes | Zeiss microscopy; uncompressed/JPEG/LZW/JPEG XR/Zstd/CHUNKED subblocks, Z/C/T plane selection, mosaic tiles |
 | ND2 | Yes | Yes | No | Yes | Nikon microscopy; modern chunk-based files, uncompressed and lossless frames, T/P/Z/C plane selection |
-| LIF | Yes | Yes | No | Yes | Leica microscopy; multi-series files, Z/T/mosaic plane selection, planar channels |
+| LIF / LOF | Yes | Yes | No | Yes | Leica microscopy; multi-series files, Z/T/mosaic plane selection, planar channels |
 | SDT | No | Yes | No | Yes | uint16/uint32/float64 source histograms; intensity, mean-arrival, and raw time-bin views |
 | HDR | No | No | No | Yes | Radiance RGBE or XYZE (converted to RGB), decoded to float32; all eight scanline orientations |
 | PFM / PHM / PF4 | No | No | Yes | Yes | Portable Float Map: greyscale, RGB or (PF4) RGB with alpha |
@@ -22,14 +23,15 @@
 | PNG | Yes | Yes | No | No | Palette PNGs become 8-bit RGB, or RGBA with a `tRNS` chunk |
 | JPEG / WebP / AVIF / BMP / ICO / TGA | Yes | No | No | No | Decoded as 8-bit |
 | HEIC (`.heic`, `.heif`, `.hif`) | Yes | No | No | No | Needs an HEVC decoder on the computer; see [HEIC](#heic) |
-| Lossless JPEG and JPEG-LS (`.jpg`, `.jls`) | Yes | Yes | No | No | Decoded in Rust at its own precision (2-16 bit); near-lossless files state their largest error in the Metadata panel. So is 12-bit lossy JPEG (4:4:4, 4:2:2, 4:4:0 or 4:2:0); arithmetic-coded, hierarchical and 12-bit progressive JPEG report an error instead of a blank image |
+| Lossless JPEG and JPEG-LS (`.jpg`, `.jls`) | Yes | Yes | No | No | Decoded in Rust at its own precision (2-16 bit); near-lossless files state their largest error in the Metadata panel. So are 12-bit lossy JPEG, sequential or progressive, and arithmetic-coded 8-bit JPEG; hierarchical JPEG reports an error instead of a blank image |
 | JPEG XL (`.jxl`) | Yes | Yes | No | Yes | Decoded in Rust; 8/16-bit and float, greyscale or RGB(A) |
 | ORA / KRA / PSD / PSB / XCF / Affinity | Yes | PSD/PSB | No | PSD/PSB | Previews, and layer composition where supported — see [layers](./layers.md) |
 
 File extensions registered by the extension:
-`tif tiff tf2 tf8 btf geotiff exr pfm phm pf4 npy npz nii nii.gz ppm pgm pbm pnm pam hdr tga icb vda rgb rgba sgi bw jxl jxr wdp hdp
+`tif tiff tf2 tf8 btf geotiff exr pfm phm pf4 npy npz nii nii.gz nrrd mha mrc mrcs ccp4 ppm pgm pbm pnm pam hdr tga icb vda rgb rgba sgi bw jxl jxr wdp hdp
 jp2 jpf jpx j2k j2c jpc jph jhc jls fits fit fts fz ftz fits.gz fit.gz fts.gz dcm dicom nc nc4 cdf czi nd2 lif sdt ora
-kra krz psd psb xcf afphoto afdesign afpub af` open automatically, as do
+kra krz psd psb xcf afphoto afdesign afpub af` open automatically, as do the gzip-compressed
+`tif.gz tiff.gz exr.gz pfm.gz ppm.gz pgm.gz pbm.gz pam.gz npy.gz nc.gz dcm.gz mrc.gz` (up to 1 GiB unpacked) and
 `png apng jpeg jpg jpe jfif jif jps mpo thm bmp dib ico cur webp avif heic heif hif`. If another extension or an earlier choice
 already owns one of these types, use **Open With… → Configure default editor →
 Scientific Image Visualizer** (see [Getting started](./getting-started.md)).
@@ -76,31 +78,36 @@ are not shown.
 
 ### TIFF and OME-TIFF
 
-Decoded by a Rust/WebAssembly decoder built on
-[image-tiff](https://github.com/image-rs/image-tiff), with a JavaScript fallback
-for files it cannot yet handle. Handles horizontal and floating-point
-predictors, tiled and stripped layouts, both planar configurations,
-multi-channel data, and bit depths of 8, 16, 32 and 64 in unsigned, signed and
-floating-point sample formats. Big TIFF (`tf8`, `btf`) is included. Tiles that
-a sparse GeoTIFF never wrote read as zeros.
+Decoded by a Rust/WebAssembly decoder, with a JavaScript fallback for files it
+cannot yet handle. Handles horizontal and floating-point predictors, tiled and
+stripped layouts, both planar configurations, multi-channel data, integer
+samples of 1 to 32 and 64 bits, signed or unsigned, and floating-point samples
+of 16, 32 and 64 bits, in every combination. Big TIFF (`tf8`, `btf`) is
+included. Tiles that a sparse GeoTIFF never wrote read as zeros, and byte counts
+that a writer left out are worked out from the file.
+
+Gray, RGB and multi-band samples keep their stored values. Palette, YCbCr, CMYK
+and L\*a\*b\* (CIELab, ICCLab and ITULab) images are shown, and read out, as RGB.
+SGI LogL and LogLuv images decode to luminance and linear RGB in floating point.
 
 Compression: none, LZW, Deflate, PackBits, Zstd, LZMA, LERC (including GDAL's
-LERC_DEFLATE and LERC_ZSTD), PNG-in-TIFF, JPEG (also lossless and 12-bit), JPEG 2000 (including the
-Aperio 33003/33004/33005 codes slide scanners write), JPEG XR (34934, and the
-22610 code Hamamatsu NDPI files use), JPEG XL (50002, and the 52546 that DNG 1.7
-defines), WebP, and CCITT Group 3/4 and Modified Huffman fax (stripped or tiled). Every one of these is decoded in pure Rust, so they
-work the same in VS Code Web as on the desktop. LERC is lossy when it was
+LERC_DEFLATE and LERC_ZSTD), PNG-in-TIFF, JPEG (also lossless and 12-bit), JPEG
+2000 (including the Aperio 33003/33004/33005 codes slide scanners write), JPEG
+XR (34934, and the 22610 code Hamamatsu NDPI files use), JPEG XL (50002, and the
+52546 that DNG 1.7 defines), WebP, SGILog, and CCITT Group 3/4 and Modified
+Huffman fax (stripped or tiled). Every one of these is decoded in pure Rust, so
+they work the same in VS Code Web as on the desktop. LERC is lossy when it was
 written that way; the decoder reproduces the reconstruction its own encoder
 defines. Pixels a LERC blob marks invalid read as NaN in float rasters, as
-libtiff and GDAL do, and as zero in integer ones. JPEG 2000 decodes
-at its native bit depth, so a 16-bit image stays 16-bit.
+libtiff and GDAL do, and as zero in integer ones. JPEG 2000 decodes at its
+native bit depth, so a 16-bit image stays 16-bit.
 
-JPEG 2000, JPEG XR, LERC, LZMA and WebP are decoded by a second WebAssembly
-module downloaded only when a file declares one of them — see "How the decoder
-is packaged" below.
+JPEG 2000, JPEG XR, LERC, LZMA, WebP and lossless or 12-bit JPEG are decoded by
+a second WebAssembly module downloaded only when a file declares one of them —
+see "How the decoder is packaged" below.
 
 Not decoded: old-style JPEG (compression 6), and the legacy
-PixarLog, SGILog, ThunderScan, NeXT and JBIG codecs. Files using any of these
+PixarLog, ThunderScan, NeXT and JBIG codecs. Files using any of these
 report the codec by name rather than failing silently.
 
 Multi-page files are navigable with `[` and `]`. OME-TIFF adds semantic
@@ -124,8 +131,9 @@ without you typing anything.
 TIFFs with stored overviews (Cloud-Optimized GeoTIFF, whole-slide images) open
 at the level that fits the window once the full image exceeds 40 megapixels,
 and load detail as you zoom. This covers overviews stored as reduced-resolution
-pages and, for a file with a single page, overviews stored in SubIFDs, as
-pyramidal OME-TIFF and tifffile's `subifds` do.
+pages and those stored in the SubIFDs of any page, as pyramidal OME-TIFF and
+tifffile's `subifds` do. Large files that hold several pages or levels are read
+in parts, so only the image on screen is loaded.
 
 Large single-page grayscale TIFFs can open without stored overviews. The
 viewer generates a preview for supported unsigned 8-bit, unsigned 16-bit and
@@ -317,6 +325,28 @@ CIFTI-2 files (`.dconn.nii`, `.pscalar.nii`, `.dtseries.nii` and so on) open as
 their matrix, one stored row per image row. Dense ones have more rows than a
 canvas holds and open on an overview that loads the stored values as you zoom.
 
+### NRRD, MetaImage and MRC
+
+These volumes open like NIfTI ones: one stored slice at a time, with sliders for
+slices, time points and further dimensions, and no reorienting or resampling.
+Uncompressed files are read slice by slice; compressed ones are unpacked once, up
+to 1 GiB. Values stored inside each voxel are shown as a colour when the file
+says so (or, in MetaImage, when there are three or four unsigned 8- or 16-bit
+ones) and otherwise get a **Component** control.
+
+- **NRRD** (`.nrrd`): raw, gzip and text encoding, either byte order. Positions
+  are shown as right, anterior, superior; patient spaces without a unit are in
+  millimetres. bzip2 encoding is not supported.
+- **MetaImage** (`.mha`): raw, zlib-compressed and text samples, either byte order.
+- **MRC** (`.mrc`, `.mrcs`, `.ccp4`): 8-bit, 16-bit, half, float and complex
+  modes, extended headers, image and volume stacks. The first stored row is on
+  top, as in mrcfile; IMOD shows it at the bottom. The voxel size is given in
+  nanometres. Modes 3 and 101 (complex 16-bit, 4-bit) are not supported. `.map`
+  files are not claimed, because most are something else; give them the ending
+  `.mrc` or `.ccp4` to open them.
+
+Headers whose samples are in a second file (`.nhdr`, `.mhd`) are not supported.
+
 ### NPY / NPZ
 
 Native NumPy parsing, no Python required. Open `.npy` or `.npz` directly with
@@ -348,6 +378,8 @@ fall into each block. Image-sized members are preferred over small calibration m
 
 Only the selected plane is converted and scanned for display statistics. The
 worker retains the source and the active inflated NPZ member for slice changes.
+NPZ archives of 64 MB or more that hold several stored arrays are read one array
+and plane at a time, and so is every local archive above 2 GB.
 Ordinary C-order 2D float32 NPY files retain the zero-copy loading path. Uint8
 and uint16 planes retain their integer storage; other types use the existing
 float32 display carrier, with full-precision values kept for the readout
@@ -388,7 +420,12 @@ exactly carry no second copy.
   read in parts: only the plane on screen is loaded, which also opens files
   larger than memory. Plane controls show the coordinate of a linear axis, such
   as a frequency, or the Stokes parameter, and the Metadata panel lists the
-  header as written.
+  header as written. Images above 130 megapixels, or with a side above 32,767
+  pixels, open on a reduced overview (every n-th sample) and load the stored
+  values as you zoom. Files that are cut short, and `.fz` files with damaged
+  tiles, show what can be read with a warning; the missing part stays empty.
+  For raw images from colour cameras, the debayer panel starts with the
+  pattern in the header (`BAYERPAT`, `XBAYROFF`, `YBAYROFF`, `ROWORDER`).
 - **DICOM** — series, slices, frames, echoes and time points. Use
   **Open Folder as DICOM Dataset** for extensionless studies; the viewer reads
   headers rather than filenames, searches subfolders (up to 10,000 files),
@@ -461,8 +498,10 @@ exactly carry no second copy.
   and interleaved layouts, Z stacks, time series and mosaics all decode
   through the same arithmetic. Scans without a Y axis (xz, xt) show Z or time
   as rows. Series whose data was never written are marked `(empty)`, and one
-  the file ends in is marked `(incomplete)`. `.lifext` sidecars hold derived data such as
-  histograms and are not needed to read pixels.
+  the file ends in is marked `(incomplete)`. Single images that LAS X saves on their own
+  (`.lof`) open the same way. Raw lifetime recordings (FLIM) are not shown; the
+  controls name them. `.lifext` sidecars hold derived data such as histograms
+  and are not needed to read pixels.
 
   ND2 and LIF files are read in parts: the chunk map, the metadata and the
   one frame (ND2), or the XML header, the memory-block headers and the bytes

@@ -183,6 +183,18 @@ Used for decoding Photoshop PSD and PSB composite images and document structure.
 
 ---
 
+## psd-tools
+
+The formulas of several adjustment layers follow the measurements in psd-tools.
+No code of the package is included.
+
+- **Homepage**: https://github.com/psd-tools/psd-tools
+- **License**: MIT
+
+Copyright (c) 2019 Kota Yamaguchi
+
+---
+
 ## fflate
 
 Used for selective extraction of OpenRaster and Krita ZIP containers.
