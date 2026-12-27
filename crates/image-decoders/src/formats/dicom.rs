@@ -1267,6 +1267,33 @@ fn decode_native_frame(
     }
 }
 
+/// JPEG 2000 samples at the width the dataset declares. Where the codestream
+/// and Pixel Representation disagree about the sign (converters that compress
+/// without updating the tags write that), the bits of the codestream's
+/// precision are read as Pixel Representation says, as pydicom does.
+#[cfg(feature = "codec-jpeg2000")]
+fn jpeg2000_samples(
+    raw: &hayro_jpeg2000::RawBitmap,
+    bytes_per_sample: usize,
+    signed: bool,
+) -> Vec<u8> {
+    let stored = usize::from(raw.bytes_per_sample);
+    let unused = 32 - u32::from(raw.bit_depth);
+    let mut out = Vec::with_capacity(raw.data.len() / stored * bytes_per_sample);
+    for sample in raw.data.chunks_exact(stored) {
+        let mut word = [0u8; 4];
+        word[..stored].copy_from_slice(sample);
+        let bits = u32::from_le_bytes(word) << unused;
+        let value = if signed {
+            (bits as i32 >> unused) as u32
+        } else {
+            bits >> unused
+        };
+        out.extend_from_slice(&value.to_le_bytes()[..bytes_per_sample]);
+    }
+    out
+}
+
 /// One native frame of 32-bit integer, float or double samples, converted a
 /// whole chunk at a time. None unless every sample lies inside the file and
 /// the sample width matches the element's own (`bits_allocated / 8`), so
@@ -1862,12 +1889,7 @@ fn decode_own_codec_frame(
         }
         #[cfg(feature = "codec-jpeg2000")]
         CompressedCodec::Jpeg2000 => {
-            let settings = dicom_toolkit_jpeg2000::DecodeSettings::default();
-            let image = dicom_toolkit_jpeg2000::Image::new(&encoded, &settings)
-                .map_err(|e| DecodeError::new(format!("DICOM JPEG 2000 header: {:?}", e)))?;
-            let mut raw = image
-                .decode_native()
-                .map_err(|e| DecodeError::new(format!("DICOM JPEG 2000 decode: {:?}", e)))?;
+            let (raw, _) = crate::formats::jpeg2000_embedded::decode_embedded(&encoded, "DICOM")?;
             if raw.width != width
                 || raw.height != height
                 || u32::from(raw.num_components) != info.samples
@@ -1877,22 +1899,16 @@ fn decode_own_codec_frame(
                     raw.width, raw.height, raw.num_components, info.samples
                 )));
             }
-            // Signed codestream samples become two's complement, which the
-            // dataset's own Pixel Representation then reads.
-            let signed =
-                crate::formats::jpeg2000_signed::restore_signed_components(&encoded, &mut raw);
-            // Already little-endian at the codestream's own width; widen to
-            // Bits Allocated when the two disagree (12-bit in 16, say).
-            if raw.bytes_per_sample as usize == bytes_per_sample {
-                raw.data
-            } else if raw.bytes_per_sample == 1 && bytes_per_sample == 2 {
-                let high = |v: u8| if signed && v & 0x80 != 0 { 0xff } else { 0 };
-                raw.data.iter().flat_map(|v| [*v, high(*v)]).collect()
-            } else {
+            let stored = usize::from(raw.bytes_per_sample);
+            if stored > bytes_per_sample {
                 return Err(DecodeError::new(format!(
-                    "DICOM JPEG 2000: {} bytes per sample, dataset says {}",
-                    raw.bytes_per_sample, bytes_per_sample
+                    "DICOM JPEG 2000: {stored} bytes per sample, dataset says {bytes_per_sample}"
                 )));
+            }
+            if stored == bytes_per_sample && raw.signed == info.signed {
+                raw.data
+            } else {
+                jpeg2000_samples(&raw, bytes_per_sample, info.signed)
             }
         }
         #[cfg(feature = "jxl")]
