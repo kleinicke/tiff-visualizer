@@ -8897,6 +8897,43 @@ export function hdr_exponent_scales() {
 }
 
 /**
+ * The luminance of one PQ or HLG pixel in nits.
+ *
+ * # Errors
+ *
+ * Unsupported transfers, depths, channel counts or primaries.
+ * @param {Uint16Array | number[]} pixel
+ * @param {number} transfer
+ * @param {Float32Array | number[]} primaries
+ * @param {number} bits
+ * @param {boolean} full_range
+ * @returns {number}
+ */
+export function hdr_pixel_nits(pixel, transfer, primaries, bits, full_range) {
+    const val3 = +transfer;
+    const val4 = +bits;
+    const val5 = +full_range;
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passArray16ToWasm0(pixel, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArrayF32ToWasm0(primaries, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 2, 2); }
+        throw e;
+    }
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.hdr_pixel_nits(ptr0, len0, val3, ptr1, len1, val4, val5);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return ret[0];
+}
+
+/**
  * # Errors
  *
  * The same header and RLE errors as `decode_hdr_fast`.
@@ -8913,6 +8950,48 @@ export function hdr_scanline_plan(data) {
         throw takeFromExternrefTable0(ret[1]);
     }
     return HdrScanlinePlanJs.__wrap(ret[0]);
+}
+
+/**
+ * PQ (CICP transfer 16) or HLG (18) samples for the default display settings,
+ * 1 being white paper.
+ *
+ * # Errors
+ *
+ * Unsupported transfers, depths, channel counts or primaries.
+ * @param {Uint16Array | number[]} samples
+ * @param {number} channels
+ * @param {number} transfer
+ * @param {Float32Array | number[]} primaries
+ * @param {number} bits
+ * @param {boolean} full_range
+ * @returns {Float32Array}
+ */
+export function hdr_to_display(samples, channels, transfer, primaries, bits, full_range) {
+    const val3 = +channels;
+    const val4 = +transfer;
+    const val5 = +bits;
+    const val6 = +full_range;
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passArray16ToWasm0(samples, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArrayF32ToWasm0(primaries, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 2, 2); }
+        throw e;
+    }
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.hdr_to_display(ptr0, len0, val3, val4, ptr1, len1, val5, val6);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v7 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+    return v7;
 }
 
 /**
@@ -9053,6 +9132,42 @@ export function label_components_fast(mask, width, height, connectivity) {
         throw takeFromExternrefTable0(ret[1]);
     }
     return LabelResult.__wrap(ret[0]);
+}
+
+/**
+ * Linear RGB or RGBA samples in other primaries (x and y of red, green, blue
+ * and white) as linear sRGB.
+ *
+ * # Errors
+ *
+ * Samples that are not RGB or RGBA, or primaries that span no colour space.
+ * @param {Float32Array | number[]} samples
+ * @param {number} channels
+ * @param {Float32Array | number[]} primaries
+ * @returns {Float32Array}
+ */
+export function linear_rgb_to_srgb(samples, channels, primaries) {
+    const val3 = +channels;
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passArrayF32ToWasm0(samples, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArrayF32ToWasm0(primaries, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 4, 4); }
+        throw e;
+    }
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.linear_rgb_to_srgb(ptr0, len0, val3, ptr1, len1);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v4 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+    return v4;
 }
 
 /**
@@ -9699,6 +9814,68 @@ export function tiff_strip_metadata_page(data, page_index) {
         throw takeFromExternrefTable0(ret[1]);
     }
     return TiffStripMetadataJs.__wrap(ret[0]);
+}
+
+/**
+ * Rows `first..end` of a 10 or 12-bit picture given as Y'CbCr planes, as RGB
+ * of the same depth. `y` starts at row `first`, `u` and `v` at `chroma_first`.
+ *
+ * # Errors
+ *
+ * An unsupported matrix, or planes without the rows this needs.
+ * @param {Uint16Array | number[]} y
+ * @param {Uint16Array | number[]} u
+ * @param {Uint16Array | number[]} v
+ * @param {Uint32Array | number[]} strides
+ * @param {number} first
+ * @param {number} end
+ * @param {number} chroma_first
+ * @param {number} width
+ * @param {number} height
+ * @param {boolean} halved_columns
+ * @param {boolean} halved_rows
+ * @param {number} bits
+ * @param {number} matrix
+ * @param {boolean} full_range
+ * @returns {Uint16Array}
+ */
+export function yuv_rows_to_rgb16(y, u, v, strides, first, end, chroma_first, width, height, halved_columns, halved_rows, bits, matrix, full_range) {
+    const val5 = +first;
+    const val6 = +end;
+    const val7 = +chroma_first;
+    const val8 = +width;
+    const val9 = +height;
+    const val10 = +halved_columns;
+    const val11 = +halved_rows;
+    const val12 = +bits;
+    const val13 = +matrix;
+    const val14 = +full_range;
+    let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
+    try {
+        ptr0 = passArray16ToWasm0(y, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArray16ToWasm0(u, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passArray16ToWasm0(v, wasm.__wbindgen_malloc);
+        len2 = WASM_VECTOR_LEN;
+        ptr3 = passArray32ToWasm0(strides, wasm.__wbindgen_malloc);
+        len3 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 4, 4); }
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 2, 2); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 2, 2); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 2, 2); }
+        throw e;
+    }
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.yuv_rows_to_rgb16(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, val5, val6, val7, val8, val9, val10, val11, val12, val13, val14);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v15 = getArrayU16FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 2, 2);
+    return v15;
 }
 function __wbg_get_imports() {
     const import0 = {

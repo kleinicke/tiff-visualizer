@@ -28,6 +28,7 @@ async function main() {
   ]) {
     const module = await import(moduleUrl(`${file}-processor`));
     const processor = Object.create(module[name].prototype);
+    processor.heldRange = { at: () => null };
     processor._lastRaw = { ...raw, ...extra };
     processor._decodedStats = { min: -2, max: 0.5 };
     const snapshot = processor.captureDecoded();
@@ -44,6 +45,7 @@ async function main() {
   const { ScientificArrayProcessor } = await import(moduleUrl('scientific-array-processor'));
   const scientific = Object.create(ScientificArrayProcessor.prototype);
   scientific.config = { workerFormat: 'dicom' };
+  scientific.heldRange = { at: () => null };
   scientific._lastRaw = raw;
   scientific.metadata = { frameIndex: 3 };
   scientific.numericDomain = { typeMax: 4095, sourceNumericType: 'int16' };
@@ -56,7 +58,7 @@ async function main() {
 
   const { TiffProcessor } = await import(moduleUrl('tiff-processor'));
   const tiff = Object.create(TiffProcessor.prototype);
-  Object.assign(tiff, { rawTiffData: { data, image: { getWidth: () => 2, getHeight: () => 2 }, rasters: [data], ifd: { width: 2, height: 2, t258: 16, t339: 2, t277: 1 } },
+  Object.assign(tiff, { heldRange: { at: () => null }, settingsManager: { settings: {} }, pageDirectory: [], rawTiffData: { data, image: { getWidth: () => 2, getHeight: () => 2 }, rasters: [data], ifd: { width: 2, height: 2, t258: 16, t339: 2, t277: 1 } },
     _lastAllTags: [{ tag: 42113, value: '-2' }], _gdalNodata: -2, _extraSamplesAreAlpha: false,
     _sourceBuffer: new ArrayBuffer(12), _sourceBufferSrc: 'first.tif', _regionSourceGeneration: 0,
     _regionSampleCache: new Map(), _regionSampleCacheBytes: 0, _regionRenderKeys: new Map(),

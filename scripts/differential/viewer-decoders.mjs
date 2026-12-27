@@ -41,8 +41,8 @@ export class DecodeWorker {
 		return { worker, ready };
 	}
 
-	/** Decode a whole file; returns interleaved samples or throws the worker's error. */
-	async decode(format, bytes, options = {}) {
+	/** Send one request; resolves to the worker's reply, whether it could decode or not. */
+	async request(format, bytes, options = {}) {
 		const kind = bundleOf(format);
 		if (!this.#workers.has(kind)) { this.#workers.set(kind, this.#start(kind)); }
 		const { worker, ready } = this.#workers.get(kind);
@@ -65,6 +65,12 @@ export class DecodeWorker {
 		}).catch(async error => { await this.#drop(kind); throw error; });
 		// A decoder that crashed is not trusted with the next file.
 		if (!reply.ok && /unreachable|out of bounds|recursive use/.test(reply.error)) { await this.#drop(kind); }
+		return reply;
+	}
+
+	/** Decode a whole file; returns interleaved samples or throws the worker's error. */
+	async decode(format, bytes, options = {}) {
+		const reply = await this.request(format, bytes, options);
 		if (!reply.ok && format === 'tiff' && reply.error.startsWith('[external-codec:JPEG XL]')) {
 			// The page decodes a JPEG XL TIFF with that module itself.
 			const { 'jxl-wasm': jxl } = await loadModules();
@@ -74,6 +80,30 @@ export class DecodeWorker {
 		}
 		if (!reply.ok) { throw new Error(reply.error); }
 		return interleaved(format, reply.result);
+	}
+
+	/** The plane of a Zarr folder that `indices` select, read as the page reads it. */
+	async zarr(folder, { indices = {}, factor = 1 } = {}) {
+		const { ZarrSource } = await import(pathToFileURL(path.join(root, 'out/media/modules/zarr-source.js')).href);
+		const { readZarrDocuments } = await import(pathToFileURL(path.join(root, 'out/media/modules/zarr-folder.js')).href);
+		const read = key => fs.promises.readFile(path.join(folder, key)).catch(error => {
+			if (error.code === 'ENOENT' || error.code === 'EISDIR') { return null; }
+			throw error;
+		});
+		const source = new ZarrSource({
+			documents: () => readZarrDocuments({
+				text: async key => (await read(key))?.toString('utf8') ?? null,
+				list: async key => (await fs.promises.readdir(path.join(folder, key), { withFileTypes: true }))
+					.map(entry => ({ name: entry.name, directory: entry.isDirectory() })),
+			}),
+			read: async ({ key, offset = 0, end, length }) => {
+				const bytes = await read(key);
+				if (!bytes || !length) { return bytes && new Uint8Array(bytes); }
+				const start = end ? bytes.length - length : offset;
+				return new Uint8Array(bytes.subarray(start, start + length));
+			},
+		}, { canDecode: () => true, decode: (format, buffer, options) => this.request(format, new Uint8Array(buffer), options) });
+		return source.region(indices, factor);
 	}
 
 	async #drop(kind) {

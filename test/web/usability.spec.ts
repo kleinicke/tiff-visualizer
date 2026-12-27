@@ -255,6 +255,7 @@ for (const [name, width, height] of [['wide', 1280, 720], ['tablet', 700, 600], 
 
     await canvas(page).click({ button: 'right' });
     await page.getByRole('menuitem', { name: 'Show Histogram', exact: true }).click();
+    await expect(page.locator('.histogram-overlay')).toBeVisible();
     const histogram = (await page.locator('.histogram-overlay').boundingBox())!;
     expect(histogram.y + histogram.height).toBeLessThanOrEqual(bar.y);
     expect(await uncovered()).toEqual([true, true]);

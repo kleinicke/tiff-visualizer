@@ -14,4 +14,11 @@ public class ViewerFormatsTest {
             assertNull(ViewerFormats.kindForName(name));
         }
     }
+    @Test public void offersFilesOtherToolsUseOnRequestOnly() {
+        for (String name : new String[]{"brain.nrrd", "RESULTS.MAT", "model.pt", "scan.raw", "dump.bin", "zarr.json", ".zgroup"}) {
+            assertTrue(name, ViewerFormats.offeredFor(name));
+            assertNull(name, ViewerFormats.kindForName(name));
+        }
+        for (String name : new String[]{"notes.txt", "package.json", "Main.java", "raw", "scan.tif"}) assertFalse(name, ViewerFormats.offeredFor(name));
+    }
 }

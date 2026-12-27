@@ -228,7 +228,7 @@ export async function probeRemoteImage(url: string, signal?: AbortSignal): Promi
 
 const FORMAT_EXTENSIONS: Readonly<Record<string, readonly string[]>> = {
 	tiff: ['tif', 'tiff', 'tf2', 'tf8', 'btf', 'geotiff', 'svs', 'qptiff', 'scn', 'stk', 'lsm'], png: ['png', 'apng'], jpg: ['jpg', 'jpeg', 'jpe', 'jfif', 'jif', 'jps', 'mpo', 'thm', 'jls'],
-	exr: ['exr'], npy: ['npy'], npz: ['npz'], hdr: ['hdr'], pfm: ['pfm', 'phm', 'pf4'],
+	exr: ['exr'], npy: ['npy'], npz: ['npz'], hdr: ['hdr', 'rgbe', 'xyze'], pfm: ['pfm', 'phm', 'pf4'],
 	ppm: ['ppm', 'pnm'], pgm: ['pgm', 'pnm'], pbm: ['pbm', 'pnm'], pam: ['pam', 'pnm'], bmp: ['bmp', 'dib'], ico: ['ico', 'cur'],
 	webp: ['webp'], avif: ['avif'], heic: ['heic', 'heif', 'hif'], jxl: ['jxl'], jxr: ['jxr', 'wdp', 'hdp'],
 	nii: ['nii'], nrrd: ['nrrd'], mha: ['mha'], mrc: ['mrc', 'mrcs', 'ccp4'], safetensors: ['safetensors'], pt: ['pt', 'pth'], mat: ['mat'], nc4: ['nc', 'nc4', 'cdf'],

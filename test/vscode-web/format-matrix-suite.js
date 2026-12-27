@@ -11,13 +11,15 @@ const vscode = require('vscode');
 const goldens = require('../web/goldens/format-matrix.json');
 const { blockMeans, compare } = require('../format-matrix-common.cjs');
 
+/* global FORMAT_FILTER */
+const filter = FORMAT_FILTER;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 exports.run = async () => {
 	const folder = vscode.workspace.workspaceFolders?.[0]?.uri;
 	if (!folder) throw new Error('VS Code for the Web opened no workspace folder');
 	const automate = (uri, operation, args) => vscode.commands.executeCommand('tiffVisualizer._automation', uri, operation, args);
-	const files = Object.keys(goldens);
+	const files = Object.keys(goldens).filter(file => !filter || file.includes(filter));
 	const failures = [];
 	for (const file of files) {
 		const started = Date.now();
@@ -50,6 +52,30 @@ exports.run = async () => {
 			await vscode.commands.executeCommand('workbench.action.closeAllEditors');
 		}
 	}
-	console.log(`${files.length - failures.length}/${files.length} formats passed in VS Code for the Web`);
+	// Zarr datasets are folders with a command of their own.
+	for (const [name, x, y, value] of [['cells.ome.zarr', 7, 3, 187], ['results.zarr', 8, 5, 5.25]]) {
+		const uri = vscode.Uri.joinPath(folder, 'test-samples', 'zarr', name);
+		try {
+			await vscode.commands.executeCommand('tiffVisualizer.openZarrFolder', uri);
+			for (const deadline = Date.now() + 60_000; ;) {
+				let values;
+				try { ({ values } = await automate(uri, 'pixel', { x, y })); } catch (error) {
+					if (Date.now() > deadline) throw error;
+					await sleep(250);
+					continue;
+				}
+				if (values.length !== 1 || values[0] !== value) throw new Error(`pixel ${x},${y} is ${values}, not ${value}`);
+				break;
+			}
+			console.log(`PASS ${name}`);
+		} catch (error) {
+			failures.push(name);
+			console.log(`FAIL ${name}: ${error instanceof Error ? error.message : String(error)}`);
+		} finally {
+			await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+		}
+	}
+	const total = files.length + 2;
+	console.log(`${total - failures.length}/${total} formats passed in VS Code for the Web`);
 	if (failures.length) throw new Error(`Formats failed in VS Code for the Web: ${failures.join(', ')}`);
 };

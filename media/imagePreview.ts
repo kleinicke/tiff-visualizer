@@ -6,6 +6,8 @@ import { extraMetadataFields, shownIncomplete } from './modules/incomplete-image
 import { AxisPlayback, PLAYBACK_RATES } from './modules/axis-playback.js';
 import { NavigationKeys } from './modules/navigation-shortcuts.js';
 import type { ActiveImageProcessor } from './modules/active-image.js';
+import type { ColorSwitch } from './modules/light-view.js';
+import { HeldRange } from './modules/held-range.js';
 import { takeViewerInbox } from '../shared/viewer-inbox';
 import { parseAutomationRequest, type HostToViewerMessage, type ViewerToHostMessage, type FormatInfo } from '../shared/viewer-protocol';
 import type { DatasetManifest, ViewerDatasetPlane } from '../shared/dataset';
@@ -291,6 +293,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	let nd2Processor: any = dormantProcessor();
 	let lifProcessor: any = dormantProcessor();
 	let sdtProcessor: any = dormantProcessor();
+	let zarrProcessor: any = dormantProcessor();
 	let sgiProcessor: any = dormantProcessor();
 	let nativeSceneProcessor: any = dormantProcessor();
 	let scientificProcessors: any[] = [];
@@ -314,10 +317,13 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	const fastRawWorkerClient = new FastRawWorkerClient(decodeWorkerClient);
 	tgaProcessor.decodeWorker = fastRawWorkerClient;
 	webImageProcessor.decodeWorker = decodeWorkerClient;
+	/** The display range kept from plane to plane, whichever processor shows them. */
+	const heldRange = new HeldRange(() => settingsManager.settings.keepPlaneRange === true);
 	const processorFamilyLoads = new Map<string, Promise<void>>();
 	const installProcessor = (processor: any, worker: DecodeWorkerClient | FastRawWorkerClient = decodeWorkerClient) => {
 		processor.decodeWorker = worker;
 		processor._isInitialLoad = true;
+		processor.heldRange = heldRange;
 		processor.loadSignal = navigation.signal;
 		allProcessors.push(processor);
 		return processor;
@@ -375,6 +381,13 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				planeNavProcessors.push(npyProcessor);
 				npyProcessor!.onProjectionProgress = showProjectionProgress;
 
+			} else if (family === 'zarr') {
+				const { ZarrProcessor } = await import('./modules/zarr-processor.js');
+				zarrProcessor = installProcessor(new ZarrProcessor(settingsManager, vscode, { workerFormat: 'zarr', formatLabel: 'Zarr', formatType: 'zarr', parse: () => { throw new Error('Zarr folders are read by the decode worker'); } }));
+				scientificProcessors.push(zarrProcessor);
+				planeNavProcessors.push(zarrProcessor);
+				zarrProcessor!.onProjectionProgress = showProjectionProgress;
+
 			} else if (family === 'pfm') {
 				const { PfmProcessor } = await import('./modules/pfm-processor.js');
 				pfmProcessor = installProcessor(new PfmProcessor(settingsManager, vscode), fastRawWorkerClient);
@@ -410,7 +423,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				sgiProcessor = installProcessor(new ScientificArrayProcessor(settingsManager, vscode, { workerFormat: 'sgi', formatLabel: 'SGI RGB', formatType: 'sgi', parse: (buffer: ArrayBuffer) => decoders.decodeSgiLocal(buffer) }));
 				for (const processor of [cziProcessor, nd2Processor, lifProcessor, fitsProcessor]) { processor!.onProjectionProgress = showProjectionProgress; }
 				nativeSceneProcessor = installProcessor(new NativeSceneProcessor(settingsManager, vscode, { workerFormat: 'jpeg', formatLabel: 'JPEG', formatType: 'jpg', parse: () => { throw new Error('The browser decodes this format'); } }));
-				scientificProcessors = [nativeSceneProcessor, sgiProcessor, fitsProcessor, jxrProcessor, jp2Processor, jxlProcessor, dicomProcessor, netcdfProcessor, cziProcessor, nd2Processor, lifProcessor, sdtProcessor];
+				scientificProcessors = [...scientificProcessors, nativeSceneProcessor, sgiProcessor, fitsProcessor, jxrProcessor, jp2Processor, jxlProcessor, dicomProcessor, netcdfProcessor, cziProcessor, nd2Processor, lifProcessor, sdtProcessor];
 
 				planeNavProcessors = [...planeNavProcessors, npyProcessor, cziProcessor, nd2Processor, lifProcessor, sdtProcessor, fitsProcessor, jp2Processor, jxrProcessor, jxlProcessor];
 			}
@@ -1239,6 +1252,19 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		getSource: () => getMeasurementSource(),
 		getScalarPlane: () => getScalarPlane(),
 		getCalibration: () => measureCalibration,
+		getStoredRegions: () => {
+			const processor = planeNavProcessor;
+			const raw = processor?._lastRaw;
+			if (!raw || processor !== nd2Processor || currentLoadFormat !== 'ND2' || !processor.metadata?.storedRegions) { return null; }
+			const { C: _channel, ...indices } = processor.metadata.selectedIndices as Record<string, number> || {};
+			const src = imageSource();
+			return {
+				key: `${currentResource()}|${src}|${JSON.stringify(indices)}`,
+				width: raw.width,
+				height: raw.height,
+				read: async () => (await processor._decodePlane(src, { indices, storedRegions: true })).metadata as never,
+			};
+		},
 		getAxes: () => !navOverlay || navOverlay.style.display === 'none' ? [] : navigationModel.controls.filter(control => !control.labels),
 		setCalibration: calibration => {
 			measureCalibration = calibration;
@@ -1273,6 +1299,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		const microscopy = currentLoadFormat === 'CZI' && cziProcessor._lastRaw ? calibrationFromMicroscopy(cziProcessor.metadata, 'czi')
 			: currentLoadFormat === 'ND2' && nd2Processor._lastRaw ? calibrationFromMicroscopy(nd2Processor.metadata, 'nd2')
 				: currentLoadFormat === 'LIF' && lifProcessor._lastRaw ? calibrationFromMicroscopy(lifProcessor.metadata, 'lif')
+					: currentLoadFormat === 'Zarr' && zarrProcessor._lastRaw ? calibrationFromMicroscopy(zarrProcessor.metadata, 'zarr')
 					: null;
 		const volume = npyProcessor._lastRaw && isVolumeFormat(currentLoadFormat) ? calibrationFromVolume(npyProcessor.metadata, currentLoadFormat!) : null;
 		const jp2 = currentLoadFormat === 'JPEG 2000' && jp2Processor._lastRaw ? calibrationFromJpeg2000(jp2Processor.metadata) : null;
@@ -4709,7 +4736,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 						heicProcessor._pendingRenderData ||
 						scientificProcessors.some(processor => !!processor._pendingRenderData);
 
-					if (hasLoadedImage && !hasPendingRender && currentLoadFormat === 'NetCDF' && netcdfProcessor.rowOrderOutdated) {
+					if (hasLoadedImage && !hasPendingRender && currentLoadFormat === 'NetCDF' && netcdfProcessor.mapOutdated) {
 						reloadNetCdfSelection();
 					} else if (hasLoadedImage && !hasPendingRender && changes.changed) {
 						const startTime = performance.now();
@@ -4744,6 +4771,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				datasetManifest = message.manifest || null;
 				datasetSeriesIndex = Number(message.seriesIndex || 0);
 				datasetCoordinates = { ...(message.coordinates || {}) };
+				heldRange.enterSeries(rangeSeries(datasetSeriesIndex, datasetCoordinates));
 				updateImageCollectionOverlay(imageCollection);
 				updateDatasetOverlay(false);
 				{
@@ -4843,7 +4871,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				// switchToNewImage instead of reporting the time since the file opened.
 				extensionLoadStartTime = 0;
 				{
+					heldRange.enterSeries(rangeSeries(Number(message.seriesIndex || 0), message.coordinates));
 					const step = () => switchToNewImage(message.uri, message.resourceUri, {
+						seriesStep: true,
 						formatHint: message.formatHint,
 						pageIndex: message.pageIndex,
 						frameIndex: message.frameIndex,
@@ -5274,7 +5304,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				'Dimensions': `${width} x ${height}`,
 				'Channels': String(currentFormatInfo?.samplesPerPixel ?? channels),
 				'Bit Depth': String(currentFormatInfo?.bitsPerSample ?? r.bitDepth),
-				...(tgaProcessor._lastRaw ? tgaProcessor.metadataFields() : {}),
+				...(tgaProcessor._lastRaw ? tgaProcessor.metadataFields() : webImageProcessor._lastRaw ? webImageProcessor.metadataFields() : {}),
 				...details?.fields,
 			};
 			tags = details?.tags ?? [];
@@ -5313,6 +5343,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 							currentLoadFormat === 'CZI' ? cziProcessor :
 							currentLoadFormat === 'ND2' ? nd2Processor :
 							currentLoadFormat === 'LIF' ? lifProcessor :
+							currentLoadFormat === 'Zarr' ? zarrProcessor :
 							currentLoadFormat === 'SGI RGB' ? sgiProcessor :
 							currentLoadFormat === 'SDT' ? sdtProcessor :
 															currentLoadFormat === 'Layered Document' ? layeredPreviewProcessor :
@@ -5993,9 +6024,16 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			// Single-channel scalar image (or a decoded colormap): can be pseudocolored.
 			const isSingleChannel = !!currentFormatInfo && (currentFormatInfo.samplesPerPixel ?? 1) <= 1;
 
-			if (currentLoadFormat === 'NetCDF' && netcdfProcessor.metadata.rowsSouthFirst) {
-				displayItems.push(createMenuItem(netcdfProcessor.rowsReversed ? '✓ North Up' : 'North Up', () => {
+			if (currentLoadFormat === 'NetCDF' && ['rowsSouthFirst', 'pictureAxes', 'sidewaysMap'].some(key => netcdfProcessor.metadata[key])) {
+				displayItems.push(createMenuItem(settingsManager.settings.netcdfNorthUp !== false ? '✓ North Up' : 'North Up', () => {
 					vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.toggleNetcdfNorthUp' });
+				}));
+			}
+
+			// Beside the page, slice or time controls the setting is about.
+			if (navControls.length && activeProcessor()?.setAutoRange) {
+				displayItems.push(createMenuItem(`${settingsManager.settings.keepPlaneRange ? '✓ ' : ''}Keep Brightness Range Between Planes`, () => {
+					vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.toggleKeepPlaneRange' });
 				}));
 			}
 
@@ -6012,6 +6050,11 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				displayItems.push(createMenuItem(shown ? '✓ Use Palette Index as Value' : 'Use Palette Index as Value', () => { void showPaletteIndex(!shown); }));
 			}
 
+			const colorSwitch = activeProcessor()?.colorSwitch;
+			if (colorSwitch) {
+				displayItems.push(createMenuItem(`${colorSwitch.on ? '✓ ' : ''}${colorSwitch.label}`, () => { void useColorSwitch(colorSwitch); }));
+			}
+
 			// "Apply Colormap" (pseudocolor): map a single-channel scalar to colors.
 			if (isSingleChannel) {
 
@@ -6025,6 +6068,14 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 						handleSetDisplayColormap('none');
 					}));
 				}
+			}
+
+			const maskedPixels = currentLoadFormat === 'TIFF' ? tiffProcessor.maskedPixels : null;
+			if (maskedPixels) {
+				displayItems.push(createMenuItem(maskedPixels === 'hidden' ? 'Show Masked Pixels' : 'Hide Masked Pixels', () => {
+					tiffProcessor.showMaskedPixels(maskedPixels === 'hidden');
+					void navigateTiffToPage(tiffProcessor.pageIndex, true);
+				}));
 			}
 
 			const notes = currentImageNotes();
@@ -6636,6 +6687,11 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		vscode.postMessage({ type: 'navigateDataset', seriesIndex, coordinates });
 	}
 
+	/** What the steps of a dataset have to share for the brightness range to be kept. */
+	function rangeSeries(series: number, coordinates?: Record<string, number>): string {
+		return `${series}:${coordinates?.C ?? ''}`;
+	}
+
 	/** The plane in flight was shown (or failed): send the newest waiting position. */
 	function datasetRequestSettled() {
 		clearTimeout(datasetRequestTimer);
@@ -6725,6 +6781,21 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	/** Read a palette PNG by its class numbers, or by its colours again. */
 	async function showPaletteIndex(show: boolean): Promise<void> {
 		if (await pngProcessor.showPaletteIndex(show)) { await showChangedSamples(); }
+	}
+
+	/** Draw the open picture through one of the switches of light-view.ts, or as stored again. */
+	async function useColorSwitch({ label, on, set }: ColorSwitch): Promise<void> {
+		const generation = navigation.generation;
+		let done = false;
+		try { done = await set(!on); }
+		catch (error) { console.warn(`[ColorSwitch] ${label} failed:`, error); }
+		if (generation !== navigation.generation) { return; }
+		if (!done) {
+			vscode.postMessage({ type: 'showMessage', level: 'warning', message: `"${label}" cannot be used for this file.` });
+			return;
+		}
+		await showChangedSamples();
+		mouseHandler.refreshAtPointer();
 	}
 
 	/** Another picture of the open file took over: its layers composed, one channel, or palette indices. */
@@ -7513,7 +7584,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 	/** The array processor showing the current image as a scene, if one is. */
 	function arrayScene(processor?: any): any {
-		const current = currentLoadFormat === 'CZI' ? cziProcessor : currentLoadFormat === 'NPY/NPZ' || isVolumeFormat(currentLoadFormat) ? npyProcessor
+		const current = currentLoadFormat === 'CZI' ? cziProcessor : currentLoadFormat === 'Zarr' ? zarrProcessor : currentLoadFormat === 'NPY/NPZ' || isVolumeFormat(currentLoadFormat) ? npyProcessor
 			: currentLoadFormat === 'FITS' ? fitsProcessor : currentLoadFormat === 'JPEG 2000' ? jp2Processor
 				: showsNativeScene() ? nativeSceneProcessor : null;
 		return current?.isScene && (!processor || processor === current) ? current : null;
@@ -8049,7 +8120,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	}
 
 	/** The formats whose files always open on their first plane, also on a return. */
-	const FIRST_PLANE_KINDS: ReadonlySet<string> = new Set(['fits', 'jp2', 'jxr', 'czi', 'nd2', 'lif', 'sdt']);
+	const FIRST_PLANE_KINDS: ReadonlySet<string> = new Set(['fits', 'jp2', 'jxr', 'czi', 'nd2', 'lif', 'sdt', 'zarr']);
 	/** Whether the image on screen is the plane its file opens on. */
 	let showsFirstPlane = true;
 
@@ -8058,10 +8129,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// Separate picks can have identical file names. A blob URL identifies
 		// one browser selection and remains stable for its tab's lifetime.
 		const src = settingsManager.settings.src;
-		const key = src?.startsWith('blob:') ? src : resourceUri;
+		const key = /^(?:blob|zarr-folder):/.test(src || '') ? src! : resourceUri;
 		return kind === 'tiff' ? `${key}#tiff-page=${pageIndex}`
 			: kind === 'dicom' ? `${key}#dicom-frame=${frameIndex}`
-			: kind === 'netcdf' ? `${key}#netcdf=${JSON.stringify([netcdf.variableName, netcdf.indices])}`
+			: kind === 'netcdf' ? `${key}#netcdf=${JSON.stringify([netcdf.variableName, netcdf.indices, settingsManager.settings.netcdfNorthUp !== false])}`
 			: rawFiles.of(resourceUri) ? `${key}#raw=${JSON.stringify(rawFiles.of(resourceUri))}` : key;
 	}
 
@@ -8121,7 +8192,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	/**
 	 * Switch to a new image in the collection (legacy - for fallback)
 	 */
-	function switchToNewImage(uri: string, resourceUri: string, options: { initialDisplay?: ImageSettings, formatHint?: string, rawLayout?: { layout: RawLayout, size: number }, pageIndex?: number, frameIndex?: number, netcdfOptions?: Record<string, any>, planeOptions?: Record<string, any>, planeChange?: boolean } = {}) {
+	function switchToNewImage(uri: string, resourceUri: string, options: { initialDisplay?: ImageSettings, formatHint?: string, rawLayout?: { layout: RawLayout, size: number }, pageIndex?: number, frameIndex?: number, netcdfOptions?: Record<string, any>, planeOptions?: Record<string, any>, planeChange?: boolean, seriesStep?: boolean } = {}) {
 		const planeChange = !!options.planeChange;
 		// Two local files can have the same displayed filename and different
 		// blob URLs. Their plane coordinates and pending loads are independent.
@@ -8134,6 +8205,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			planeLoadInFlight = false;
 			planeNavProcessor = null;
 		}
+		// The planes of a file and the files of a series share a kept range.
+		if (!planeChange && !options.netcdfOptions && !options.seriesStep) { heldRange.forget(); }
 		// Any other load supersedes a NetCDF step, which then never settles.
 		netcdfLoadInFlight = !!options.netcdfOptions;
 		netcdfLoadPending = false;
@@ -8253,7 +8326,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		}
 		const layeredFormat = (format?.kind === 'layered' ? format.layeredFormat : null)
 			|| layeredFormatForPath(lower);
-		if (format && ['tiff', 'exr', 'npy', 'pfm', 'netpbm', 'hdr', 'jxr', 'jp2', 'jxl', 'fits', 'dicom', 'netcdf', 'czi', 'nd2', 'lif', 'sdt', 'sgi'].includes(format.kind)) {
+		if (format && ['tiff', 'exr', 'npy', 'pfm', 'netpbm', 'hdr', 'jxr', 'jp2', 'jxl', 'fits', 'dicom', 'netcdf', 'czi', 'nd2', 'lif', 'sdt', 'sgi', 'zarr'].includes(format.kind)) {
 			await ensureProcessorFamily(format.kind, uri);
 			if (gen !== navigation.generation) { return; }
 			// Attribute the wait for lazy imports separately from the next
@@ -8277,7 +8350,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// overlay is driven by a host message (a DICOM manifest) they could stay
 		// gone entirely. Only a format that can never navigate clears it, and it
 		// is cleared as soon as the format is known rather than on every load.
-		const NAVIGABLE_KINDS = ['npy', 'fits', 'tiff', 'jp2', 'dicom', 'netcdf', 'czi', 'nd2', 'lif', 'sdt', 'exr'];
+		const NAVIGABLE_KINDS = ['npy', 'fits', 'tiff', 'jp2', 'dicom', 'netcdf', 'czi', 'nd2', 'lif', 'sdt', 'exr', 'zarr'];
 		if (!format || !NAVIGABLE_KINDS.includes(format.kind)) {
 			hideNavOverlay();
 		}
@@ -8348,7 +8421,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		} else if (format?.kind === 'dicom') {
 			handleScientificArray(dicomProcessor, uri, gen, { frameIndex: Number(frameIndex || 0) });
 		} else if (format?.kind === 'netcdf') {
-			handleScientificArray(netcdfProcessor, uri, gen, netcdfOptions || netcdfSelection);
+			handleScientificArray(netcdfProcessor, uri, gen, { ...(netcdfOptions || netcdfSelection), mapAxes: settingsManager.settings.netcdfNorthUp !== false });
 		} else if (format?.kind === 'czi') {
 			handleScientificArray(cziProcessor, uri, gen, planeOptions || planeSelection);
 		} else if (format?.kind === 'nd2') {
@@ -8357,6 +8430,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			handleScientificArray(lifProcessor, uri, gen, planeOptions || planeSelection);
 		} else if (format?.kind === 'sgi') {
 			handleScientificArray(sgiProcessor, uri, gen);
+		} else if (format?.kind === 'zarr') {
+			handleScientificArray(zarrProcessor, uri, gen, planeOptions || planeSelection);
 		} else if (format?.kind === 'sdt') {
 			handleScientificArray(sdtProcessor, uri, gen, planeOptions || planeSelection);
 		} else {

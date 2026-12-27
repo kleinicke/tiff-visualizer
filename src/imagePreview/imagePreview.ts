@@ -23,7 +23,7 @@ import { dicomFrameSeries, findDatasetPlane, omeSeries, planeAt, positionOfFrame
 import { parseOmeDatasetXml, tiffImageDescription } from './omeMetadataFile';
 import { isNpyStack, NPZ_END_BYTES, NPZ_RANGE_MIN_BYTES, npzOpensInRanges } from '../../media/modules/npy-header';
 import { DATASET_PROBE_BYTES, DATASET_RANGE_MIN_BYTES, DICOM_PROBE_BYTES, DICOM_RANGE_MIN_BYTES, readsInRanges, TIFF_RANGE_MIN_BYTES, tiffReadsInRanges } from '../../media/modules/ranged-datasets';
-import { autoRanges, type AutoRange } from '../../media/modules/auto-ranges';
+import { offeredRanges, type AutoRange } from '../../media/modules/auto-ranges';
 import { isRawVolume, opensUnwrapped, processorModulesFor, resolveFormat, unwrappedPath, volumeFormatOf, type DecoderKind } from '../../media/modules/format-registry';
 import { VIEWER_INBOX_GLOBAL, VIEWER_INBOX_SCRIPT } from '../../shared/viewer-inbox';
 import { canPushSource, readLocalEnd, readLocalPrefix, withLocalFile, PREFETCH_MAX_BYTES, PUSHED_SOURCE_MIN_BYTES, pushSource, pushSourceRange, startRawPreview, readRawRegion, type RawLayout } from './source-push';
@@ -47,7 +47,7 @@ interface WebviewImageSettings extends ImageSettings {
 
 /** Decoded by the general decode worker, which is worth starting with the page. */
 const SCIENTIFIC_ARRAY_KINDS: ReadonlySet<DecoderKind> = new Set<DecoderKind>([
-	'sgi', 'fits', 'dicom', 'netcdf', 'czi', 'nd2', 'lif', 'sdt', 'jxr', 'jp2']);
+	'sgi', 'fits', 'dicom', 'netcdf', 'czi', 'nd2', 'lif', 'sdt', 'jxr', 'jp2', 'zarr']);
 /** See `sourceIsReadWhole`; raw volumes, though `npy`, are the exception. */
 const READ_WHOLE_KINDS: ReadonlySet<DecoderKind> = new Set<DecoderKind>([
 	'netpbm', 'pfm', 'npy', 'exr', 'hdr', 'tga', 'sgi', 'fits', 'dicom', 'netcdf', 'sdt', 'jxl', 'jxr', 'jp2', 'layered']);
@@ -315,6 +315,7 @@ export class ImagePreview extends MediaPreview {
 				gpuAcceleration: this.getGpuAccelerationEnabled(),
 				scrollToZoom: this.getScrollToZoom(),
 				netcdfNorthUp: this.getNetcdfNorthUp(),
+				keepPlaneRange: this.getKeepPlaneRange(),
 				fitUpscale: this.getFitUpscale(),
 				scaleBarAnchorToImage: this.getScaleBarAnchorToImage(),
 				channelDefaults: this.getChannelDefaults(),
@@ -342,6 +343,7 @@ export class ImagePreview extends MediaPreview {
 				|| e.affectsConfiguration('tiffVisualizer.scrollToZoom')
 				|| e.affectsConfiguration('tiffVisualizer.fitUpscale')
 				|| e.affectsConfiguration('tiffVisualizer.netcdfNorthUp')
+				|| e.affectsConfiguration('tiffVisualizer.keepPlaneRange')
 				|| e.affectsConfiguration('tiffVisualizer.scaleBar.anchorToImage')
 				|| e.affectsConfiguration('tiffVisualizer.channels')
 				|| e.affectsConfiguration('tiffVisualizer.cells.autoOpenPanel')
@@ -515,6 +517,7 @@ export class ImagePreview extends MediaPreview {
 			gpuAcceleration: this.getGpuAccelerationEnabled(),
 			scrollToZoom: this.getScrollToZoom(),
 			netcdfNorthUp: this.getNetcdfNorthUp(),
+			keepPlaneRange: this.getKeepPlaneRange(),
 			fitUpscale: this.getFitUpscale(),
 				scaleBarAnchorToImage: this.getScaleBarAnchorToImage(),
 			channelDefaults: this.getChannelDefaults(),
@@ -542,6 +545,10 @@ export class ImagePreview extends MediaPreview {
 
 	private getNetcdfNorthUp(): boolean {
 		return vscode.workspace.getConfiguration('tiffVisualizer').get<boolean>('netcdfNorthUp', true);
+	}
+
+	private getKeepPlaneRange(): boolean {
+		return vscode.workspace.getConfiguration('tiffVisualizer').get<boolean>('keepPlaneRange', false);
 	}
 
 	private getScrollToZoom(): boolean {
@@ -589,7 +596,7 @@ export class ImagePreview extends MediaPreview {
 
 	/** The ranges Auto mode can use for the shown image, the default first; empty when only its minimum and maximum. */
 	public getAutoRanges(): AutoRange[] {
-		return autoRanges(this._imageDescription);
+		return offeredRanges(this._imageDescription, this._normalizationStatusBarEntry.shownRange);
 	}
 
 	public setAutoRange(label: string): void {
@@ -1345,7 +1352,7 @@ export class ImagePreview extends MediaPreview {
 		// Only the size: a 0-byte file still goes through the normal load, and the
 		// viewer's error view uses it to say the file is empty.
 		const [sourceSize] = await Promise.all([
-			Promise.resolve(vscode.workspace.fs.stat(this.resource)).then(({ size }) => size, (): undefined => undefined),
+			Promise.resolve(vscode.workspace.fs.stat(this.resource)).then(({ size, type }) => type & vscode.FileType.Directory ? undefined : size, (): undefined => undefined),
 			this._manager.identifyResource(this.resource),
 		]);
 		const formatHint = this._manager.getResourceFormatHint(this.resource);
@@ -1398,6 +1405,7 @@ export class ImagePreview extends MediaPreview {
 			gpuAcceleration: this.getGpuAccelerationEnabled(),
 			scrollToZoom: this.getScrollToZoom(),
 			netcdfNorthUp: this.getNetcdfNorthUp(),
+			keepPlaneRange: this.getKeepPlaneRange(),
 			fitUpscale: this.getFitUpscale(),
 				scaleBarAnchorToImage: this.getScaleBarAnchorToImage(),
 			channelDefaults: this.getChannelDefaults(),
