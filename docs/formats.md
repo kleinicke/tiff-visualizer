@@ -523,7 +523,8 @@ exactly carry no second copy.
   of the shown plane (LIF). A large file opens without being read whole, and
   stepping through planes reads only each new plane.
 
-  **Projections.** In CZI, ND2, LIF and FITS files, the right-click menu has
+  **Projections.** In CZI, ND2, LIF and FITS files, in volumes (NIfTI, NRRD,
+  MetaImage, MRC) and in NumPy stacks, the right-click menu has
   **Maximum Projection over Z** (or over T, a detector axis, ...). It shows all
   planes of the axis as one picture; the axis' slider turns into a list with
   mean, sum and minimum, and **Single planes** to go back. Values, histogram and

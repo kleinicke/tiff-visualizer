@@ -4,7 +4,7 @@ import path from 'node:path';
 import { automation, captureViewerMessages, collectProblems, openInViewer } from './viewer-automation';
 
 /** Projections from the right-click menu; opening a stack still shows one plane. */
-for (const file of ['synthetic-stack.czi', 'synthetic-stack.lif', 'synthetic-stack.nd2', 'synthetic-cube.fits']) {
+for (const file of ['synthetic-stack.czi', 'synthetic-stack.lif', 'synthetic-stack.nd2', 'synthetic-cube.fits', '../volumes/pattern_f32_zlib.mha', '../volumes/pattern_i16_gzip.nrrd']) {
   test(`${path.basename(file)} shows a stack as one picture`, async ({ page }) => {
     await captureViewerMessages(page);
     const problems = collectProblems(page);
@@ -23,7 +23,7 @@ for (const file of ['synthetic-stack.czi', 'synthetic-stack.lif', 'synthetic-sta
       await input.fill(String(index));
       await expect(overlay).not.toHaveClass(/loading/);
       let mean: number | undefined;
-      await expect.poll(async () => { mean = await means(); return mean !== undefined && !planes.includes(mean); }).toBe(true);
+      await expect.poll(async () => { mean = await means(); return mean !== undefined && mean !== planes.at(-1); }).toBe(true);
       planes.push(mean!);
     }
 
@@ -61,4 +61,18 @@ test('a channel composite projects every channel', async ({ page }) => {
   await expect(panel.getByRole('button', { name: 'Composite' })).toHaveClass(/active/);
   await expect(panel.locator('.channel-row')).toHaveCount(2);
   expect(problems).toEqual([]);
+});
+
+test('a NumPy stack projects too', async ({ page }) => {
+  await captureViewerMessages(page);
+  const header = "{'descr': '<u2', 'fortran_order': False, 'shape': (3, 40, 50), }".padEnd(117) + '\n';
+  const data = new Uint16Array(3 * 40 * 50).map((_, i) => [100, 300, 200][Math.floor(i / 2000)]);
+  const buffer = Buffer.concat([Buffer.from([0x93, 0x4e, 0x55, 0x4d, 0x50, 0x59, 1, 0, header.length, 0]), Buffer.from(header, 'latin1'), Buffer.from(data.buffer)]);
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
+  await page.locator('#web-file-input').setInputFiles({ name: 'stack.npy', mimeType: '', buffer });
+  await expect(page.locator('body')).toHaveClass(/(^|\s)ready(\s|$)/, { timeout: 30_000 });
+  await page.locator('body > canvas:not(.measure-overlay)').first().click({ button: 'right' });
+  await page.getByRole('menuitem', { name: /Maximum Projection over/ }).click();
+  await expect(page.locator('.dataset-overlay .dataset-note')).toContainText('Maximum of 3 planes');
+  expect((await automation(page, 'region', { x: 0, y: 0, width: 50, height: 40 })).rows[0].mean).toBe(300);
 });

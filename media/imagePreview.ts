@@ -346,6 +346,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				const { NpyProcessor } = await import('./modules/npy-processor.js');
 				npyProcessor = installProcessor(new NpyProcessor(settingsManager, vscode), fastRawWorkerClient);
 				planeNavProcessors.push(npyProcessor);
+				npyProcessor!.onProjectionProgress = showProjectionProgress;
 
 			} else if (family === 'pfm') {
 				const { PfmProcessor } = await import('./modules/pfm-processor.js');
