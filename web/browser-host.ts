@@ -64,7 +64,6 @@ interface ViewerSettings extends DisplaySettings {
   showScaleBar?: boolean;
   showColorBar?: boolean;
   gpuAcceleration?: boolean;
-  experimentalRegionDecode?: boolean;
   resourceUri?: string;
   src?: string;
   [key: string]: any;
@@ -185,9 +184,6 @@ function baseSettings(): ViewerSettings {
     scrollToZoom: readScrollToZoom(),
     netcdfNorthUp: readNetcdfNorthUp(),
     gpuAcceleration: true,
-    // Matches the extension's default: the region path is proven against the
-    // whole-image one by tests, but not yet the default anywhere.
-    experimentalRegionDecode: new URLSearchParams(window.location.search).has('regionDecode'),
     plyVisualizerInstalled: true,
     extensionVersion: 'web-1',
     vscodeVersion: 'browser',

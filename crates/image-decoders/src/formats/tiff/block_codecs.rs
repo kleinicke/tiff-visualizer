@@ -127,6 +127,23 @@ pub(crate) fn compression_name(code: u32) -> &'static str {
     }
 }
 
+/// The error for a codec that only another module contains.
+pub(crate) fn check_codec(compression: u32) -> Result<(), DecodeError> {
+    let (name, built) = match canonical_compression(compression) {
+        33003 | 34712 => ("JPEG 2000", cfg!(feature = "codec-jpeg2000")),
+        34887 => ("LERC", cfg!(feature = "codec-lerc")),
+        34925 => ("LZMA", cfg!(feature = "codec-lzma")),
+        34934 => ("JPEG XR", cfg!(feature = "codec-jpegxr")),
+        50001 => ("WebP", cfg!(feature = "codec-webp")),
+        50002 => ("JPEG XL", cfg!(feature = "jxl")),
+        _ => return Ok(()),
+    };
+    if built {
+        return Ok(());
+    }
+    Err(crate::formats::external_codec::needed(name, CTX))
+}
+
 /// Decompress one block into `expected` bytes. A codec may return more (a
 /// padded last strip), but never without bound.
 pub(crate) fn decompress_block(
@@ -135,6 +152,7 @@ pub(crate) fn decompress_block(
     expected: usize,
     layout: &BlockLayout,
 ) -> Result<Vec<u8>, DecodeError> {
+    check_codec(codec)?;
     match codec {
         1 => Ok(block[..block.len().min(expected)].to_vec()),
         5 => decode_lzw_block(block, expected),
@@ -149,8 +167,6 @@ pub(crate) fn decompress_block(
         50000 => decode_zstd_block(block, expected),
         #[cfg(feature = "codec-lzma")]
         34925 => decode_lzma_block(block, expected),
-        #[cfg(not(feature = "codec-lzma"))]
-        34925 => Err(crate::formats::external_codec::needed("LZMA", CTX)),
         34676 => Ok(super::sgilog::unpack(
             block,
             layout.width,
@@ -161,26 +177,16 @@ pub(crate) fn decompress_block(
         34933 => decode_png_block(block, layout),
         #[cfg(feature = "codec-lerc")]
         34887 => decode_lerc_block(block, expected, layout),
-        #[cfg(not(feature = "codec-lerc"))]
-        34887 => Err(crate::formats::external_codec::needed("LERC", CTX)),
         #[cfg(feature = "codec-webp")]
         50001 => decode_webp_block(block, layout),
-        #[cfg(not(feature = "codec-webp"))]
-        50001 => Err(crate::formats::external_codec::needed("WebP", CTX)),
         #[cfg(feature = "codec-jpegxr")]
         34934 => decode_jpegxr_block(block, layout),
-        #[cfg(not(feature = "codec-jpegxr"))]
-        34934 => Err(crate::formats::external_codec::needed("JPEG XR", CTX)),
         // 33003 is what Aperio scanners write when the components are YCbCr.
         #[cfg(feature = "codec-jpeg2000")]
         33003 | 34712 => decode_jpeg2000_block(block, layout, codec == 33003),
-        #[cfg(not(feature = "codec-jpeg2000"))]
-        33003 | 34712 => Err(crate::formats::external_codec::needed("JPEG 2000", CTX)),
         // JPEG XL lives in a module of its own that builds this same parser.
         #[cfg(feature = "jxl")]
         50002 => decode_jxl_block(block, layout),
-        #[cfg(not(feature = "jxl"))]
-        50002 => Err(crate::formats::external_codec::needed("JPEG XL", CTX)),
         _ => Err(unsupported(codec)),
     }
 }
