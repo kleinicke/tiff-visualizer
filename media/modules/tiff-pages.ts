@@ -280,16 +280,25 @@ export function levelLabel(level: TiffPageEntry): string {
 /** Intermediate display tiles for generated previews; never decode these as TIFF IFDs. */
 export function scenePageDirectory(directory: TiffPageEntry[], fileBacked = false): TiffPageEntry[] {
 	const base = directory.find(level => level.generated);
-	const full = base && directory.find(level => level.index === base.parent);
-	if (!base || !full) { return directory; }
-	const stripped = full.blockWidth === full.width;
-	if (!stripped && base.lineArt) { return directory; }
+	const source = base && directory.find(level => level.index === base.parent);
+	if (!base || !source || source.blockWidth <= 0 || source.blockHeight <= 0) { return directory; }
+	const stripped = source.blockWidth === source.width;
+	let full = source;
+	if (base.lineArt && !stripped) {
+		// Fax tiles can be as small as 64x64. Group neighbouring tiles for
+		// display so intermediate levels need neither thousands of canvases
+		// nor a single full-resolution raster of the whole viewport.
+		let { blockWidth, blockHeight } = source;
+		while (blockWidth < 1024 && blockWidth < source.width && 2 * blockWidth * blockHeight <= 1_048_576) { blockWidth *= 2; }
+		while (blockHeight < 1024 && blockHeight < source.height && 2 * blockWidth * blockHeight <= 1_048_576) { blockHeight *= 2; }
+		full = { ...source, blockWidth, blockHeight };
+	}
 	// A strip can be just one row, or an odd row count that never
 	// coincides with a half-scale boundary by itself. Combine complete
 	// adjacent strips to align display pixels and amortize worker dispatch.
 	const detailRows = (reduction: number) => {
 		let rows = full.blockHeight;
-		if (stripped && !base.lineArt) {
+		if (stripped) {
 			while (rows % reduction && 2 * rows * full.width <= 8_000_000) { rows *= 2; }
 			while (rows < 64 && 2 * rows * full.width <= 1_048_576) { rows *= 2; }
 		}
@@ -304,12 +313,15 @@ export function scenePageDirectory(directory: TiffPageEntry[], fileBacked = fals
 			width: Math.ceil(full.width / reduction), height: Math.ceil(full.height / reduction),
 			blockWidth: Math.ceil(full.blockWidth / reduction), blockHeight: rows / reduction });
 	}
+	if (!stripped) {
+		return [...directory.map(level => level === source ? full : level), ...extra];
+	}
 	// Smaller display columns limit offscreen samples read and rendered for
 	// file-backed previews. Keep wider tiles for in-memory compressed strips
 	// where decoding a missing column can require another full strip decode.
 	// A 20480-wide strip otherwise exhausts 32 MP at just 1563 visible rows.
 	return [...directory, ...extra].map(level =>
-		stripped && (level === full || level.sourceIndex !== undefined)
+		level === full || level.sourceIndex !== undefined
 			? { ...level, blockWidth: Math.min(fileBacked ? 1024 : 2048, level.width),
 				blockHeight: level === full ? detailRows(1) : level.blockHeight } : level);
 }

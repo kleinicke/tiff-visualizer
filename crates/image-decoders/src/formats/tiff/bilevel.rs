@@ -109,10 +109,58 @@ impl BilevelPlan {
         let region = region
             .clamped_to(self.width, self.height)
             .ok_or_else(|| DecodeError::new("Region decode: the region is outside the image"))?;
+        let (data_f32, blocks_decoded) = self.full_region(data, region)?;
+        Ok(TiffRegionResult {
+            region,
+            channels: 1,
+            bits_per_sample: 8,
+            sample_format: 1,
+            data_f32,
+            exact: Vec::new(),
+            palette_index: Vec::new(),
+            blocks_decoded,
+        })
+    }
+
+    /// The display grid is anchored at the image origin so adjacent requests
+    /// average the same cells as one large overview. Pickers always request 1:1.
+    pub fn display_tile(
+        &self,
+        data: &[u8],
+        region: TiffRegion,
+        reduction: u32,
+    ) -> Result<Vec<u8>, DecodeError> {
+        if reduction == 0
+            || region.clamped_to(self.width, self.height) != Some(region)
+            || !region.x.is_multiple_of(reduction)
+            || !region.y.is_multiple_of(reduction)
+            || u64::from(region.width.div_ceil(reduction))
+                * u64::from(region.height.div_ceil(reduction))
+                > 32_000_000
+        {
+            return Err(DecodeError::new("CCITT: invalid display tile"));
+        }
+        if reduction == 1 {
+            self.full_region(data, region).map(|(samples, _)| samples)
+        } else {
+            self.overview_in(data, reduction, region)
+                .map(|(samples, _, _)| samples)
+        }
+    }
+
+    fn full_region<T: Copy + From<u8>>(
+        &self,
+        data: &[u8],
+        region: TiffRegion,
+    ) -> Result<(Vec<T>, u32), DecodeError> {
         let width = region.width as usize;
+        let pixels = width
+            .checked_mul(region.height as usize)
+            .filter(|&n| n <= isize::MAX as usize / size_of::<T>())
+            .ok_or_else(|| DecodeError::new("Region decode: raster size overflow"))?;
         let zero = self.coding.zero_sample();
-        let black = f32::from(255 - zero);
-        let mut samples = vec![f32::from(zero); width * region.height as usize];
+        let black = T::from(255 - zero);
+        let mut samples = vec![T::from(zero); pixels];
         let across = self.width.div_ceil(self.block_width);
         let (right, bottom) = (region.x + region.width, region.y + region.height);
         let mut blocks_decoded = 0;
@@ -137,16 +185,7 @@ impl BilevelPlan {
                 }
             }
         }
-        Ok(TiffRegionResult {
-            region,
-            channels: 1,
-            bits_per_sample: 8,
-            sample_format: 1,
-            data_f32: samples,
-            exact: Vec::new(),
-            palette_index: Vec::new(),
-            blocks_decoded,
-        })
+        Ok((samples, blocks_decoded))
     }
 
     /// The page shrunk by `reduction`, each pixel the average of the source
@@ -155,13 +194,28 @@ impl BilevelPlan {
     /// Each run updates just its two boundaries in a difference array,
     /// regardless of how many output cells it covers.
     pub fn overview(&self, data: &[u8], reduction: u32) -> Result<(Vec<u8>, u8, u8), DecodeError> {
+        let region = TiffRegion {
+            x: 0,
+            y: 0,
+            width: self.width,
+            height: self.height,
+        };
+        self.overview_in(data, reduction, region)
+    }
+
+    fn overview_in(
+        &self,
+        data: &[u8],
+        reduction: u32,
+        region: TiffRegion,
+    ) -> Result<(Vec<u8>, u8, u8), DecodeError> {
         if reduction == 0 {
             return Err(DecodeError::new("CCITT: invalid overview reduction"));
         }
         if reduction <= 15 {
-            self.overview_with::<u8>(data, reduction)
+            self.overview_with::<u8>(data, reduction, region)
         } else {
-            self.overview_with::<i64>(data, reduction)
+            self.overview_with::<i64>(data, reduction, region)
         }
     }
 
@@ -169,28 +223,38 @@ impl BilevelPlan {
         &self,
         data: &[u8],
         reduction: u32,
+        region: TiffRegion,
     ) -> Result<(Vec<u8>, u8, u8), DecodeError> {
-        let mut overview = Overview::<D>::new(self, reduction);
+        let mut overview = Overview::<D>::new(self, reduction, region);
         let across = self.width.div_ceil(self.block_width);
-        for block_row in 0..self.height.div_ceil(self.block_height) {
+        let right = region.x + region.width;
+        let bottom = region.y + region.height;
+        for block_row in region.y / self.block_height..bottom.div_ceil(self.block_height) {
             let top = block_row * self.block_height;
-            let bottom = top.saturating_add(self.block_height).min(self.height);
-            for block_col in 0..across {
+            let end = top.saturating_add(self.block_height).min(bottom);
+            for block_col in region.x / self.block_width..right.div_ceil(self.block_width) {
                 let index = block_row as usize * across as usize + block_col as usize;
                 let rows = self.block(data, index)?;
                 let left = block_col * self.block_width;
-                let columns = self.block_width.min(self.width - left);
-                for y in top..bottom {
+                let skip = region.x.saturating_sub(left);
+                let columns = self.block_width.min(right - left) - skip;
+                for y in top.max(region.y)..end {
                     let index = (y - top) as usize;
                     let changes = if index < rows.len() {
                         rows.row(index)
                     } else {
                         &[]
                     };
-                    overview.add_row(y, left, columns, changes);
+                    overview.add_row(
+                        y - region.y,
+                        left.saturating_sub(region.x),
+                        skip,
+                        columns,
+                        changes,
+                    );
                 }
             }
-            overview.flush(bottom);
+            overview.flush(end - region.y);
         }
         Ok(overview.finish())
     }
@@ -270,10 +334,10 @@ struct Overview<D> {
 }
 
 impl<D: Delta> Overview<D> {
-    fn new(plan: &BilevelPlan, reduction: u32) -> Self {
-        let cells_wide = plan.width.div_ceil(reduction) as usize;
-        let cells_high = plan.height.div_ceil(reduction);
-        let window = plan.block_height.min(plan.height).div_ceil(reduction) as usize + 2;
+    fn new(plan: &BilevelPlan, reduction: u32, region: TiffRegion) -> Self {
+        let cells_wide = region.width.div_ceil(reduction) as usize;
+        let cells_high = region.height.div_ceil(reduction);
+        let window = plan.block_height.min(region.height).div_ceil(reduction) as usize + 2;
         let white = plan.coding.zero_sample();
         let black = 255 - white;
         let area = u64::from(reduction).pow(2);
@@ -285,8 +349,8 @@ impl<D: Delta> Overview<D> {
             Vec::new()
         };
         Self {
-            width: plan.width,
-            height: plan.height,
+            width: region.width,
+            height: region.height,
             reduction,
             cells_wide,
             cells_high,
@@ -310,18 +374,20 @@ impl<D: Delta> Overview<D> {
     }
 
     /// Add the black runs of source row `y`, which lies on `columns` columns
-    /// starting at column `left`.
-    fn add_row(&mut self, y: u32, left: u32, columns: u32, changes: &[u32]) {
+    /// starting at column `left`, skipping the first `skip` source columns.
+    fn add_row(&mut self, y: u32, left: u32, skip: u32, columns: u32, changes: &[u32]) {
         let reduction = self.reduction;
         let slot = (y / reduction - self.first_line) as usize;
         let base = slot * (self.cells_wide + 2);
         let mut black_total = 0;
         for run in changes.chunks(2) {
-            let start = run[0];
+            let start = run[0].saturating_sub(skip);
             if start >= columns {
                 break;
             }
-            let end = run.get(1).map_or(columns, |&end| end.min(columns));
+            let end = run
+                .get(1)
+                .map_or(columns, |&end| end.saturating_sub(skip).min(columns));
             black_total += end - start;
             let (start, end) = (left + start, left + end);
             // At a boundary x, the remaining pixels of the cell change
@@ -432,6 +498,61 @@ mod tests {
 
     fn sample(name: &str) -> Vec<u8> {
         std::fs::read(format!("../../test-samples/{name}")).expect(name)
+    }
+
+    #[test]
+    fn reduced_fax_regions_match_the_page_grid_and_leave_original_samples_intact() {
+        for name in SAMPLES {
+            let data = sample(name);
+            let plan = bilevel_plan(&data, 0).unwrap();
+            let mut source = crate::TiffRegionSource::new(data.clone());
+            let exact = TiffRegion {
+                x: 5,
+                y: 7,
+                width: 52,
+                height: 9,
+            };
+            let original = source.decode(0, exact).unwrap();
+            assert!(source.decode_fax_display(0, exact, 0).is_err());
+            assert!(source.decode_fax_display(0, exact, 2).is_err());
+            for step in [2, 3, 4, 8, 16, 32] {
+                let (whole, _, _) = plan.overview(&data, step).unwrap();
+                let stride = plan.width.div_ceil(step);
+                for (x, y) in [
+                    (step, 2 * step),
+                    (plan.width / 2 / step * step, plan.height / 2 / step * step),
+                ] {
+                    // One rectangle crosses block boundaries and the other
+                    // includes the partial cells at the page edges.
+                    let area = TiffRegion {
+                        x,
+                        y,
+                        width: 161 * step,
+                        height: 91 * step,
+                    };
+                    let area = area.clamped_to(plan.width, plan.height).unwrap();
+                    let result = source.decode_fax_display(0, area, step).unwrap();
+                    let width = area.width.div_ceil(step);
+                    let height = area.height.div_ceil(step);
+                    assert_eq!(result.len(), (width * height) as usize);
+                    for row in 0..height {
+                        let start = ((y / step + row) * stride + x / step) as usize;
+                        let at = (row * width) as usize;
+                        assert_eq!(
+                            result[at..at + width as usize],
+                            whole[start..start + width as usize],
+                            "{name} at {x},{y}, step {step}, row {row}"
+                        );
+                    }
+                }
+            }
+            let tile = source.decode_fax_display(0, exact, 1).unwrap();
+            assert!(tile
+                .into_iter()
+                .map(f32::from)
+                .eq(original.data_f32.iter().copied()));
+            assert_eq!(source.decode(0, exact).unwrap().data_f32, original.data_f32);
+        }
     }
 
     #[test]

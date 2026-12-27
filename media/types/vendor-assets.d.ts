@@ -123,6 +123,7 @@ declare module '*/wasm/tiff-wasm.js' {
 	export class TiffRegionDecoder {
 		constructor(data: Uint8Array);
 		decode(pageIndex: number, x: number, y: number, width: number, height: number): any;
+		decode_fax_display(pageIndex: number, x: number, y: number, width: number, height: number, reduction: number): Uint8Array;
 		free(): void;
 	}
 	export const tiff_region_decode_available: any;
@@ -248,6 +249,7 @@ declare module '*/wasm/codec-wasm.js' {
     export class TiffRegionDecoder {
         constructor(data: Uint8Array);
         decode(pageIndex: number, x: number, y: number, width: number, height: number): any;
+        decode_fax_display(pageIndex: number, x: number, y: number, width: number, height: number, reduction: number): Uint8Array;
         free(): void;
     }
 }

@@ -61,6 +61,22 @@ async function main() {
 				assert.equal(level.blockHeight * reduction, full.blockHeight);
 			}
 		}
+		const fax = { ...base, lineArt: true };
+		for (const tile of [64, 256, 512, 2048]) {
+			const stored = { ...full, blockWidth: tile, blockHeight: tile };
+			const grouped = pages.scenePageDirectory([stored, fax]);
+			for (const reduction of [1, 2, 4]) {
+				const level = grouped.find(entry => entry.reduction === reduction);
+				assert.ok(level);
+				const width = level.blockWidth * reduction;
+				const height = level.blockHeight * reduction;
+				assert.equal(width % tile, 0);
+				assert.equal(height % tile, 0);
+				assert.ok(width * height <= Math.max(tile * tile, 1_048_576));
+				assert.ok(width >= 512 && height >= 512, 'avoid one canvas per tiny tile');
+			}
+			assert.equal(stored.blockWidth, tile, 'preserve the decoder block geometry');
+		}
 		assert.deepEqual(pages.scenePageDirectory([full]), [full]);
 		for (const rows of [1, 3, 7, 31, 33, 63]) {
 			const stored = { ...full, blockHeight: rows };
