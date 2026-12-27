@@ -82,7 +82,7 @@ export class CziProcessor extends ScientificArrayProcessor {
 			return super.load(src, decodeOptions);
 		}
 		try {
-			return await this._loadCziRanged(source, decodeOptions);
+			return await this._loadCziRanged(source, src, decodeOptions);
 		} catch (error) {
 			if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) { throw error; }
 			// The decoder has seen this plane's bytes; the whole file holds no
@@ -97,7 +97,18 @@ export class CziProcessor extends ScientificArrayProcessor {
 		}
 	}
 
-	private async _loadCziRanged(source: CziSource, decodeOptions: Record<string, any>) {
+	channelAxis() {
+		return this.isScene ? null : super.channelAxis();
+	}
+
+	async _decodePlane(src: string, decodeOptions: Record<string, any>) {
+		const source = this._sourceTried === src ? this._source : null;
+		return source
+			? await source.region({ indices: decodeOptions.indices || {}, factor: 1 }, this.loadSignal)
+			: super._decodePlane(src, decodeOptions);
+	}
+
+	private async _loadCziRanged(source: CziSource, src: string, decodeOptions: Record<string, any>) {
 		const signal = this.loadSignal;
 		const indices: Record<string, number> = { ...(decodeOptions.indices || {}) };
 		const started = performance.now();
@@ -118,6 +129,7 @@ export class CziProcessor extends ScientificArrayProcessor {
 		this._clearScene();
 		this._indices = indices;
 		this._layout = layout;
+		this._loadedSrc = src;
 		this._workerCachedSource = '';
 		if (sceneFactors.length > 1) {
 			this.pageDirectory = sceneFactors.map((factor, index) => ({
