@@ -164,6 +164,10 @@ fn decode_bitmap(entry: &Entry) -> Result<RgbaRaster, DecodeError> {
     file[22..26].copy_from_slice(&entry.height.to_le_bytes());
     file[26..28].copy_from_slice(&1u16.to_le_bytes());
     let mut raster = bmp::decode(&file)?;
+    // A bitmap file shows the rows it has; an icon is whole or left to the browser.
+    if raster.rows_present < raster.height {
+        return Err(truncated());
+    }
 
     let (width, height) = (raster.width as usize, raster.height as usize);
     let stored = &file[pixels as usize..];
