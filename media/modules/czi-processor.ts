@@ -11,8 +11,13 @@ import { photoCanvas, type SlidePhoto } from './czi-photos.js';
 import { DecoderVerdict } from './ranged-source.js';
 import { PerfTrace } from './perf-trace.js';
 
-/** Planes above this many pixels open as a pyramid scene. */
-const SCENE_MIN_PIXELS = 50_000_000;
+/**
+ * Planes with more samples than this open as a pyramid scene: 200 MB decoded,
+ * 50 megapixels of grey or 16.7 of colour.
+ */
+const SCENE_MIN_SAMPLES = 50_000_000;
+/** Up to this many pixels, pointing at one reads its stored value even where only the overview is loaded. */
+const EXACT_READOUT_MAX_PIXELS = 50_000_000;
 /** The overview: the finest level whose plane stays within this many pixels. */
 const OVERVIEW_MAX_PIXELS = 8_000_000;
 
@@ -32,6 +37,12 @@ export class CziProcessor extends ArraySceneProcessor {
 
 	/** The scene asks for its missing blocks one by one, so each paints when it is ready. */
 	readonly streamsBlocks = true;
+
+	/** See EXACT_READOUT_MAX_PIXELS. */
+	get readsExactOnHover(): boolean {
+		const layout = this._layout;
+		return !!layout && layout.width * layout.height <= EXACT_READOUT_MAX_PIXELS;
+	}
 
 	protected clearScene(): void {
 		super.clearScene();
@@ -97,8 +108,8 @@ export class CziProcessor extends ArraySceneProcessor {
 		const layout = await source.layout(indices);
 		const metadata = JSON.parse(layout.metadataJson || '{}');
 		const factors = layout.factors?.length ? layout.factors : [1];
-		const full = layout.width * layout.height;
-		const sceneFactors = full > SCENE_MIN_PIXELS ? sceneLevels(layout.width, layout.height, factors) : [1];
+		const samples = layout.width * layout.height * layout.channels;
+		const sceneFactors = samples > SCENE_MIN_SAMPLES ? sceneLevels(layout.width, layout.height, factors) : [1];
 		const overview = sceneFactors.find(factor => (layout.width / factor) * (layout.height / factor) <= OVERVIEW_MAX_PIXELS)
 			?? sceneFactors[sceneFactors.length - 1];
 		let decoded = sceneFactors.length > 1

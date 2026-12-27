@@ -1,3 +1,4 @@
+import type { RememberedLayout } from './raw-layout';
 import type { DatasetManifest, DicomFrameLayout, ViewerDatasetPlane } from './dataset';
 import type { ImageSettings } from './viewer-settings';
 
@@ -44,6 +45,8 @@ export type HostToViewerMessage = AutomationRequest | MessageMap<{
     sourceETag?: string;
     sourceHeader?: Uint8Array;
     rangedNpy?: boolean;
+    /** What `rawLayoutsChanged` told the host, perhaps from another page. */
+    rawLayouts?: RememberedLayout[];
     npyStats?: { float: boolean; uint: boolean };
     /** Known before decoding when the header determines the display format. */
     initialDisplay?: Pick<ImageSettings, 'normalization' | 'gamma' | 'brightness' | 'rgbAs24BitGrayscale' | 'scale24BitFactor' | 'normalizedFloatMode' | 'displayColormap'>;
@@ -52,7 +55,7 @@ export type HostToViewerMessage = AutomationRequest | MessageMap<{
   /** The collection's next image, pushed on request once the current one has loaded. */
   prefetchSource: { uri: string; token: string; size: number; mtime: number };
   switchToDatasetPlane: { uri: string; resourceUri: string; formatHint?: string; seriesIndex?: number; coordinates?: Record<string, number>; pageIndex?: number; frameIndex?: number };
-  toggleHistogram: Empty; toggleMetadata: Empty; toggleScaleBar: { shown?: boolean }; toggleColorBar: { shown: boolean }; toggleChannels: Empty; toggleCells: Empty; toggleMeasure: Empty;
+  toggleHistogram: Empty; toggleMetadata: Empty; toggleScaleBar: { shown?: boolean }; toggleColorBar: { shown: boolean }; toggleOrientationLetters: { shown: boolean }; toggleChannels: Empty; toggleCells: Empty; toggleMeasure: Empty;
   cellSource: { requestId: number; spec?: unknown; error?: string; cancelled?: boolean };
   configuredCellSources: { resource: string; specs: unknown[] };
   measureHint: { text: string }; measureImportResult: { kind: 'imagej' | 'sidecar'; bytes: number[]; fileName?: string; automatic?: boolean };
@@ -90,8 +93,8 @@ export type ViewerToHostMessage = MessageMap<{
   /** The range without the few lowest and highest samples; null when there is none. */
   robustRange: { value: { min: number; max: number } | null };
   /**
-   * The range set with the histogram's handles; `final` is false while a handle
-   * still moves. Null goes back to `mode`, or without one to the format's own.
+   * A range the user set on the image itself; `final` is false while a drag
+   * still moves. Null switches to `mode`, or without one to the format's own.
    */
   displayRange: { value: { min: number; max: number } | null; mode?: 'auto' | 'gamma'; final: boolean };
   /** `label` names a range other than the image's minimum and maximum. */
@@ -103,6 +106,8 @@ export type ViewerToHostMessage = MessageMap<{
   navigateDataset: { seriesIndex: number; coordinates: Record<string, number> };
   resolveLayerUris: { resourceUris: string[] };
   'show-error': { message: string }; showMessage: { message: string; level?: 'info' | 'warning' | 'error' };
+  /** How files without a header were described, for the host to keep; the newest first. */
+  rawLayoutsChanged: { layouts: RememberedLayout[] };
   positionCopied: { state: CopiedPosition }; layerModeChanged: { active: boolean };
   didGetLayerExportCompatibility: { options: { format: string; colorBar?: boolean; compatible: boolean; label?: string; description?: string; detail?: string }[] };
   didExportLayerDocument: { format?: string; payload?: string; error?: string; warnings?: string[] };

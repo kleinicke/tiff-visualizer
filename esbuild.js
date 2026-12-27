@@ -311,6 +311,16 @@ const mediaModuleTsFiles = [
   'media/comparisonPanel.ts',
 ];
 
+// The shared modules that those files import at run time, for the same tests.
+const sharedModulesBuildOptions = {
+  entryPoints: ['shared/display-settings.ts'],
+  bundle: false,
+  outdir: 'out/shared',
+  platform: 'neutral',
+  target: 'es2020',
+  format: 'esm',
+};
+
 const mediaModulesBuildOptions = {
   entryPoints: mediaModuleTsFiles,
   bundle: false,
@@ -465,6 +475,7 @@ async function buildAll() {
 
     // Compile individual media modules (unbundled) for Node-based tests
     await build(mediaModulesBuildOptions);
+    await build(sharedModulesBuildOptions);
     // Mark the output as ESM so Node doesn't have to sniff/reparse each file
     fs.writeFileSync(path.join(__dirname, 'out/media/package.json'), JSON.stringify({ type: 'module' }, null, 2) + '\n');
     console.log('Media modules (unbundled) built successfully');

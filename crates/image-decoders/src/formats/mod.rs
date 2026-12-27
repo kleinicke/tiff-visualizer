@@ -12,6 +12,7 @@ pub(crate) mod dicom_frames;
 #[cfg(feature = "dicom")]
 pub(crate) mod dicom_items;
 mod dicom_mosaic;
+mod dicom_overlay;
 #[cfg(feature = "dicom")]
 pub(crate) mod dicom_ranged;
 mod dicom_slide;
@@ -40,6 +41,7 @@ pub(crate) mod fits_hcompress;
 pub(crate) mod fits_tiles;
 #[cfg(feature = "hdr")]
 pub(crate) mod hdr;
+mod patient_sides;
 // Needed by both the TIFF strip decoders and the microscopy formats, with no
 // feature implying both; ungated so there is exactly one implementation.
 #[cfg(feature = "netcdf")]
@@ -50,6 +52,8 @@ pub(crate) mod gzip;
 pub(crate) mod half;
 #[cfg(feature = "codec-hdf5")]
 pub(crate) mod hdf5_filters;
+#[cfg(feature = "npy")]
+pub(crate) mod headerless;
 #[cfg(feature = "heif")]
 pub(crate) mod heif;
 #[cfg(all(feature = "bmp", feature = "png"))]
@@ -72,6 +76,8 @@ pub(crate) mod jpeg2000_embedded;
     any(feature = "png", feature = "dicom", feature = "tiff")
 ))]
 pub(crate) mod jpeg_extended;
+#[cfg(any(feature = "tiff", feature = "codec-jpegls"))]
+pub(crate) mod jpeg_markers;
 #[cfg(all(
     feature = "codec-jpegls",
     any(feature = "png", feature = "dicom", feature = "tiff")
@@ -166,6 +172,8 @@ pub(crate) mod png;
 pub(crate) mod psd;
 #[cfg(feature = "psd")]
 pub(crate) mod psd_channels;
+#[cfg(feature = "psd")]
+pub(crate) mod psd_deep;
 #[cfg(feature = "npy")]
 pub(crate) mod raw_volume;
 #[cfg(any(

@@ -43,8 +43,6 @@ interface WebviewImageSettings extends ImageSettings {
 	channelDefaults: ChannelDefaults;
 	cellsAutoOpenPanel: 'auto' | 'always' | 'never';
 	cellIdCols: string[];
-	/** Experimental rectangle reads; see the setting's description. */
-	experimentalRegionDecode: boolean;
 }
 
 /** Decoded by the general decode worker, which is worth starting with the page. */
@@ -311,6 +309,7 @@ export class ImagePreview extends MediaPreview {
 				nanColor: this._manager.settingsManager.getNanColor(),
 				showScaleBar: this._manager.settingsManager.getShowScaleBar(),
 				showColorBar: this._manager.settingsManager.getShowColorBar(),
+				showPatientSides: this._manager.settingsManager.getShowPatientSides(),
 				scanBarcodes: this._manager.settingsManager.getScanBarcodes(),
 				navigationShortcuts: vscode.workspace.getConfiguration('tiffVisualizer').get<Record<string, string[]>>('navigationShortcuts', {}),
 				gpuAcceleration: this.getGpuAccelerationEnabled(),
@@ -320,8 +319,7 @@ export class ImagePreview extends MediaPreview {
 				scaleBarAnchorToImage: this.getScaleBarAnchorToImage(),
 				channelDefaults: this.getChannelDefaults(),
 				cellsAutoOpenPanel: this.getCellsAutoOpenPanel(),
-				cellIdCols: getCellIdColumns(),
-				experimentalRegionDecode: this.getRegionDecodeEnabled()
+				cellIdCols: getCellIdColumns()
 			};
 
 			// Send to webview once
@@ -341,7 +339,6 @@ export class ImagePreview extends MediaPreview {
 		this._register(vscode.workspace.onDidChangeConfiguration(e => {
 			if (e.affectsConfiguration('tiffVisualizer.navigationShortcuts')
 				|| e.affectsConfiguration('tiffVisualizer.gpuAcceleration')
-				|| e.affectsConfiguration('tiffVisualizer.experimentalRegionDecode')
 				|| e.affectsConfiguration('tiffVisualizer.scrollToZoom')
 				|| e.affectsConfiguration('tiffVisualizer.fitUpscale')
 				|| e.affectsConfiguration('tiffVisualizer.netcdfNorthUp')
@@ -512,6 +509,7 @@ export class ImagePreview extends MediaPreview {
 			colorPickerShowModified: this._manager.settingsManager.getColorPickerShowModified(),
 			showScaleBar: this._manager.settingsManager.getShowScaleBar(),
 			showColorBar: this._manager.settingsManager.getShowColorBar(),
+			showPatientSides: this._manager.settingsManager.getShowPatientSides(),
 			scanBarcodes: this._manager.settingsManager.getScanBarcodes(),
 			navigationShortcuts: vscode.workspace.getConfiguration('tiffVisualizer').get<Record<string, string[]>>('navigationShortcuts', {}),
 			gpuAcceleration: this.getGpuAccelerationEnabled(),
@@ -521,8 +519,7 @@ export class ImagePreview extends MediaPreview {
 				scaleBarAnchorToImage: this.getScaleBarAnchorToImage(),
 			channelDefaults: this.getChannelDefaults(),
 			cellsAutoOpenPanel: this.getCellsAutoOpenPanel(),
-			cellIdCols: getCellIdColumns(),
-			experimentalRegionDecode: this.getRegionDecodeEnabled()
+			cellIdCols: getCellIdColumns()
 		};
 
 		// Send to webview
@@ -565,12 +562,6 @@ export class ImagePreview extends MediaPreview {
 	private getCellsAutoOpenPanel(): 'auto' | 'always' | 'never' {
 		const value = vscode.workspace.getConfiguration('tiffVisualizer.cells').get<string>('autoOpenPanel', 'auto');
 		return value === 'always' || value === 'never' ? value : 'auto';
-	}
-
-	private getRegionDecodeEnabled(): boolean {
-		return vscode.workspace
-			.getConfiguration('tiffVisualizer')
-			.get<boolean>('experimentalRegionDecode', false);
 	}
 
 	public setImageSize(size: string): void {
@@ -690,6 +681,13 @@ export class ImagePreview extends MediaPreview {
 		const shown = this._manager.settingsManager.toggleScaleBar();
 		if (this.previewState === PreviewState.Active) {
 			this.postViewerMessage({ type: 'toggleScaleBar', shown });
+		}
+	}
+
+	public toggleOrientationLetters(): void {
+		const shown = this._manager.settingsManager.toggleOrientationLetters();
+		if (this.previewState === PreviewState.Active) {
+			this.postViewerMessage({ type: 'toggleOrientationLetters', shown });
 		}
 	}
 
@@ -1203,6 +1201,7 @@ export class ImagePreview extends MediaPreview {
 				show: this._imageCollection.length > 1
 			},
 			source, rangedNpy,
+			rawLayouts: this._manager.rawLayouts,
 		});
 
 		const dataset = this._collectionDatasets.get(newResource.toString());
@@ -1389,9 +1388,11 @@ export class ImagePreview extends MediaPreview {
 			colorPickerShowModified: this._manager.settingsManager.getColorPickerShowModified(),
 			showScaleBar: this._manager.settingsManager.getShowScaleBar(),
 			showColorBar: this._manager.settingsManager.getShowColorBar(),
+			showPatientSides: this._manager.settingsManager.getShowPatientSides(),
 			scanBarcodes: this._manager.settingsManager.getScanBarcodes(),
 			systemImageDecoder: hasSystemImageDecoder(),
 			remoteRangeHost: true,
+			rawLayouts: this._manager.rawLayouts,
 			plyVisualizerInstalled: !!vscode.extensions.getExtension('kleinicke.ply-visualizer'),
 			navigationShortcuts: vscode.workspace.getConfiguration('tiffVisualizer').get<Record<string, string[]>>('navigationShortcuts', {}),
 			gpuAcceleration: this.getGpuAccelerationEnabled(),
@@ -1951,6 +1952,7 @@ export class ImagePreview extends MediaPreview {
 	<div class="loading-indicator" aria-label="Loading image"></div>
 	<div class="image-load-error">
 		<p>${vscode.l10n.t("An error occurred while loading the image.")}</p>
+		<button type="button" class="measure-button" data-open-raw hidden>${vscode.l10n.t("Open as raw data…")}</button>
 	</div>
 	${nativeFirstPaint ? `<img id="native-fast-preview" class="scale-to-fit" data-format="${nativeFormat}" src="${escapeAttribute(uri.toString())}" alt="">` : ''}
 

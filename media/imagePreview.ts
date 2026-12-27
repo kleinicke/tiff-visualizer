@@ -1,7 +1,7 @@
 import { robustRange } from './modules/robust-range.js';
 import { encodeDepthPlane } from './modules/depth-plane.js';
 import { installShortcutListKey, menuShortcut, showShortcutList } from './modules/keyboard-shortcuts.js';
-import { extraMetadataFields } from './modules/incomplete-image.js';
+import { extraMetadataFields, shownIncomplete } from './modules/incomplete-image.js';
 import { AxisPlayback, PLAYBACK_RATES } from './modules/axis-playback.js';
 import { NavigationKeys } from './modules/navigation-shortcuts.js';
 import type { ActiveImageProcessor } from './modules/active-image.js';
@@ -43,6 +43,7 @@ import { ZoomController } from './modules/zoom-controller.js';
 import { MouseHandler } from './modules/mouse-handler.js';
 import { HistogramOverlay } from './modules/histogram-overlay.js';
 import type { HistogramOptions } from './modules/histogram-types';
+import { RangeHintOverlay, looksEmpty } from './modules/range-hint.js';
 import { DebayerPanel } from './modules/debayer-panel.js';
 import { DEFAULT_DEBAYER, invalidateDebayerCache, shouldDebayer, CFA_DETECTED_EVENT, getLastDebayerGains, getDebayeredPixel, type DebayerSettings } from './modules/debayer.js';
 import { MetadataPanel } from './modules/metadata-panel.js';
@@ -75,7 +76,9 @@ import { getWasmModule } from './modules/tiff-wasm-wrapper.js';
 import { largeTiffSource, smallTiffSource, selectFile, selectedFile } from './modules/selected-file.js';
 import { DecodeWorkerClient } from './modules/decode-worker-client.js';
 import { FastRawWorkerClient } from './modules/fast-raw-worker-client.js';
-import { arrayDecodeOptions, VolumeLayers, type VolumeProcessor } from './modules/volume-layers.js';
+import { LABEL_COLORMAP } from './modules/colormap-choices.js';
+import { RAW_DATA, RAW_HINT, RawFiles, sizeOfFile } from './modules/raw-files.js';
+import { arrayDecodeOptions, carriedPlaneIndices, VolumeLayers, type VolumeProcessor } from './modules/volume-layers.js';
 import { arrayFacts } from './modules/array-facts.js';
 import {
 	LayerCompositorWorkerClient,
@@ -99,17 +102,21 @@ import { LayersPanel } from './modules/layers-panel.js';
 import { PROJECTION_METHODS, PROJECTION_NAMES, readProjection, type PlaneProjection } from './modules/plane-projection.js';
 import { SeriesOverviewPanel } from './modules/series-overview.js';
 import { SlidePhotosPanel } from './modules/slide-photos.js';
+import type { RawLayoutPanel } from './modules/raw-layout-panel.js';
+import type { RawLayout } from '../shared/raw-layout.js';
 import type { SlidePhoto } from './modules/czi-photos.js';
 import { DecayPanel, type DecaySource } from './modules/decay-panel.js';
 import { loadChannelPlanes, omeChannelAxis, type ChannelAxis } from './modules/channel-axis.js';
 import { OmeAxis, omeCoordinatesToIfd, omeIfdToCoordinates, omeMissingPlaneMessage } from './modules/ome-tiff.js';
 import { installRangeDoubleClickReset, datasetAxisSignature } from './modules/range-controls.js';
+import { ImageNotesOverlay, noteNames, type ImageNotes } from './modules/image-notes.js';
+import { PatientSidesOverlay, sameSides, type PatientSides } from './modules/patient-sides.js';
 import { ColorBarOverlay, colorBarModel, withColorBar, type ColorBarModel } from './modules/color-bar.js';
 import type { LayerExportFormat } from './modules/layer-document-writers.js';
 import { LayeredPreviewProcessor } from './modules/layered-preview-processor.js';
 import { offerPrefetch, offerPushedSource, setPushedSourceChannel, startPrefetch } from './modules/pushed-source.js';
 import type { LayeredDocumentFormat } from './modules/layered-document.js';
-import { isTiffPath, isVolumeFormat, layeredFormatOf, opensUnwrapped, POINT_CLOUD_FORMATS, resolveFormat, undecodableImageMessage, unwrappedPath } from './modules/format-registry.js';
+import { extensionOf, isTiffPath, isVolumeFormat, layeredFormatOf, opensUnwrapped, POINT_CLOUD_FORMATS, resolveFormat, undecodableImageMessage, unwrappedPath } from './modules/format-registry.js';
 import type { GzipSources } from './modules/gzip-source.js';
 import { describeLoadError, emptyFileMessage } from './modules/load-error-message.js';
 import { PyramidScene } from './modules/pyramid-scene.js';
@@ -253,6 +260,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	const zoomController = new ZoomController(settingsManager, vscode);
 	const twoToneDownscale = new TwoToneDownscale();
 	const mouseHandler = new MouseHandler(settingsManager, vscode, () => getActiveImage());
+	mouseHandler.formatPosition = (x, y) => currentLoadFormat === 'FITS' ? fitsProcessor.fitsPosition(x, y) : '';
 	let npyProcessor: any = dormantProcessor();
 	let pfmProcessor: any = dormantProcessor();
 	let ppmProcessor: any = dormantProcessor();
@@ -374,6 +382,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			} else if (family === 'netpbm') {
 				const { PpmProcessor } = await import('./modules/ppm-processor.js');
 				ppmProcessor = installProcessor(new PpmProcessor(settingsManager, vscode), fastRawWorkerClient);
+				planeNavProcessors.push(ppmProcessor);
 
 			} else if (family === 'hdr') {
 				const { HdrProcessor } = await import('./modules/hdr-processor.js');
@@ -427,6 +436,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	pngProcessor.codecWorker = decodeWorkerClient;
 	layeredPreviewProcessor.decodeWorker = layeredDecodeWorkerClient;
 	const histogramOverlay = new HistogramOverlay(settingsManager, vscode, () => updateHistogramData());
+	const rangeHint = new RangeHintOverlay(() => settingsManager.settings, () => {
+		if (!container.classList.contains('ready') || layerManager.active || compositeEnabled || isShowingPeer) { return null; }
+		// Photos never get the hint; asking for their samples may read them back.
+		if ((currentFormatInfo?.samplesPerPixel ?? 1) >= 3 && (currentFormatInfo?.bitsPerSample ?? 8) <= 8) { return null; }
+		return looksEmpty(imageElement) ? getActiveImage() : null;
+	}, message => vscode.postMessage(message));
 	installShortcutListKey();
 	const metadataPanel = new MetadataPanel(settingsManager, vscode);
 	const debayerPanel = new DebayerPanel(settings => { void handleDebayerSettingsChanged(settings); });
@@ -1059,6 +1074,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	});
 
 	const slidePhotosPanel = new SlidePhotosPanel();
+	let rawLayoutPanel: RawLayoutPanel | null = null;
 	/** Photos of the slide itself in the open CZI, once its attachment list was read. */
 	let slidePhotos: { resource: string, photos: SlidePhoto[] } | null = null;
 	function syncSlidePhotos(): void {
@@ -1100,16 +1116,59 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	}
 	roiOverlay.setAnchorScaleBarToImage(settingsManager.settings.scaleBarAnchorToImage !== false);
 
+	/** Set by the website for its own fixed toolbar and status bar. */
+	function hostInsets(): { top: number, bottom: number } {
+		const style = getComputedStyle(document.documentElement);
+		const inset = (name: string) => Math.max(0, Number.parseFloat(style.getPropertyValue(name)) || 0);
+		return { top: inset('--web-toolbar-bottom'), bottom: inset('--measure-scale-bar-bottom-inset') };
+	}
+
 	const colorBar = new ColorBarOverlay({
 		getImageElement: () => hasLoadedImage ? imageElement : null,
-		getInsets: () => {
-			// Set by the website for its own fixed toolbar and status bar.
-			const style = getComputedStyle(document.documentElement);
-			const inset = (name: string) => Math.max(0, Number.parseFloat(style.getPropertyValue(name)) || 0);
-			return { top: inset('--web-toolbar-bottom'), bottom: inset('--measure-scale-bar-bottom-inset') };
-		},
+		getInsets: hostInsets,
 		onPositionChanged: () => scheduleSaveState(),
 	});
+
+	/** Letters for the patient's left, right, front, back, head and feet at the edges of a slice. */
+	const patientSides = new PatientSidesOverlay({
+		getImageElement: () => hasLoadedImage ? imageElement : null,
+		getInsets: hostInsets,
+	});
+
+	/** The letters of the displayed image; null unless its file says how the patient lies. */
+	function currentPatientSides(): PatientSides | null {
+		if (!hasLoadedImage) { return null; }
+		const metadata = currentLoadFormat === 'DICOM' ? dicomProcessor.metadata : isVolumeFormat(currentLoadFormat) ? npyProcessor.metadata : null;
+		const sides: PatientSides | undefined = metadata?.sides;
+		if (!sides) { return null; }
+		if (layerManager.active && layerManager.hasCompositeStack()) {
+			// They hold for the whole stack only while every layer lies like the file itself.
+			const agrees = layerManager.layers.filter(layer => layer.visible).every(layer => {
+				if (layer.offsetX || layer.offsetY) { return false; }
+				if (layer.id === _layerBaseId) { return true; }
+				const own = layer.uri ? volumeLayers.sidesOf(layer.uri) : undefined;
+				return own !== undefined && (own === null || sameSides(own, sides));
+			});
+			if (!agrees) { return null; }
+		}
+		return sides;
+	}
+
+	/** Notes and marks stored in a DICOM file; off until asked for, then for the files after it too. */
+	const imageNotes = new ImageNotesOverlay(() => hasLoadedImage ? imageElement : null);
+	let showImageNotes = false;
+
+	/** The planes that belong on the displayed image. */
+	function currentImageNotes(): ImageNotes[] | null {
+		if (!hasLoadedImage || currentLoadFormat !== 'DICOM'
+			|| (layerManager.active && layerManager.hasCompositeStack())) { return null; }
+		return dicomProcessor.metadata?.overlays ?? null;
+	}
+
+	function updateImageNotes(): void {
+		const raw = dicomProcessor?._lastRaw;
+		imageNotes.setNotes(showImageNotes ? currentImageNotes() : null, raw?.width, raw?.height);
+	}
 
 	function explainMissingScaleBar(): void {
 		vscode.postMessage({
@@ -1132,6 +1191,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	}
 
 	function updateColorBar(): void {
+		updateImageNotes();
+		patientSides.setSides(settingsManager.settings.showPatientSides === false ? null : currentPatientSides());
 		colorBar.setModel(settingsManager.settings.showColorBar ? currentColorBar() : null);
 	}
 
@@ -1161,6 +1222,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		invalidatePyramidViewport();
 		roiOverlay.scheduleRedraw();
 		colorBar.scheduleRedraw();
+		imageNotes.scheduleRedraw();
+		patientSides.scheduleRedraw();
 		imageCells?.redraw();
 		mouseHandler.refreshAtPointer();
 		// Zooming past a pyramid level's resolution is exactly when the finer
@@ -1646,7 +1709,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	 * it.
 	 */
 	function isOverlayChrome(element: Element): boolean {
-		return !!element.closest('.histogram-overlay, .color-bar-overlay')
+		return !!element.closest('.histogram-overlay, .color-bar-overlay, .image-notes-overlay, .patient-sides-overlay')
 			|| element.classList.contains('measure-overlay')
 			|| element.classList.contains('cells-overlay')
 			|| element.classList.contains('detail-patch');
@@ -1916,6 +1979,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 	// Restore persisted state if available
 	const persistedState = vscode.getState();
+	const rawFiles = new RawFiles(layouts => vscode.postMessage({ type: 'rawLayoutsChanged', layouts }));
+	rawFiles.restore(settingsManager.settings.rawLayouts, persistedState?.rawFile);
 	/** Layer stack to restore after the base image loads. */
 	let _pendingLayerRestore: { layers: any[], active: boolean, collapsed: boolean, documentUri?: string } | null = null;
 	if (persistedState) {
@@ -1940,6 +2005,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		if (persistedState.scaleBarPosition) {
 			roiOverlay.setScaleBarPosition(persistedState.scaleBarPosition);
 		}
+		showImageNotes = !!persistedState.showImageNotes;
 		if (persistedState.colorBarPosition) { colorBar.setPosition(persistedState.colorBarPosition); }
 		if (Array.isArray(persistedState.measureRois) && persistedState.measureRois.length > 0) {
 			const restored = deserializeRoisFromState(persistedState.measureRois);
@@ -2027,6 +2093,15 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	let planeSelection: { indices: Record<string, number>, projection?: PlaneProjection } = persistedState?.planeSelection && typeof persistedState.planeSelection === 'object'
 		? { indices: { ...(persistedState.planeSelection.indices || {}) }, projection: readProjection(persistedState.planeSelection.projection) }
 		: { indices: {} };
+	/** The Labels colors on screen are there because the file says that it holds labels. */
+	let automaticLabelColors = false;
+	/** A label file whose colors were taken off. */
+	let grayLabelFile: string | undefined = persistedState?.displayColormap === 'none' ? persistedState.currentResourceUri : undefined;
+
+	/** How volumes lie on screen, kept from file to file; see `ORIENTATIONS` in raw_volume.rs. */
+	let volumeOrientation = Number(planeSelection.indices.Orientation) || 0;
+	/** The plane shown of the array file before this one, for `carriedPlaneIndices`. */
+	let planeBeforeSwitch: Record<string, any> | null = null;
 	let planeLoadInFlight = false;
 	let planeLoadPending = false;
 	/** The load in flight reads all planes of an axis. */
@@ -2057,7 +2132,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			isShowingPeer: isShowingPeer,
 			currentResourceUri: settingsManager.settings.resourceUri,
 			colormapConversionState: colormapConversionState,
-			displayColormap: settingsManager.settings.displayColormap,
+			displayColormap: automaticLabelColors ? undefined : settingsManager.settings.displayColormap,
 			debayer: settingsManager.settings.debayer,
 			isDebayerPanelVisible: debayerPanel.isVisible(),
 			isMeasurePanelVisible: measurePanel.isVisible(),
@@ -2083,9 +2158,11 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			measureCalibration,
 			scaleBarPosition: roiOverlay.getScaleBarPosition(),
 			colorBarPosition: colorBar.getPosition(),
+			showImageNotes,
 			isHistogramVisible: histogramOverlay.getVisibility(),
 			netcdfSelection,
 			planeSelection,
+			rawFile: rawFiles.of(currentResource()) && { resource: currentResource(), layout: rawFiles.of(currentResource()) },
 			// Include zoom so it isn't erased when the app-level state is written
 			scale: zoomState.scale,
 			offsetX: zoomState.x,
@@ -2293,6 +2370,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		primaryImageData = null;
 		peerImageData = null;
 		mouseHandler.setPhysicalPixelSize(null);
+		mouseHandler.setTurn(0, 0, 0);
 		mouseHandler.setGeoReference(null);
 
 		mouseHandler.setStoredValueResolver(null);
@@ -2711,6 +2789,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			}
 		});
 		colorBar.setModel(null);
+		imageNotes.setNotes(null);
+		patientSides.setSides(null);
 		container.classList.add('error');
 		container.classList.remove('loading');
 		const errorEl = container.querySelector('.image-load-error p');
@@ -2720,6 +2800,29 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				: describeLoadError(message);
 			void explainUnreadableFile(errorEl, navigation.generation);
 		}
+		// Any file no decoder knows can still be samples without a header.
+		const { resourceUri = '', formatHint } = settingsManager.settings;
+		const unknown = !extensionOf(resourceUri) || [undefined, RAW_DATA].includes(resolveFormat(resourceUri, formatHint)?.label);
+		container.querySelector<HTMLElement>('[data-open-raw]')?.toggleAttribute('hidden', !unknown || loadingSourceBytes === 0);
+	}
+
+	/** Ask how the shown resource is laid out as raw data, then open it so. */
+	async function askForRawLayout(shown: boolean): Promise<void> {
+		const generation = navigation.generation;
+		const resource = currentResource();
+		const src = imageSource();
+		if (!src) { return; }
+		const [{ RawLayoutPanel }, { firstGuess }, size] = await Promise.all([
+			import('./modules/raw-layout-panel.js'), import('./modules/raw-layout-guess.js'), sizeOfFile(src)]);
+		if (generation !== navigation.generation) { return; }
+		let name = resource.split('/').pop() || 'This file';
+		try { name = decodeURIComponent(name); } catch { /* keep the encoded name */ }
+		rawLayoutPanel ??= new RawLayoutPanel();
+		rawLayoutPanel.open({
+			name, size, shown,
+			layout: rawFiles.of(resource) ?? firstGuess(name, size, rawFiles.last),
+			apply: rawLayout => switchToNewImage(src, resource, { formatHint: RAW_HINT, rawLayout: { layout: rawLayout, size } }),
+		});
 	}
 
 	/**
@@ -2896,8 +2999,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			if (gen !== navigation.generation) { return; }
 			mouseHandler.setGeoReference(processor.metadata.geoReference || null);
 			if (decodeOptions.volumeFormat) {
+				colorDeclaredLabels(processor.metadata, processor._lastRaw?.channels ?? 1);
 				const scale = calibrationFromVolume(processor.metadata, decodeOptions.volumeFormat);
 				mouseHandler.setPhysicalPixelSize(scale ? { x: scale.pixelWidth, y: scale.pixelHeight, xUnit: scale.unit, yUnit: scale.unit } : null);
+				mouseHandler.setTurn(Number(processor.metadata.turn) || 0, processor._lastRaw?.width ?? 0, processor._lastRaw?.height ?? 0);
 			}
 			if (!canvasCanHold(result.canvas.width, result.canvas.height)) {
 				onImageError(tooLargeMessage(result.canvas.width, result.canvas.height));
@@ -3206,7 +3311,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			await ensureProcessorFamily(format.kind, src);
 			if (format.kind === 'npy') {
 				unpacked = ''; // A volume may be read again for another slice.
-				const image = await volumeLayers.load(src, resourceUri, planeNavProcessor?.metadata);
+				const rawLayout = format.label === RAW_DATA ? rawFiles.assume(resourceUri, await sizeOfFile(src)) : undefined;
+				if (rawLayout === null) { throw new Error('Open this raw file on its own first, to say how it is laid out'); }
+				const image = await volumeLayers.load(src, resourceUri, planeNavProcessor?.metadata, rawLayout);
 				return imageLayer(image, name, resourceUri) || decodeViaImage(src, name, resourceUri);
 			}
 			const source: ActiveImageProcessor | undefined = format.kind === 'png' ? pngProcessor : activeProcessor(format.kind);
@@ -4024,6 +4131,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	 * finalizeImageSetup (no deferred render) or after performDeferredRender completes.
 	 */
 	function clearCollectionLoadingState() {
+		rangeHint.update();
 		if (overlayElement) {
 			if (imageCollection.show) {
 				const counter = overlayElement.querySelector('.image-counter');
@@ -4210,7 +4318,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 							// Report the source's numeric domain, not the carrier array: an
 							// 8-bit JPEG 2000 or 16-bit DICOM can be decoded into a Float32Array.
 							const sourceNumericType=source.sourceNumericType;
-							result={width:source.width,height:source.height,...(source.fullSize?{fullWidth:source.fullSize.width,fullHeight:source.fullSize.height}:{}),channels:source.storedChannels??source.channels,isFloat:sourceNumericType?.startsWith('float')??source.isFloat,sourceNumericType,typeMax:source.typeMax,decodedWith:currentLoadDecodeInfo?.engine,settings:settingsManager.settings};
+							const incomplete=shownIncomplete(activeProcessor());
+							result={width:source.width,height:source.height,...(source.fullSize?{fullWidth:source.fullSize.width,fullHeight:source.fullSize.height}:{}),channels:source.storedChannels??source.channels,isFloat:sourceNumericType?.startsWith('float')??source.isFloat,sourceNumericType,typeMax:source.typeMax,decodedWith:currentLoadDecodeInfo?.engine,...(incomplete?{incomplete}:{}),settings:settingsManager.settings};
 						}
 						else throw new Error('Unknown image operation');
 					}
@@ -4235,6 +4344,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				_pyramidPatchRegion = null;
 				hasLoadedImage = false;
 				colorBar.setModel(null);
+				imageNotes.setNotes(null);
+				patientSides.setSides(null);
 				zoomController.hasLoadedImage = false;
 				zoomController.imageElement = null;
 				zoomController.canvas = null;
@@ -4369,6 +4480,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				const updateApplyStart = performance.now();
 				const fitUpscaleBefore = zoomController.fitUpscale;
 				const changes = settingsManager.updateSettings(message.settings);
+				if (changes.changed) { rangeHint.update(); }
 				barcodes.setEnabled(!!settingsManager.settings.scanBarcodes);
 				zoomController.applyInteractionSettings();
 				if (zoomController.fitUpscale !== fitUpscaleBefore && zoomController.scale === 'fit') { zoomController.updateScale('fit'); }
@@ -4672,6 +4784,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				break;
 
 			case 'switchToImage':
+				if (message.rawLayouts) { rawFiles.restore(message.rawLayouts); }
 				rangedNpyUri = message.rangedNpy ? message.uri : undefined;
 				loadingSourceBytes = message.sourceSize ?? message.source?.size;
 				selectFile(message.uri, message.file, message.sourceSize, message.sourceETag, message.sourceHeader);
@@ -4764,6 +4877,18 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				if (shown && measureCalibration.origin === 'none') { explainMissingScaleBar(); }
 				break;
 			}
+
+			case 'toggleOrientationLetters':
+				settingsManager.settings.showPatientSides = message.shown;
+				updateColorBar();
+				if (message.shown && hasLoadedImage && !currentPatientSides()) {
+					vscode.postMessage({
+						type: 'showMessage',
+						level: 'info',
+						message: 'Orientation letters are on, but this file does not say how the patient lies.',
+					});
+				}
+				break;
 
 			case 'toggleColorBar':
 				settingsManager.settings.showColorBar = message.shown;
@@ -4977,9 +5102,29 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	 * everything renders through ImageRenderer which reads this setting.
 	 */
 	async function handleSetDisplayColormap(colormapName: string) {
+		automaticLabelColors = false;
+		if (colormapName === 'none') { grayLabelFile = settingsManager.settings.resourceUri; }
 		settingsManager.settings.displayColormap = colormapName;
 		saveState();
 		await updateImageWithNewSettings();
+	}
+
+	/** NIFTI_INTENT_LABEL: every value is the number of a region. */
+	const NIFTI_LABELS = 1002;
+
+	/** Color a file that says that it holds labels, unless another colormap was chosen. */
+	function colorDeclaredLabels(metadata: Record<string, any>, channels: number): void {
+		const { displayColormap, resourceUri } = settingsManager.settings;
+		if (metadata.intentCode !== NIFTI_LABELS || channels !== 1 || resourceUri === grayLabelFile
+			|| (displayColormap && displayColormap !== 'none')) { return; }
+		settingsManager.settings.displayColormap = LABEL_COLORMAP;
+		automaticLabelColors = true;
+	}
+
+	/** The next file has its own say. */
+	function dropAutomaticLabelColors(): void {
+		if (automaticLabelColors) { settingsManager.settings.displayColormap = 'none'; }
+		automaticLabelColors = false;
 	}
 
 	/**
@@ -5010,6 +5155,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			};
 			if (currentLoadDecodeInfo?.engine.startsWith('geotiff.js')) {
 				fileFields['Decoder'] = 'geotiff.js (fallback; colors, tags and pages may be incomplete)';
+			}
+			if (tiffProcessor.rawTiffData.mislabeledJpeg) {
+				fileFields['Colors'] = 'YCbCr, as the JPEG data states (the TIFF tag says RGB)';
 			}
 			Object.assign(fileFields, extraMetadataFields({ incomplete: tiffProcessor.rawTiffData.incomplete }));
 			const ome = tiffProcessor.omeMetadata;
@@ -5717,6 +5865,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		}, true);
 
 		// Copy handling
+		container.querySelector('[data-open-raw]')?.addEventListener('click', () => { void askForRawLayout(false); });
 		document.addEventListener('copy', (e) => {
 			if (isEditableEventTarget(e.target) || isBarcodeResultsEvent(e)) { return; }
 			copyImage();
@@ -5756,6 +5905,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			}));
 
 
+			if (currentLoadFormat === RAW_DATA) {
+				fileItems.push(createMenuItem('Raw Data Layout…', () => { void askForRawLayout(true); }));
+			}
+
 			// Show or hide the histogram (triggers command via extension for logging)
 			inspectItems.push(createMenuItem(histogramOverlay.getVisibility() ? 'Hide Histogram' : 'Show Histogram', () => {
 				vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.toggleHistogram' });
@@ -5768,8 +5921,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			}, 'tiffVisualizer.copyImageInfo'));
 
 			if (hasCompositableChannels()) {
-				// Opens the panel at the Channels section, or unfolds it when the panel is already open.
-				displayItems.push(createMenuItem('Channels…', () => { channelsPanel.reveal('channels'); scheduleSaveState(); }));
+				// A closed panel opens at its Channels section.
+				const shown = channelsPanel.isVisible();
+				displayItems.push(createMenuItem(shown ? 'Hide Channels Panel' : 'Show Channels Panel', () => {
+					if (shown) { channelsPanel.hide(); } else { channelsPanel.reveal('channels'); }
+					scheduleSaveState();
+				}));
 			}
 
 			const photos = slidePhotos?.resource === currentResource() ? slidePhotos.photos : [];
@@ -5787,7 +5944,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			}
 
 			if (decaySource()) {
-				inspectItems.push(createMenuItem(decayPanel.isVisible() ? 'Close Decay Curve' : 'Decay Curve…', () => decayPanel.toggle()));
+				inspectItems.push(createMenuItem(decayPanel.isVisible() ? 'Hide Decay Curve' : 'Show Decay Curve', () => decayPanel.toggle()));
 			}
 
 			if (planeNavProcessor?.metadata?.scenesTogether && planeSelection.indices.S !== ALL_SCENES) {
@@ -5806,7 +5963,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			// Measurement is one entry, not a submenu of eleven: the tools live
 			// inside the panel, so the menu stays as short as it is today.
 			measureItems.push(createMenuItem(
-				measurePanel.isVisible() ? 'Close Measure Panel' : 'Measure…',
+				measurePanel.isVisible() ? 'Hide Measure Panel' : 'Show Measure Panel',
 				() => { vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.toggleMeasure' }); },
 				'tiffVisualizer.toggleMeasure',
 			));
@@ -5871,6 +6028,22 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 						handleSetDisplayColormap('none');
 					}));
 				}
+			}
+
+			const notes = currentImageNotes();
+			if (notes) {
+				const names = noteNames(notes);
+				displayItems.push(createMenuItem(`${showImageNotes ? 'Hide' : 'Show'} Notes and Marks${names ? ` (${names})` : ''}`, () => {
+					showImageNotes = !showImageNotes;
+					updateImageNotes();
+					saveState();
+				}));
+			}
+
+			if (currentPatientSides()) {
+				displayItems.push(createMenuItem(settingsManager.settings.showPatientSides === false ? 'Show Orientation Letters' : 'Hide Orientation Letters', () => {
+					vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.toggleOrientationLetters' });
+				}));
 			}
 
 			if (currentColorBar()) {
@@ -6648,6 +6821,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		return selectors.map(selector => ({
 			key: `${namespace}:${selector.name}`,
 			label: selector.label ?? selector.name,
+			letter: selector.label && selector.name.length === 1 ? selector.name : undefined,
 			reading: selector.reading,
 			size: Math.max(1, selector.size),
 			value: selector.value,
@@ -6698,7 +6872,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			// A row of its own, so that one scene still opens with the usual control.
 			controls.unshift({
 				key: 'all-scenes',
-				label: 'S',
+				label: scenes.label ?? scenes.name,
+				letter: scenes.label ? scenes.name : undefined,
 				size: scenes.size + 1,
 				value: 0,
 				labels: ['All scenes', ...Array.from({ length: scenes.size }, (_, index) => scenes.labels?.[index] ?? `Scene ${index + 1}`)],
@@ -6751,6 +6926,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		const retained = { ...planeSelection.indices };
 		if (Array.isArray(resets)) { for (const name of resets) { delete retained[String(name)]; } }
 		planeSelection.indices = { ...retained, [axis]: index };
+		if (axis === 'Orientation' && planeNavProcessor === npyProcessor) { volumeOrientation = index; }
 		planeNavProcessor?.notePlanePick?.(axis, index, readSelectors(metadata).find(selector => selector.name === axis)?.labels);
 		requestPlaneReload();
 	}
@@ -6949,6 +7125,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		/** Stable identity, used for row reuse and focus restoration. */
 		readonly key: string;
 		readonly label: string;
+		/** The axis letter of the file, where `label` is a word for it. */
+		readonly letter?: string;
 		readonly size: number;
 		readonly value: number;
 		/** Present => render a dropdown; absent => render a slider. */
@@ -7383,8 +7561,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 					exactOnly: true,
 					// Stored pyramids report resident samples. Generated previews also
 					// request an original block on hover so decimation never replaces
-					// the exact scalar readout; later positions reuse that block.
-					upgradeApproximate: source.hasGeneratedPreview,
+					// the exact scalar readout; later positions reuse that block. So
+					// does a colour CZI that is a scene only to save memory.
+					upgradeApproximate: source.hasGeneratedPreview || !!source.readsExactOnHover,
 					immediateResolver: (x: number, y: number) =>
 						source.readCachedScenePixel(x, y),
 				},
@@ -7885,7 +8064,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		const key = src?.startsWith('blob:') ? src : resourceUri;
 		return kind === 'tiff' ? `${key}#tiff-page=${pageIndex}`
 			: kind === 'dicom' ? `${key}#dicom-frame=${frameIndex}`
-			: kind === 'netcdf' ? `${key}#netcdf=${JSON.stringify([netcdf.variableName, netcdf.indices])}` : key;
+			: kind === 'netcdf' ? `${key}#netcdf=${JSON.stringify([netcdf.variableName, netcdf.indices])}`
+			: rawFiles.of(resourceUri) ? `${key}#raw=${JSON.stringify(rawFiles.of(resourceUri))}` : key;
 	}
 
 	function captureCurrentDecodedImage(): CachedImage<FormatInfo> | null {
@@ -7925,6 +8105,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		}
 		if (cache.label === 'JPEG 2000') { mouseHandler.setGeoReference(jp2Processor.metadata.geoReference || null); }
 		if (isVolumeFormat(cache.label)) {
+			colorDeclaredLabels(npyProcessor.metadata, npyProcessor._lastRaw?.channels ?? 1);
 			const scale = calibrationFromVolume(npyProcessor.metadata, cache.label);
 			mouseHandler.setPhysicalPixelSize(scale ? { x: scale.pixelWidth, y: scale.pixelHeight, xUnit: scale.unit, yUnit: scale.unit } : null);
 		}
@@ -7943,11 +8124,14 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	/**
 	 * Switch to a new image in the collection (legacy - for fallback)
 	 */
-	function switchToNewImage(uri: string, resourceUri: string, options: { initialDisplay?: ImageSettings, formatHint?: string, pageIndex?: number, frameIndex?: number, netcdfOptions?: Record<string, any>, planeOptions?: Record<string, any>, planeChange?: boolean } = {}) {
+	function switchToNewImage(uri: string, resourceUri: string, options: { initialDisplay?: ImageSettings, formatHint?: string, rawLayout?: { layout: RawLayout, size: number }, pageIndex?: number, frameIndex?: number, netcdfOptions?: Record<string, any>, planeOptions?: Record<string, any>, planeChange?: boolean } = {}) {
 		const planeChange = !!options.planeChange;
 		// Two local files can have the same displayed filename and different
 		// blob URLs. Their plane coordinates and pending loads are independent.
 		if (!planeChange && (resourceUri !== settingsManager.settings.resourceUri || uri !== settingsManager.settings.src)) {
+			// A file that is skipped before it opened leaves the plane of the one before.
+			if (planeNavProcessor || hasLoadedImage) { planeBeforeSwitch = planeNavProcessor === npyProcessor ? npyProcessor.metadata : null; }
+			dropAutomaticLabelColors();
 			planeSelection = { indices: {} };
 			planeLoadPending = false;
 			planeLoadInFlight = false;
@@ -7961,8 +8145,14 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		let switchName = resourceUri.split('/').pop() || 'image';
 		try { switchName = decodeURIComponent(switchName); } catch { /* keep encoded name */ }
 		PerfTrace.begin(planeChange ? `plane ${switchName}` : `switch ${switchName}`);
+		rangeHint.hide();
 		const gen = planeChange ? navigation.changePlane() : navigation.openFile(options.netcdfOptions ? null : captureCurrentDecodedImage());
 		if (!planeChange) beginSeamlessImageTransition(true);
+		// Known by its old layout until the outgoing image was captured.
+		if (options.rawLayout) {
+			rawFiles.set(resourceUri, options.rawLayout.layout, options.rawLayout.size);
+			planeSelection = { indices: {} };
+		} else if (!planeChange) { rawLayoutPanel?.close(); }
 
 		// Apply the incoming display policy only after capturing the outgoing image.
 		if (options.initialDisplay) { settingsManager.updateSettings(options.initialDisplay); }
@@ -7996,6 +8186,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		invalidatePyramidViewport();
 		primaryImageData = null;
 		mouseHandler.setPhysicalPixelSize(null);
+		mouseHandler.setTurn(0, 0, 0);
 		mouseHandler.setGeoReference(null);
 
 		mouseHandler.setStoredValueResolver(null);
@@ -8042,8 +8233,27 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			if (gen !== navigation.generation) { return; }
 			unpackedImage = { src: settingsManager.settings.src, url: uri };
 		}
+		// A file described as raw data stays raw data when the user returns to it.
+		if (rawFiles.of(resourceUri)) { formatHint = settingsManager.settings.formatHint = RAW_HINT; }
 		const lower = unwrappedPath(resourceUri).toLowerCase();
 		const format = resolveFormat(resourceUri, formatHint);
+		if (format?.label === RAW_DATA && !rawFiles.of(resourceUri)) {
+			let assumed: RawLayout | null;
+			try {
+				loadingSourceBytes = await sizeOfFile(uri, navigation.signal);
+				if (gen !== navigation.generation) { return; }
+				assumed = rawFiles.assume(resourceUri, loadingSourceBytes);
+			} catch (error) {
+				if (gen === navigation.generation) { onImageError(`The file could not be read: ${error instanceof Error ? error.message : String(error)}`); }
+				return;
+			}
+			if (!assumed) {
+				onImageError('This file has no header that says how large its images are. Enter their size and number type to open it.');
+				if (loadingSourceBytes) { void askForRawLayout(false); }
+				return;
+			}
+			showNotification(`Opened as ${assumed.width} × ${assumed.height}, like the last file of this size. Right-click to change it.`);
+		}
 		const layeredFormat = (format?.kind === 'layered' ? format.layeredFormat : null)
 			|| layeredFormatForPath(lower);
 		if (format && ['tiff', 'exr', 'npy', 'pfm', 'netpbm', 'hdr', 'jxr', 'jp2', 'jxl', 'fits', 'dicom', 'netcdf', 'czi', 'nd2', 'lif', 'sdt', 'sgi'].includes(format.kind)) {
@@ -8105,7 +8315,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		} else if (format?.kind === 'pfm') {
 			handleImageLoad(pfmProcessor, 'PFM', uri, gen);
 		} else if (format?.kind === 'netpbm') {
-			handleImageLoad(ppmProcessor, 'PPM/PGM', uri, gen);
+			handleImageLoad(ppmProcessor, 'PPM/PGM', uri, gen, planeOptions || planeSelection);
 		} else if (format?.kind === 'png') {
 			handleImageLoad(pngProcessor, 'PNG/JPEG', uri, gen);
 		} else if (format?.kind === 'npy') {
@@ -8116,8 +8326,11 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			npyProcessor.archiveWorker = lower.endsWith('.npz') && (uri === rangedNpyUri || selectedFile(uri)) ? decodeWorkerClient : null;
 			handleScientificArray(npyProcessor, uri, gen, {
 				...(planeOptions || planeSelection), volumeFormat, rangedNpy, rawVolume,
+				...(volumeFormat && volumeOrientation ? { indices: { Orientation: volumeOrientation, ...(planeOptions || planeSelection).indices } } : {}),
 				// The outer slices of a scan are mostly empty.
 				...(volumeFormat === 'NIfTI' ? { startSlice: 'middle' } : {}),
+				...(showsFirstPlane && planeBeforeSwitch ? { carryPlane: (own: Record<string, any>) => carriedPlaneIndices(planeBeforeSwitch, own) } : {}),
+				...(volumeFormat === RAW_DATA ? { rawLayout: rawFiles.of(resourceUri) } : {}),
 			});
 		} else if (format?.kind === 'hdr') {
 			handleImageLoad(hdrProcessor, 'HDR', uri, gen);

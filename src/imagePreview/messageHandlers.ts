@@ -53,6 +53,7 @@ export class MessageRouter {
 		this.handlers.set('requestInitialLayers', new RequestInitialLayersMessageHandler());
 		this.handlers.set('log', new LogMessageHandler());
 		this.handlers.set('positionCopied', new PositionCopiedMessageHandler());
+		this.handlers.set('rawLayoutsChanged', new RawLayoutsMessageHandler());
 		this.handlers.set('showMessage', new ShowMessageMessageHandler());
 		this.handlers.set('measureSaveText', new MeasureSaveTextMessageHandler());
 		this.handlers.set('measureSaveBinary', new MeasureSaveBinaryMessageHandler());
@@ -141,7 +142,7 @@ class RobustRangeMessageHandler implements MessageHandler {
 	}
 }
 
-/** A range set with the histogram's handles, or the way back to the automatic one. */
+/** A range the user set on the image itself, or the switch to an automatic one. */
 class DisplayRangeMessageHandler implements MessageHandler {
 	handle(message: any, preview: ImagePreview): void {
 		if (!preview.isPreviewActive()) { return; }
@@ -409,6 +410,13 @@ class ResolveLayerUrisMessageHandler implements MessageHandler {
 class RequestInitialLayersMessageHandler implements MessageHandler {
 	handle(message: any, preview: ImagePreview): void {
 		preview.sendInitialLayers();
+	}
+}
+
+/** How the user described a file without a header, for the next one. */
+class RawLayoutsMessageHandler implements MessageHandler {
+	handle(message: any, preview: ImagePreview): void {
+		preview.getManager().rememberRawLayouts(message.layouts);
 	}
 }
 

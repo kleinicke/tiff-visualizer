@@ -48,6 +48,16 @@ For integer images there is also **RGB as 24-bit grayscale**
 Depth maps are sometimes packed this way; without it they look like colourful
 noise.
 
+**The "Fit range" hint.** In gamma mode, an image whose values fill only a small
+part of the type's range opens nearly black or white, for example 12-bit camera
+data in a 16-bit PNG or a mask with class numbers 0 to 3. A line at the top of
+the image then names the real range and offers **Fit range**. Nothing changes
+until you click it. It switches to the automatic range, or, where a few outliers
+would keep the picture flat, to the range that holds all but the lowest and
+highest 0.1% of the values. The hint stays away from 8-bit color pictures, from
+images with a single value and from images that already use another range. The ×
+closes it for the other images in that viewer too.
+
 ## Gamma
 
 Two separate values, and the distinction matters:
@@ -165,14 +175,14 @@ same.
 
 Each format starts from defaults that suit it:
 
-- **Gamma mode**: ordinary pictures (PNG, JPEG, WebP, BMP, 8-bit TIFF and
-  similar), layered documents, color EXR, color float TIFF, color PFM and Radiance
+- **Gamma mode**: ordinary pictures (PNG, JPEG, WebP, BMP, 8-bit TIFF,
+  8-bit color JPEG 2000 and similar), layered documents, color EXR, color float TIFF, color PFM and Radiance
   HDR. Integer samples map their type range, float samples map 0–1. Color EXR,
   color PFM and HDR hold linear light and open with gamma in 1.0 and out 2.2; the
   others are shown as stored until you change brightness.
 - **Auto-normalize**: single-channel float TIFF, PFM and EXR, EXR data layers, TIFF
   with signed or 16-bit and wider integers, NumPy, FITS,
-  DICOM, NetCDF, microscopy formats, JPEG 2000, JPEG XR and float JPEG XL. These
+  DICOM, NetCDF, microscopy formats, gray or deeper JPEG 2000, JPEG XR and float JPEG XL. These
   open on the image's own minimum and maximum.
   A DICOM that stores a display window opens with that window instead, and a FITS
   image with its zscale range.

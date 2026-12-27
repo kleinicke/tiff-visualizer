@@ -31,12 +31,14 @@
 //!
 //! Held equal to the frozen goldens by `test/rust-scientific-conformance-test.js`.
 
-use super::dicom_frames::{frame_layout, segment_names, FrameSequences};
+use super::dicom_frames::{frame_layout, numbers, orientation, segment_names, FrameSequences};
 use super::dicom_items::{items, ItemFields, Nested};
 use super::dicom_mosaic;
+use super::dicom_overlay::overlays;
 use super::dicom_slide::{self, Slide, Tiling};
 use super::dicom_uptake::{uptake, RADIOPHARMACEUTICALS};
 use super::json_value::{push_opt, to_json_string, JsonValue};
+use super::patient_sides::{sides, sides_from_letters, LEFT_BACK_HEAD};
 use super::scientific_common::{ascii, get_slice, js_number, scaled_domain, ScientificParsed};
 use crate::DecodeError;
 use std::collections::HashMap;
@@ -607,7 +609,7 @@ pub(super) struct DicomImageInfo {
     pub(super) samples: u32,
     planar: u32,
     pub(super) bits_allocated: u32,
-    bits_stored: u32,
+    pub(super) bits_stored: u32,
     signed: bool,
     pub(super) frames: u32,
     pub(super) photometric: String,
@@ -620,7 +622,7 @@ pub(super) struct DicomImageInfo {
     /// Modality LUT, which takes the place of slope and intercept.
     modality_lut: Option<LookupTable>,
     /// How far the samples sit above bit 0 by High Bit; see `left_aligned`.
-    high_shift: u32,
+    pub(super) high_shift: u32,
     /// Lowest and highest value that marks a pixel outside the image.
     padding: Option<(f32, f32)>,
     bits_per_sample: u32,
@@ -2965,6 +2967,38 @@ pub(crate) fn decode_dicom_with(
     decode_frame(context, info, shown, shares)
 }
 
+/// The sides of the patient around stored frame `frame`, when the file says how
+/// they lie: a slice by its directions, a radiograph by letters.
+fn patient_sides(context: &DicomContext, frame: usize) -> Option<JsonValue> {
+    let (data, little) = (context.data, context.encoding.little);
+    let text = |tag: u32| {
+        let el = context.tags.get(&tag)?;
+        let text = ascii(data, el.offset, el.length as usize);
+        Some(trim_dicom_string(&text).to_string())
+    };
+    // Four-legged animals have other names for their sides.
+    if text(0x0010_2210).is_some_and(|kind| kind == "QUADRUPED") {
+        return None;
+    }
+    let group = |sequence: u32, index: usize| {
+        let item = items(data, *context.sequences.get(&sequence)?, little).nth(index)?;
+        orientation(&ItemFields::read(data, item, little))
+    };
+    let direction = numbers::<6>(text(0x0020_0037))
+        .or_else(|| group(FRAME_GROUPS, frame))
+        .or_else(|| group(SHARED_GROUPS, 0));
+    let Some([rx, ry, rz, cx, cy, cz]) = direction else {
+        return sides_from_letters(&text(0x0020_0020)?);
+    };
+    // Rows and columns run across each other, or the numbers are none.
+    let length = |v: [f64; 3]| v.iter().map(|n| n * n).sum::<f64>().sqrt();
+    let across = (rx * cx + ry * cy + rz * cz).abs();
+    if across > 0.1 * length([rx, ry, rz]) * length([cx, cy, cz]) {
+        return None;
+    }
+    sides([rx, ry, rz], [cx, cy, cz], LEFT_BACK_HEAD)
+}
+
 /// Decode frame `info.frame` of `context`, which is frame `shown` of the file.
 pub(super) fn decode_frame(
     context: DicomContext,
@@ -2972,6 +3006,12 @@ pub(super) fn decode_frame(
     shown: u32,
     shares: Option<Jpeg2000Shares>,
 ) -> Result<DicomImage, DecodeError> {
+    // A tile of a slide or mosaic is not the picture the planes were drawn on.
+    let overlays = if info.mosaic_tile.is_none() {
+        overlays(&context, &info)
+    } else {
+        Vec::new()
+    };
     let swapped = big_endian_ow_bytes(&context, &info);
     let context = match &swapped {
         Some(bytes) => DicomContext {
@@ -3104,6 +3144,14 @@ pub(super) fn decode_frame(
         entry.1 = JsonValue::Str(photometric.clone());
     }
     fields.push(("frameIndex".to_string(), JsonValue::Num(shown as f64)));
+    push_opt(
+        &mut fields,
+        "sides",
+        patient_sides(&context, safe_frame as usize),
+    );
+    if !overlays.is_empty() {
+        fields.push(("overlays".to_string(), JsonValue::Arr(overlays)));
+    }
     if missing_rows > 0 {
         fields.push((
             "decodeWarning".to_string(),
@@ -4127,6 +4175,88 @@ mod tests {
         }
         out.extend_from_slice(pixels);
         out
+    }
+
+    fn overlay_group(group: u32, extra: &[Vec<u8>]) -> Vec<u8> {
+        let us = |v: u16| v.to_le_bytes().to_vec();
+        [
+            vec![
+                el(group | 0x10, "US", &us(3)),
+                el(group | 0x11, "US", &us(2)),
+            ],
+            extra.to_vec(),
+        ]
+        .concat()
+        .concat()
+    }
+
+    /// The `overlays` of the metadata of frame `frame`.
+    fn overlays_of(data: &[u8], frame: u32) -> String {
+        let json = decode_dicom_impl(data, frame).unwrap().image.metadata_json;
+        json.split_once("\"overlays\":")
+            .map_or(String::new(), |(_, rest)| rest.to_string())
+    }
+
+    #[test]
+    fn overlay_planes_are_listed_as_runs() {
+        // Pixels 1 and 2 of 3 x 2, then 5 in the second frame, eight bits on.
+        let drawn = overlay_group(
+            0x6000_0000,
+            &[
+                el(0x6000_0022, "LO", b"a note"),
+                el(0x6000_0040, "CS", b"G "),
+                el(0x6000_0050, "SS", &[2, 0, 0xff, 0xff]),
+                el(0x6000_3000, "OW", &[0b0000_0110, 0]),
+            ],
+        );
+        let pixels = el(PIXEL_DATA, "OW", &[0; 12]);
+        let file = grey_file(EXPLICIT, 3, &[], &[drawn, pixels].concat());
+        let shown = overlays_of(&file, 0);
+        assert!(
+            shown.starts_with(
+                r#"[{"name":"a note","region":false,"columns":2,"rows":3,"x":-2,"y":1,"runs":[1,2]}]"#
+            ),
+            "{shown}"
+        );
+        // Planes of a film: the second image frame is the first with one.
+        let film = overlay_group(
+            0x6002_0000,
+            &[
+                el(0x6002_0015, "IS", b"2 "),
+                el(0x6002_0051, "US", &[2, 0]),
+                el(0x6002_3000, "OW", &[0b0100_0001, 0]),
+            ],
+        );
+        let pixels = el(PIXEL_DATA, "OW", &[0; 36]);
+        let frames = el(0x0028_0008, "IS", b"3 ");
+        let film = grey_file(EXPLICIT, 3, &[frames], &[film, pixels].concat());
+        assert_eq!(overlays_of(&film, 0), "");
+        assert!(overlays_of(&film, 1).contains(r#""runs":[0,1]"#));
+        assert!(overlays_of(&film, 2).contains(r#""runs":[0,1]"#));
+        // Cut short, the plane is left out and the image still opens.
+        let short = overlay_group(0x6000_0000, &[el(0x6000_3000, "OW", &[])]);
+        let pixels = el(PIXEL_DATA, "OW", &[0; 12]);
+        let short = grey_file(EXPLICIT, 3, &[], &[short, pixels].concat());
+        assert_eq!(overlays_of(&short, 0), "");
+    }
+
+    #[test]
+    fn an_overlay_in_the_unused_bits_is_read_and_kept_out_of_the_values() {
+        let plane = overlay_group(
+            0x6000_0000,
+            &[
+                el(0x6000_0100, "US", &[16, 0]),
+                el(0x6000_0102, "US", &[12, 0]),
+            ],
+        );
+        let stored = [el(0x0028_0101, "US", &[12, 0]), plane].concat();
+        let words = [5u16, 0x1006, 0x1007, 8, 9, 0x100a];
+        let bytes: Vec<u8> = words.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let pixels = el(PIXEL_DATA, "OW", &bytes);
+        let file = grey_file(EXPLICIT, 3, &[], &[stored, pixels].concat());
+        let image = decode_dicom_impl(&file, 0).unwrap().image;
+        assert_eq!(image.data, [5., 6., 7., 8., 9., 10.]);
+        assert!(overlays_of(&file, 0).contains(r#""runs":[1,2,2,1]"#));
     }
 
     const EXPLICIT: &str = "1.2.840.10008.1.2.1";

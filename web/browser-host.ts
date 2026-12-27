@@ -1,5 +1,6 @@
 import { isNpyStack } from '../media/modules/npy-header.js';
-import { extensionOf, POINT_CLOUD_FORMATS, resolveFormat } from '../media/modules/format-registry.js';
+import { readRememberedLayouts, type RememberedLayout } from '../shared/raw-layout.js';
+import { isFolderImage, isImageFileName, POINT_CLOUD_FORMATS, resolveFormat } from '../media/modules/format-registry.js';
 import { nextNanColor } from '../media/modules/nan-color.js';
 import { COLORMAPS, DISPLAY_COLORMAPS } from '../media/modules/colormap-choices.js';
 import { positionOfFrame, withPlaneSources } from '../shared/dataset';
@@ -7,7 +8,7 @@ import { sourceNameFromPath } from '../shared/cell-paths';
 import { parseAutomationRequest, type HostToViewerMessage, type ViewerToHostMessage } from '../shared/viewer-protocol';
 import { defaultDisplayMode, defaultDisplaySettings, numpyRangeModes, setDisplayMode, type DisplaySettings } from '../shared/display-settings';
 import { formatNumber, formatRange } from '../shared/number-format';
-import { startSelectedSource, startSelectedTiff, STREAMED_TIFF_MIN_BYTES } from '../media/modules/selected-file.js';
+import { setSiblingLookup, startSelectedSource, startSelectedTiff, STREAMED_TIFF_MIN_BYTES } from '../media/modules/selected-file.js';
 import { sharedTiffModule } from '../media/modules/shared-tiff-module.js';
 import { countTiffImages } from '../media/modules/ranged-datasets.js';
 import { autoRanges } from '../media/modules/auto-ranges.js';
@@ -63,8 +64,8 @@ interface ViewerSettings extends DisplaySettings {
   colorPickerShowModified?: boolean;
   showScaleBar?: boolean;
   showColorBar?: boolean;
+  showPatientSides?: boolean;
   gpuAcceleration?: boolean;
-  experimentalRegionDecode?: boolean;
   resourceUri?: string;
   src?: string;
   [key: string]: any;
@@ -96,7 +97,10 @@ const STORAGE_STATE = 'scientific-image-visualizer.webview-state';
 const STORAGE_THEME = 'scientific-image-visualizer.theme';
 const STORAGE_SCROLL_TO_ZOOM = 'scientific-image-visualizer.scroll-to-zoom';
 const STORAGE_NETCDF_NORTH_UP = 'scientific-image-visualizer.netcdf-north-up';
+const STORAGE_RAW_LAYOUTS = 'scientific-image-visualizer.raw-layouts';
 const STORAGE_URL_HISTORY = 'scientific-image-visualizer.url-history';
+/** Beside the formats' settings in a JetBrains session. */
+const RAW_LAYOUTS_KEY = 'raw-layouts';
 const POINT_CLOUD_URL = 'https://3d.f-kleinicke.de/';
 const POINT_CLOUD_ORIGIN = new URL(POINT_CLOUD_URL).origin;
 /** Files whose first bytes the page wants beside them, to read the rest plane by plane. */
@@ -156,6 +160,7 @@ let state: any = (ideInitialState ? ideInitialState.document : comparePane ? nul
 let compareBase: BrowserFileEntry | null = null;
 let showScaleBar = true;
 let showColorBar = false;
+let showPatientSides = true;
 let currentSettings = baseSettings();
 let pendingImportKind: 'imagej' | 'sidecar' = 'sidecar';
 let dragDepth = 0;
@@ -182,12 +187,10 @@ function baseSettings(): ViewerSettings {
     colorPickerShowModified: false,
     showScaleBar,
     showColorBar,
+    showPatientSides,
     scrollToZoom: readScrollToZoom(),
     netcdfNorthUp: readNetcdfNorthUp(),
     gpuAcceleration: true,
-    // Matches the extension's default: the region path is proven against the
-    // whole-image one by tests, but not yet the default anywhere.
-    experimentalRegionDecode: new URLSearchParams(window.location.search).has('regionDecode'),
     plyVisualizerInstalled: true,
     extensionVersion: 'web-1',
     vscodeVersion: 'browser',
@@ -205,6 +208,21 @@ function readNetcdfNorthUp(): boolean {
   // JetBrains editors keep it with the NetCDF display settings of the IDE session.
   if (embeddedIde) return formatSettings.get('netcdf')?.netcdfNorthUp !== false;
   try { return localStorage.getItem(STORAGE_NETCDF_NORTH_UP) !== 'false'; } catch { return true; }
+}
+
+/** How files without a header were described before. */
+function readRawLayouts(): RememberedLayout[] {
+  // JetBrains editors keep it with the settings of the IDE session.
+  return readRememberedLayouts(embeddedIde ? formatSettings.get(RAW_LAYOUTS_KEY)?.rawLayouts : readJson(STORAGE_RAW_LAYOUTS));
+}
+
+function saveRawLayouts(layouts: RememberedLayout[]): void {
+  if (embeddedIde) {
+    formatSettings.set(RAW_LAYOUTS_KEY, { ...baseSettings(), rawLayouts: layouts });
+    saveIdeState('formats');
+  } else {
+    try { localStorage.setItem(STORAGE_RAW_LAYOUTS, JSON.stringify(layouts)); } catch { /* storage unavailable */ }
+  }
 }
 
 function defaultsForFormat(format: string): ViewerSettings {
@@ -726,6 +744,7 @@ function switchTo(index: number, preserveDataset = false, resetView = false): vo
     sourceHeader: entry.sourceHeader,
     rangedNpy: isNpyStack(entry.sourceHeader, entry.size || 0),
     sourceSize: entry.size ?? undefined,
+    rawLayouts: readRawLayouts(),
     npyStats: /\.npy$/i.test(entry.name) ? numpyRangeModes(format => formatSettings.get(format) || defaultsForFormat(format)) : undefined,
     initialDisplay: nativeDisplaySettings(entry.formatHint),
     zoomState: resetView ? { scale: 'fit', x: 0, y: 0 } : undefined,
@@ -735,7 +754,8 @@ function switchTo(index: number, preserveDataset = false, resetView = false): vo
   });
   if (entry.dataset && !preserveDataset) {
     // A DICOM folder tab: its series navigation applies to the plane just requested.
-    setDataset(entry.dataset, 0, { ...entry.dataset.series[0]?.planes[0]?.coordinates });
+    const first = entry.dataset.initialSeriesIndex || 0;
+    setDataset(entry.dataset, first, { ...entry.dataset.series[first]?.planes[0]?.coordinates });
   }
   updateCollectionOverlay();
   syncStatusBar();
@@ -761,6 +781,8 @@ async function openFiles(selected: File[], sourceUrl?: string): Promise<void> {
     if (emptyNames.length === 0) showToast('No files were selected.');
     return;
   }
+  // A LAS X project opens as one dataset; the files it consists of come after it.
+  nextFiles.sort((a, b) => Number(/\.xlef$/i.test(b.name)) - Number(/\.xlef$/i.test(a.name)));
   const detected = await Promise.all(nextFiles.map(async file => {
     try {
       const prefix = new Uint8Array(await file.slice(0, IMAGE_HEADER_PROBE_BYTES).arrayBuffer());
@@ -854,6 +876,31 @@ function folderPath(file: File): string {
   return droppedPaths.get(file) || file.webkitRelativePath || file.name;
 }
 
+/** `path` read from the folder of the file at `base`; undefined above the top folder. */
+function pathFrom(base: string, path: string): string | undefined {
+  const parts = base.split('/').slice(0, -1);
+  for (const part of path.split('/')) {
+    if (part === '..') { if (!parts.length) return undefined; parts.pop(); }
+    else if (part && part !== '.') parts.push(part);
+  }
+  return parts.join('/');
+}
+
+/** The files a dataset names, among the opened ones or, in the IDE, beside the opened one. */
+setSiblingLookup((uri, path) => {
+  if (embeddedIde) {
+    const base = new URL('../sibling/', location.href).href;
+    const target = pathFrom(uri.startsWith(base) ? decodeURIComponent(uri.slice(base.length)) : '', path);
+    return target && base + target.split('/').map(encodeURIComponent).join('/');
+  }
+  const from = files.find(entry => entry.url === uri)?.file;
+  const lower = (text: string) => text.toLowerCase();
+  const target = from && pathFrom(folderPath(from), path);
+  const same = files.find(entry => entry.file && target && lower(folderPath(entry.file)) === lower(target));
+  // Files picked one by one have names only.
+  return (same ?? files.find(entry => entry.file && folderPath(entry.file) === entry.name && lower(entry.name) === lower(path.split('/').pop()!)))?.url;
+});
+
 /** Returns false when the folder holds no DICOM images, without reporting it. */
 async function openDicomFolder(selected: File[], quietWhenEmpty = false): Promise<boolean> {
   const candidates = selected.filter(file => file.size > 132);
@@ -885,7 +932,7 @@ async function openDicomFolder(selected: File[], quietWhenEmpty = false): Promis
   }
   const urls = new Map(images.map(image => [image.resourceUri, URL.createObjectURL(image.file)]));
   const dataset = withPlaneSources(manifest, resourceUri => urls.get(resourceUri)!);
-  const firstPlane = dataset.series[0].planes[0];
+  const firstPlane = dataset.series[dataset.initialSeriesIndex || 0].planes[0];
   const firstFile = images.find(image => image.resourceUri === firstPlane.resourceUri)!.file;
   files.push({
     name: `${folderName}/`,
@@ -947,8 +994,8 @@ async function openDrop(transfer: DataTransfer | null): Promise<void> {
   }
   if (folders.length === 1 && plainFiles.length === 0 && await openDicomFolder(contents, true)) return;
   // Extensionless names are left out here: inside a folder they are rarely images.
-  const images = [...plainFiles, ...contents].filter(file =>
-    extensionOf(file.name) !== '' && resolveFormat(file.name) !== null);
+  const images = [...plainFiles, ...contents.filter(file => isFolderImage(file.name))].filter(file =>
+    isImageFileName(file.name));
   if (images.length === 0) { showToast('The dropped folder contains no supported images.'); return; }
   await openFiles(images);
 }
@@ -1366,6 +1413,11 @@ function executeCommand(command: string): void {
     currentSettings.showColorBar = showColorBar;
     for (const settings of formatSettings.values()) { settings.showColorBar = showColorBar; }
     sendToViewer({ type: 'toggleColorBar', shown: showColorBar });
+  } else if (command === 'tiffVisualizer.toggleOrientationLetters') {
+    showPatientSides = !showPatientSides;
+    currentSettings.showPatientSides = showPatientSides;
+    for (const settings of formatSettings.values()) { settings.showPatientSides = showPatientSides; }
+    sendToViewer({ type: 'toggleOrientationLetters', shown: showPatientSides });
   } else if (command === 'tiffVisualizer.browseAndAddToCollection') {
     document.getElementById('web-file-input')?.click();
   } else if (command === 'tiffVisualizer.addLayer') {
@@ -1563,6 +1615,9 @@ function handleViewerMessage(message: ViewerToHostMessage): void {
       break;
     case 'positionCopied':
       copiedPosition = message.state;
+      break;
+    case 'rawLayoutsChanged':
+      saveRawLayouts(readRememberedLayouts(message.layouts));
       break;
     case 'layerModeChanged':
       layersActive = !!message.active;

@@ -401,6 +401,15 @@ pub struct TiffResult {
 
 #[wasm_bindgen]
 impl TiffResult {
+    /// See `core::TiffResult::take_palette_index`.
+    pub fn take_palette_index(&mut self) -> Vec<u8> {
+        self.inner.take_palette_index()
+    }
+    /// See `core::TiffResult::mislabeled_jpeg`.
+    #[wasm_bindgen(getter)]
+    pub fn mislabeled_jpeg(&self) -> bool {
+        self.inner.mislabeled_jpeg()
+    }
     /// See `core::TiffResult::incomplete_json`.
     #[wasm_bindgen(getter)]
     pub fn incomplete_json(&self) -> String {
@@ -722,6 +731,10 @@ impl TiffRegionJs {
     /// The stored samples, as `TiffResult::take_exact_bytes`.
     pub fn take_exact_bytes(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.inner.exact)
+    }
+    /// See `core::TiffResult::take_palette_index`.
+    pub fn take_palette_index(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.inner.palette_index)
     }
 }
 
@@ -1471,7 +1484,7 @@ impl core::PsdBytes for JsPsdBytes<'_> {
     }
 }
 
-/// Composite row offsets of an 8-bit RGB or grayscale Photoshop document, for the
+/// Composite row offsets of an RGB or grayscale Photoshop document, for the
 /// parallel decode.
 #[wasm_bindgen]
 pub struct PsdCompositePlanJs {
@@ -1512,6 +1525,12 @@ impl PsdCompositePlanJs {
     pub fn global_alpha(&self) -> bool {
         self.inner.global_alpha
     }
+    /// Bits per sample: 8, 16 or 32.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn depth(&self) -> u16 {
+        self.inner.depth
+    }
     /// 0 raw, 1 PackBits.
     #[wasm_bindgen(getter)]
     #[must_use]
@@ -1538,8 +1557,8 @@ impl PsdCompositePlanJs {
 
 /// # Errors
 ///
-/// Not an 8-bit RGB or grayscale PSD/PSB with a raw or `PackBits` composite,
-/// or truncated.
+/// Not an RGB or grayscale PSD/PSB with a raw or `PackBits` composite, or
+/// truncated.
 #[wasm_bindgen]
 pub fn psd_composite_plan(data: &js_sys::Uint8Array) -> Result<PsdCompositePlanJs, JsValue> {
     core::psd_composite_plan(&JsPsdBytes(data))
@@ -1562,6 +1581,8 @@ pub fn decode_psd_composite_rows(
     global_alpha: bool,
     grayscale: bool,
     lab: bool,
+    depth: u16,
+    skip_opaque_alpha: bool,
 ) -> Result<Vec<u8>, JsValue> {
     let layout = core::PsdRowLayout {
         width: width as usize,
@@ -1570,9 +1591,41 @@ pub fn decode_psd_composite_rows(
         global_alpha,
         grayscale,
         lab,
+        depth,
+        skip_opaque_alpha,
     };
     core::decode_psd_composite_rows(blob, counts, rows, &layout)
         .map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+/// The RGBA samples of a layer with ZIP channels, `lengths` bytes each.
+///
+/// # Errors
+///
+/// A stream that is damaged or does not hold exactly the layer's samples.
+#[wasm_bindgen]
+#[allow(clippy::too_many_arguments)] // as `decode_psd_composite_rows`
+pub fn decode_psd_zip_layer(
+    blob: &[u8],
+    lengths: &[u32],
+    width: u32,
+    rows: u32,
+    targets: &[u8],
+    grayscale: bool,
+    depth: u16,
+    predicted: bool,
+) -> Result<Vec<u8>, JsValue> {
+    let layout = core::PsdRowLayout {
+        width: width as usize,
+        targets,
+        compression: 2,
+        global_alpha: false,
+        grayscale,
+        lab: false,
+        depth,
+        skip_opaque_alpha: false,
+    };
+    core::decode_psd_zip_layer(blob, lengths, rows, &layout, predicted).map_err(js_error)
 }
 
 /// A whole PSD/PSB composite from `decode_psd_composite`.
@@ -1824,11 +1877,15 @@ pub fn decode_ppm_fast(data: &[u8]) -> Result<DecodedArray, JsValue> {
         .map_err(js_error)
 }
 
+/// `band` picks one of a PAM's more than four bands.
 #[wasm_bindgen]
-pub fn decode_ppm_display_fast(data: Vec<u8>) -> Result<DecodedArray, JsValue> {
-    core::decode_ppm_display_owned(data)
-        .map(Into::into)
-        .map_err(js_error)
+pub fn decode_ppm_display_fast(data: Vec<u8>, band: Option<u32>) -> Result<DecodedArray, JsValue> {
+    match band {
+        Some(band) => core::decode_netpbm_band(&data, band),
+        None => core::decode_ppm_display_owned(data),
+    }
+    .map(Into::into)
+    .map_err(js_error)
 }
 
 #[wasm_bindgen]
@@ -2602,6 +2659,10 @@ impl TiffStripMetadataJs {
         self.inner.photometric_interpretation
     }
     #[wasm_bindgen(getter)]
+    pub fn mislabeled_jpeg(&self) -> bool {
+        self.inner.mislabeled_jpeg
+    }
+    #[wasm_bindgen(getter)]
     pub fn all_tags_json(&self) -> String {
         self.inner.all_tags_json.clone()
     }
@@ -3010,9 +3071,11 @@ pub struct VolumeDataset {
 #[wasm_bindgen]
 impl VolumeDataset {
     #[wasm_bindgen(constructor)]
-    pub fn new(data: Vec<u8>) -> Result<VolumeDataset, JsValue> {
+    /// `options_json` matters only for a file without a header: it holds the layout.
+    pub fn new(data: Vec<u8>, options_json: Option<String>) -> Result<VolumeDataset, JsValue> {
+        let options = options_json.as_deref().unwrap_or("{}");
         Ok(Self {
-            inner: core::VolumeDataset::new(data).map_err(js_error)?,
+            inner: core::VolumeDataset::open(data, options).map_err(js_error)?,
         })
     }
     /// Unpack up to `length` further bytes of a large compressed volume, of

@@ -1,3 +1,4 @@
+import type { RememberedLayout } from '../../shared/raw-layout';
 import * as vscode from 'vscode';
 import { ImageSettingsManager } from './imageSettings';
 import { AppStateManager } from './appStateManager';
@@ -50,6 +51,9 @@ export interface IImagePreviewManager {
 	setTempBrightness(offset: number): void;
 	setComparisonBase(uri: vscode.Uri | undefined): void;
 	getComparisonBase(): vscode.Uri | undefined;
+	/** How files without a header were described before, the newest first. */
+	readonly rawLayouts: RememberedLayout[];
+	rememberRawLayouts(layouts: unknown): void;
 	setResourceFormatHint(uri: vscode.Uri, formatHint: string): void;
 	getResourceFormatHint(uri: vscode.Uri): string | undefined;
 	/** Set the hint from the file's first bytes where its name is wrong or unknown. */
@@ -101,4 +105,5 @@ export interface IImagePreview extends IViewerCommandTarget {
 	toggleCells(): void;
 	toggleScaleBar(): void;
 	toggleColorBar(): void;
+	toggleOrientationLetters(): void;
 }

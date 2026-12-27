@@ -92,9 +92,9 @@ export async function decodeExrLocal(buffer: ArrayBuffer, options: Record<string
 	});
 }
 
-export async function decodePpmLocal(buffer: ArrayBuffer) {
+export async function decodePpmLocal(buffer: ArrayBuffer, options: { band?: number } = {}) {
 	const wasm = await requireWasm('NetPBM');
-	return decodePpmWithWasm(wasm.decode_ppm_display_fast, buffer, 'main');
+	return decodePpmWithWasm(wasm.decode_ppm_display_fast, buffer, 'main', options);
 }
 
 export async function decodeNpyLocal(buffer: ArrayBuffer) {
@@ -256,7 +256,7 @@ export async function decodeSgiLocal(buffer: ArrayBuffer) {
 export async function decodeNumpySelectedLocal(buffer: ArrayBuffer, options: Record<string, any> = {}) {
     const wasm = await requireWasm('NumPy');
     if (options.volumeFormat && !isTensorFormat(options.volumeFormat)) {
-        const dataset = new wasm.VolumeDataset(new Uint8Array(buffer));
+        const dataset = new wasm.VolumeDataset(new Uint8Array(buffer), options.rawLayout && JSON.stringify({ rawLayout: options.rawLayout }));
         try {
             // All of a compressed volume, so that damage anywhere is reported.
             while (dataset.unpack_more(0xffffffff)) { /* above 4 GB, in parts */ }

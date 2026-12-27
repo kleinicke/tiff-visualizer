@@ -26,11 +26,13 @@ const AUTO_NORMALIZE = [
 	'tiff-int-signed', 'tiff-int-wide', 'tiff-uint16',
 	// Scientific containers: values are measurements, not display levels.
 	'fits', 'dicom', 'netcdf', 'czi',
-	// JPEG XR, and a FLOAT JPEG XL, carry scene-referred values that gamma
+	// Gray and 16-bit JPEG XR, and a FLOAT JPEG XL, carry scene-referred values that gamma
 	// mode's [0, 1] would clip. Their integer siblings stay in GAMMA_MODE
 	// below — the decoder reports which it produced, so the two formats do
 	// not have to share one compromise.
 	'jxr', 'jxl-float',
+	// Gray or deep JPEG 2000 is mostly remote sensing and medical data.
+	'jp2',
 	// One channel of float samples is a measurement: depth, disparity, height.
 	'tiff-float-gray', 'pfm-gray', 'exr-float',
 ];
@@ -38,15 +40,27 @@ const AUTO_NORMALIZE = [
 const GAMMA_MODE = [
 	// Authored pictures whose integer samples do span the type's range.
 	'png', 'jpg', 'ppm', 'tiff-int', 'sgi', 'tga', 'webp', 'avif', 'heic', 'bmp', 'ico', 'jxl',
+	// Eight-bit colour JPEG 2000 is a photograph or a scan.
+	'jp2-color',
 	// Layered creative documents are authored pictures too.
 	'ora', 'kra', 'psd', 'psb', 'xcf', 'affinity',
 	// Float images conventionally stored in 0..1.
 	'tiff-float', 'pfm', 'hdr',
 	// Colour EXR: 1.0 is white, linear samples.
 	'exr-color',
+	// Pictures of 8 bits per colour, and HDR screenshots, in scientific containers.
+	'jxr-color', 'jxr-hdr', 'dicom-color', 'czi-color', 'nd2-color', 'lif-color',
 ];
 
 async function main() {
+	const { pictureFormat } = loadSource('shared/display-settings.ts');
+	for (const [format, channels, bitsPerSample, sampleFormat, hdrWhite, expected] of [
+		['dicom', 3, 8, 1, undefined, 'dicom-color'], ['dicom', 1, 8, 1, undefined, 'dicom'], ['dicom', 3, 16, 1, undefined, 'dicom'],
+		['czi', 3, 8, 1, undefined, 'czi-color'], ['czi', 1, 8, 1, undefined, 'czi'], ['czi', 3, 16, 1, undefined, 'czi'],
+		['jxr', 4, 8, 1, undefined, 'jxr-color'], ['jxr', 4, 16, 3, 2.5, 'jxr-hdr'], ['jxr', 1, 32, 3, undefined, 'jxr'], ['fits', 3, 8, 1, undefined, 'fits'],
+		['jp2', 3, 8, 1, undefined, 'jp2-color'], ['jp2', 1, 8, 1, undefined, 'jp2'], ['jp2', 3, 16, 1, undefined, 'jp2'], ['jp2', 3, 8, 2, undefined, 'jp2'],
+	]) { assert.strictEqual(pictureFormat(format, { channels, bitsPerSample, sampleFormat, hdrWhite }), expected); }
+
 	const { AppStateManager } = loadSource('src/imagePreview/appStateManager.ts');
 
 	console.log('🧪 Running per-format default settings tests...\n');

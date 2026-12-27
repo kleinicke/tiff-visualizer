@@ -19,6 +19,9 @@ import { getOutputChannel } from '../extension';
 import { readLocalPrefix } from './source-push';
 import { contentFormatMismatch } from '../util/contentFormat';
 import { IMAGE_HEADER_PROBE_BYTES } from '../util/imageFormatSniffer';
+import { readRememberedLayouts, type RememberedLayout } from '../../shared/raw-layout';
+
+const RAW_LAYOUTS_STORAGE_KEY = 'rawLayouts';
 
 // Stored position state for cross-webview paste position feature
 export interface CopiedPositionState {
@@ -67,6 +70,7 @@ export class ImagePreviewManager implements vscode.CustomReadonlyEditorProvider,
 		private readonly histogramStatusBarEntry: HistogramStatusBarEntry,
 		private readonly colorPickerModeStatusBarEntry: ColorPickerModeStatusBarEntry,
 		private readonly extensionVersion: string,
+		private readonly storage: vscode.Memento,
 	) {
 		// Listen for active editor changes to hide status bar items when switching away
 		// This handles text editors
@@ -105,6 +109,15 @@ export class ImagePreviewManager implements vscode.CustomReadonlyEditorProvider,
 
 	public get settingsManager(): ImageSettingsManager {
 		return this._settingsManager;
+	}
+
+	/** How files without a header were described before, the newest first. */
+	public get rawLayouts(): RememberedLayout[] {
+		return readRememberedLayouts(this.storage.get(RAW_LAYOUTS_STORAGE_KEY));
+	}
+
+	public rememberRawLayouts(layouts: unknown): void {
+		void this.storage.update(RAW_LAYOUTS_STORAGE_KEY, readRememberedLayouts(layouts));
 	}
 
 	public setResourceFormatHint(uri: vscode.Uri, formatHint: string): void {

@@ -13,10 +13,11 @@
 | safetensors / PyTorch (`.pt`, `.pth`) | Yes | Yes | Yes | Yes | Also bfloat16 and integers up to 64 bit; see [tensor files](#safetensors-and-pytorch) |
 | MATLAB (`.mat`) | Yes | Yes | No | Yes | Every numeric variable, also float64 and integers up to 64 bit; see [MATLAB files](#matlab) |
 | NRRD / MetaImage / MRC | Yes | Yes | No | Yes | Scalar, vector and RGB(A) `.nrrd`, `.mha`, `.mrc`, `.mrcs`, `.ccp4`; see [volumes](#nrrd-metaimage-and-mrc) |
+| Raw data without a header (`.raw`, or any file) | Yes | Yes | Yes | Yes | Also float64 and integers up to 64 bit; you enter the size, see [raw data](#raw-data) |
 | FITS / DICOM / NetCDF | Yes | Yes | No | Yes | Numeric HDUs, DICOM series/frames, classic and NetCDF-4 variables, MPAS meshes |
 | CZI | Yes | Yes | No | Yes | Zeiss microscopy; uncompressed/JPEG/LZW/JPEG XR/Zstd/CHUNKED subblocks, Z/C/T plane selection, mosaic tiles |
 | ND2 | Yes | Yes | No | Yes | Nikon microscopy; modern chunk-based files, uncompressed and lossless frames, T/P/Z/C plane selection |
-| LIF / LOF | Yes | Yes | No | Yes | Leica microscopy; multi-series files, Z/T/mosaic plane selection, planar channels |
+| LIF / LOF / XLEF | Yes | Yes | No | Yes | Leica microscopy; multi-series files, LAS X projects, Z/T/mosaic plane selection, planar channels |
 | SDT | No | Yes | No | Yes | uint16/uint32/float64 source histograms; intensity, mean-arrival, and raw time-bin views |
 | HDR | No | No | No | Yes | Radiance RGBE or XYZE (converted to RGB), decoded to float32; all eight scanline orientations |
 | PFM / PHM / PF4 | No | No | Yes | Yes | Portable Float Map: greyscale, RGB or (PF4) RGB with alpha |
@@ -95,6 +96,9 @@ that a writer left out are worked out from the file.
 
 Gray, RGB and multi-band samples keep their stored values. Palette, YCbCr, CMYK
 and L\*a\*b\* (CIELab, ICCLab and ITULab) images are shown, and read out, as RGB.
+For a palette image the readout also shows the stored number before the colour, as
+in `index 1 (128 000 000)`, so land-cover maps and masks show their class. The
+nodata value of such a file is one of these numbers and hides no colours.
 SGI LogL and LogLuv images decode to luminance and linear RGB in floating point.
 
 Compression: none, LZW, Deflate, PackBits, Zstd, LZMA, LERC (including GDAL's
@@ -117,6 +121,11 @@ Old-style JPEG (compression 6) opens in the forms found in scanner archives: a
 complete JPEG inside the file, a separate header, or bare tables with the image
 in strips. Three-channel pages are read as YCbCr even where the file says RGB,
 as libtiff does.
+
+Some files with ordinary JPEG compression (7) say RGB in their tags although the
+JPEG data states that it is YCbCr, by a JFIF or an Adobe marker. The JPEG data is
+believed then, and the Metadata panel says so under **Colors**. Without such a
+marker the tag decides.
 
 Not decoded: lossless old-style JPEG stored as bare tables, and the legacy
 PixarLog, ThunderScan, NeXT and JBIG codecs. Files using any of these
@@ -194,8 +203,11 @@ Standalone `.jxr`, `.wdp` and `.hdp` files, decoded by the same Rust codec that
 handles JPEG XR inside TIFF ([crates/jpegxr](../crates/jpegxr), a vendored
 translation of Microsoft's JXRLib). Grey and RGB(A) at 8, 16 and 32 bits are
 supported, unsigned or IEEE float (half or single precision), so a
-scene-referred float JPEG XR keeps its range and normalizes like an EXR rather
-than being flattened to 8-bit. Alpha stored as a separate plane in the
+scene-referred float JPEG XR keeps its range rather than being flattened to
+8-bit. A photo with 8 bits per colour opens with its stored colours. An HDR
+picture, such as a Windows screenshot, opens in gamma mode with the brightest
+colour of 99% of its pixels as white (never below 1.0); the pixel readout, the
+histogram and measurements keep the stored values. Alpha stored as a separate plane in the
 container is decoded with the colour samples.
 
 The packed and fixed-point pixel formats are expanded to plain samples: 5:5:5
@@ -256,6 +268,11 @@ it against 65535 would render a perfectly correct decode at a sixteenth
 brightness. The viewer normalizes against 4095 instead, and defaults such files
 to auto-normalize, because reflectance values occupy only the low end of even
 the 12-bit range.
+
+Color files of up to 8 bits open with their stored colors, like a PNG. Gray
+files, files with more than 8 bits, signed ones and files with a fourth
+component that is not transparency, or more than four, open on the range of
+their own values.
 
 Samples of 1 to 20 bits decode, signed or unsigned, and components may differ in
 both. Deeper ones are refused with a message.
@@ -342,8 +359,23 @@ reached. The compressed file itself may have up to 2 GB. An uncompressed `.nii` 
 The Metadata panel lists the volume's shape, voxel size, the directions its axes
 point to (such as LAS), the transform, time step, intensity scaling, intent and
 description. A volume opens on its middle Z slice, because the outer slices of a
-scan are mostly empty. Slices are shown in stored voxel order: the viewer does not reorient
-or resample them. **View** cuts the volume in the two other directions, named
+scan are mostly empty; stepping to a volume or NumPy stack of the same shape stays
+on the slice you were looking at. A NIfTI file whose intent code says that it
+holds labels (1002) opens with the **Labels** colormap unless you chose another
+one; files that do not say so stay gray. Slices are shown in stored voxel order: the viewer does not resample them,
+and turns them only when asked. When the file says how the patient lies, **Turn**
+shows them as brain viewers do, with the front or the top of the head up:
+**Radiological** has the patient's left on the right and sagittal slices facing
+left, **Neurological** is the mirror image. The choice stays
+for the volumes opened after it, layers turn along, and the pixel readout keeps
+naming the stored position; measurements and exports use the turned picture.
+Letters at the edges name the sides of the patient when the file says how they
+lie: **L** left, **R** right, **A** front (anterior), **P** back (posterior),
+**S** top of the head (superior), **I** towards the feet (inferior). On a slice
+tilted by more than about 20° a second letter follows, such as **AS**. They turn
+with the picture, stay on screen when you zoom in, and are left out of exports.
+**Hide Orientation Letters** in the right-click menu turns them off for all files.
+**View** cuts the volume in the two other directions, named
 Axial, Coronal and Sagittal when the file says how the patient lies and by the
 voxel axes (XY, XZ, YZ) otherwise. Those views are stretched on screen to the
 slice distance; exports, readouts and measurements keep one pixel per voxel.
@@ -386,6 +418,28 @@ ones) and otherwise get a **Component** control.
   `.mrc` or `.ccp4` to open them.
 
 Headers whose samples are in a second file (`.nhdr`, `.mhd`) are not supported.
+
+### Raw data
+
+A file that holds only samples cannot say how large its images are, so a small form
+asks: width, height, number type, byte order, values per pixel, and how many bytes to
+skip before the first image. The form starts from what the file's name says
+(`scan_512x512x40_uint16.raw`), from your last answers, or from sizes that use up the
+file exactly, and tells you how many images fit. Several images in one file get a
+slider. A wrong width shows as slanted stripes: choose **Raw Data Layout…** in the
+right-click menu to try other values while the image is on screen.
+
+The answers are remembered. Another file of exactly the same size opens at once with
+the same layout.
+
+- **VS Code:** run **Open Raw Data File…**, or choose **Visualizer → Open as Raw Data**
+  on a `.raw`, `.bin`, `.dat` or `.img` file in the Explorer. VS Code itself does not
+  open `.raw` files in this viewer by default, because many are something else.
+- **Browser version:** open or drop the `.raw` file. Any other file the viewer does not
+  recognise offers **Open as raw data…** below its message.
+
+Packed 10- and 12-bit samples and the raw photos of cameras (`.cr2`, `.nef`, …) are not
+supported.
 
 ### NPY / NPZ
 
@@ -496,7 +550,8 @@ exactly carry no second copy.
   read in parts: only the plane on screen is loaded, which also opens files
   larger than memory. Plane controls show the coordinate of a linear axis, such
   as a frequency, or the Stokes parameter, and the Metadata panel lists the
-  header as written. Images above 130 megapixels, or with a side above 32,767
+  header as written. The pixel readout adds the position as DS9 counts it, from
+  1 at the bottom left, such as `225x179 (FITS 226,221)`. Images above 130 megapixels, or with a side above 32,767
   pixels, open on a reduced overview (every n-th sample) and load the stored
   values as you zoom. Files that are cut short, and `.fz` files with damaged
   tiles, show what can be read with a warning; the missing part stays empty.
@@ -509,7 +564,8 @@ exactly carry no second copy.
   **Open Folder as DICOM Dataset** for extensionless studies; the viewer reads
   headers rather than filenames, searches subfolders (up to 10,000 files),
   groups by series, drops duplicate SOP instances, and orders slices
-  spatially. Series list their description. Images that share a slice
+  spatially. The series with the most slices opens first; the list keeps the order
+  of the scan. Series list their description. Images that share a slice
   position, such as fMRI volumes, diffusion weightings or cardiac phases, get
   a control of their own. Enhanced multi-frame files are ordered the same way
   by what they say about each frame, and the segments of a segmentation are
@@ -520,6 +576,16 @@ exactly carry no second copy.
   slide. Every compression the viewer decodes works in
   folders too. The website offers the same as **More → Open DICOM folder…**
   or drop the folder on the page.
+  Notes, marks and regions kept in overlay planes, including those in unused
+  bits of the pixels, stay hidden until you choose **Show Notes and Marks** in
+  the right-click menu. They lie over the image and change neither values nor
+  exports. Annotations in separate presentation state files are not read.
+  Letters at the edges name the sides of the patient: **R** right, **L** left,
+  **A** front, **P** back, **H** head and **F** feet. They come from the slice's
+  directions or, in radiographs, from the letters in the file; a file with
+  neither, and one of a four-legged animal, shows none.
+  Colour pictures with 8 bits per colour or a colour palette open as they were
+  recorded; gray images, such as CT and MRI, use the automatic range.
   Values are the physical ones: Rescale Slope and Intercept, per frame in
   enhanced multi-frame files, a Modality LUT, or the scaling of a dose grid.
   The pixel readout adds the unit the file states, such as `HU`, `Bq/ml` or
@@ -595,7 +661,13 @@ exactly carry no second copy.
   through the same arithmetic. Scans without a Y axis (xz, xt) show Z or time
   as rows. Series whose data was never written are marked `(empty)`, and one
   the file ends in is marked `(incomplete)`. Single images that LAS X saves on their own
-  (`.lof`) open the same way. Raw lifetime recordings (FLIM) are not shown; the
+  (`.lof`) open the same way. A **LAS X project** opens from its `.xlef` file,
+  which names the images; their pixels are read from the `.lof` or TIFF files
+  beside it when an image is shown. Images whose files are missing are left out
+  with a message, as are images stored as JPEG, PNG or BMP. In the browser, drop the
+  whole project folder. `.xlif` and `.xlcf` files describe one image or one
+  collection of a project and open too where the folder above them can be read.
+  In Python, a project cannot open yet, because a session serves single files. Raw lifetime recordings (FLIM) are not shown; the
   controls name them. `.lifext` sidecars hold derived data such as histograms
   and are not needed to read pixels.
 
@@ -623,8 +695,8 @@ exactly carry no second copy.
   scroll into view, each with its own contrast. Click one to show it.
 
 - **CZI** — Zeiss microscopy (ZISRAW). Each plane is stored as its own
-  subblock, so the overlay gives one slider per non-spatial axis (Z, C, T, ...)
-  and mosaic tiles are assembled into the full frame. Arrow keys step through Z
+  subblock, so the overlay gives one slider per non-spatial axis (Z, C, T,
+  Scene, Phase, ...; the tooltip names the letter ZEN uses) and mosaic tiles are assembled into the full frame. Arrow keys step through Z
   and `[` / `]` through channels, as for a dataset. Channel sliders are
   labelled with the dye name from the embedded metadata, scenes with their
   names, and pixel scaling is reported in micrometres. A plane that was never
@@ -640,9 +712,17 @@ exactly carry no second copy.
   LZ4 chunks plus the optional 16-bit hi-lo preprocessing.
   Only the file's directory and the subblocks a view needs are read, so a
   plane of a large stack opens without reading the whole file. Mosaics above
-  50 megapixels open at the stored pyramid level that fits the window and
+  50 megapixels of grey or 16.7 of colour (200 MB decoded) open at the stored pyramid level that fits the window and
   load finer levels for the visible region while zooming, like large TIFF
-  pyramids; a mosaic without stored levels is reduced from its tiles.
+  pyramids; a mosaic without stored levels is reduced from its tiles. Up to 50
+  megapixels, pointing at a pixel reads its exact value from the file.
+
+  A 9 to 15-bit camera whose file states its bit depth (CZI, ND2, LIF) uses
+  that range in gamma mode, 0 to 4095 for 12 bits, unless a sample is above it.
+  Colour pictures with 8 bits per colour in these files open with their stored
+  colours; gray and 16-bit ones use the automatic range.
+  The range set in ZEN when a CZI was saved is offered as **Saved in ZEN** beside
+  the automatic one, for each channel; it stays the same from slice to slice.
 
 - **SDT** — Becker & Hickl FLIM/TCSPC measurements. Each spatial pixel stores
   a photon-arrival histogram rather than one intensity. The `Mode` control
@@ -653,7 +733,7 @@ exactly carry no second copy.
   are drawn as one row per curve. Uncompressed, ZIP- and LZ4-compressed blocks
   are supported. Pixels without photons have no mean arrival time (NaN).
   Mean arrival is an exploratory visualization, not a fitted fluorescence
-  lifetime. **Decay Curve…** in the right-click menu plots the photons over
+  lifetime. **Show Decay Curve** in the right-click menu plots the photons over
   time of the pixel under the pointer, beside those of the selected ROIs or the
   whole image, each scaled to its own peak. A click in the plot shows the image
   at that time, and **Copy** puts the counts on the clipboard as CSV.
@@ -669,7 +749,8 @@ convention; programs disagree on what the size of the scale means, so the
 stored values are shown and a scale other than 1 is named in the metadata. The
 NetPBM family supports both binary and ASCII variants. PAM (`P7`) reads 1 to 4
 samples per pixel, 8- or 16-bit: greyscale, greyscale with alpha, RGB, RGBA and
-CMYK (shown as RGB). Its `BLACKANDWHITE` maps keep 1 as white, unlike PBM.
+CMYK (shown as RGB); of a file with more, the **Band** control shows one at a
+time. Its `BLACKANDWHITE` maps keep 1 as white, unlike PBM.
 
 A file that is cut off, or still being written, shows the rows it has. The
 viewer says how many are missing; they are NaN in HDR and PFM, 0 in the integer

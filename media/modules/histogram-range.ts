@@ -120,7 +120,7 @@ export class HistogramRange {
 		const integer = !options.isFloat;
 		if (!ownValues || settings.rgbAs24BitGrayscale || (settings.normalizedFloatMode && integer)) { return null; }
 		if (mode === 'gamma' && !NormalizationHelper.isIdentityTransformation(settings)) { return null; }
-		const typeMin = options.typeMin ?? 0, typeMax = options.typeMax ?? (integer ? 255 : 1);
+		const typeMin = options.typeMin ?? 0, typeMax = (mode === 'gamma' && options.gammaMax) || (options.typeMax ?? (integer ? 255 : 1));
 		const range = NormalizationHelper.getNormalizationRange(settings, options.stats, typeMax, !integer, typeMin);
 		if (!(range.min < range.max) || !Number.isFinite(range.max - range.min)) { return null; }
 		// All 256 values of a byte image fit the plot one by one.

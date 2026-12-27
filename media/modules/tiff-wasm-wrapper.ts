@@ -6,7 +6,7 @@ import { recoverAfterFailure } from './wasm-recovery.js';
 import { parseAllTagsJson, TagEntry } from './tiff-tag-utils.js';
 import type { IncompleteImage } from './incomplete-image.js';
 import { requireSampleCount } from './sample-count.js';
-import { takeTiffExactSamples, type TiffExactSamples } from './tiff-format-utils.js';
+import { takeTiffExactSamples, takeTiffPageNotes, type TiffExactSamples, type TiffPageNotes } from './tiff-format-utils.js';
 // Imported STATICALLY, exactly as media/decode-worker.ts does it, so esbuild
 // inlines the wasm-pack glue into the bundle. That matters for how the glue
 // finds its .wasm payload: it contains
@@ -131,7 +131,7 @@ export function getWasmModuleSync(): any {
     return wasmModule;
 }
 
-export interface TiffDecodeResult {
+export interface TiffDecodeResult extends TiffPageNotes {
 	pageIndex: number;
 	pageCount: number;
     width: number;
@@ -294,6 +294,7 @@ export class TiffWasmProcessor {
             directDecode: result.direct_decode,
 			data,
 			...(exactData ? { exactData } : {}),
+			...takeTiffPageNotes(result),
 			...(result.incomplete_json ? { incomplete: JSON.parse(result.incomplete_json) } : {}),
             min: result.min_value,
             max: result.max_value,

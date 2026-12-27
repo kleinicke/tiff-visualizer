@@ -79,6 +79,8 @@ export const FORMATS: readonly FormatEntry[] = [
 	{ kind: 'npy', label: 'safetensors', extensions: ['safetensors'], volume: true },
 	{ kind: 'npy', label: 'PyTorch', extensions: ['pt', 'pth'], volume: true },
 	{ kind: 'npy', label: 'MATLAB', extensions: ['mat'], volume: true },
+	// Samples without a header: the user says how they are laid out (raw-files.ts).
+	{ kind: 'npy', label: 'Raw data', extensions: ['raw'], volume: true },
 	{ kind: 'hdr', label: 'Radiance HDR', extensions: ['hdr'] },
 	{ kind: 'sgi', label: 'SGI RGB', extensions: ['rgb', 'rgba', 'sgi', 'bw'] },
 	{ kind: 'tga', label: 'TGA', extensions: ['tga', 'icb', 'vda'] },
@@ -95,7 +97,7 @@ export const FORMATS: readonly FormatEntry[] = [
 	{ kind: 'netcdf', label: 'NetCDF', extensions: ['nc', 'nc4', 'cdf'] },
 	{ kind: 'czi', label: 'Zeiss CZI', extensions: ['czi'] },
 	{ kind: 'nd2', label: 'Nikon ND2', extensions: ['nd2'] },
-	{ kind: 'lif', label: 'Leica LIF', extensions: ['lif', 'lof'] },
+	{ kind: 'lif', label: 'Leica LIF', extensions: ['lif', 'lof', 'xlef', 'xlcf', 'xlif'] },
 	{ kind: 'sdt', label: 'Becker & Hickl SDT', extensions: ['sdt'] },
 	{ kind: 'layered', label: 'OpenRaster', extensions: ['ora'], layeredFormat: 'ora' },
 	{ kind: 'layered', label: 'Krita', extensions: ['kra', 'krz'], layeredFormat: 'kra' },
@@ -159,6 +161,14 @@ export function isImageFileName(name: string): boolean {
 	return !!gzippedFormat(name) || BY_EXTENSION.has(extensionOf(name));
 }
 
+/** Formats known by two to four small numbers, which also begin ordinary raw samples. */
+const WEAK_SIGNATURES: ReadonlySet<string> = new Set(['bmp', 'ico', 'jxl', 'rgb']);
+
+/** Whether a file found in a folder is taken along. Raw data is not: it has to be described first, and cameras put `.raw` beside their pictures. */
+export function isFolderImage(name: string): boolean {
+	return isImageFileName(name) && BY_EXTENSION.get(extensionOf(name))?.label !== 'Raw data';
+}
+
 /** Extension of `path` without the dot, lower-cased; '' when there is none. */
 export function extensionOf(path: string): string {
 	// URI queries carry Git revisions (or URL tokens), never file extensions.
@@ -192,7 +202,7 @@ export function resolveFormat(path: string, formatHint?: string): FormatEntry | 
 		// kind (`tiff` or `dicom`) and remain valid.
 		const hinted = BY_EXTENSION.get(normalizedHint)
 			|| FORMATS.find(entry => entry.kind === normalizedHint);
-		if (hinted) { return hinted; }
+		if (hinted && !(WEAK_SIGNATURES.has(normalizedHint) && extensionOf(path) === 'raw')) { return hinted; }
 	}
 	const pathname = path.split(/[?#]/, 1)[0].toLowerCase();
 	const gzipped = gzippedFormat(pathname);

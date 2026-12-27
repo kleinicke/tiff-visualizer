@@ -18,7 +18,7 @@
 
 import { gunzipNative } from './modules/gunzip.js';
 import { scalarRange } from './modules/scalar-range.js';
-import { takeTiffExactSamples, tiffFormatTypeFor } from './modules/tiff-format-utils.js';
+import { takeTiffExactSamples, takeTiffPageNotes, tiffFormatTypeFor } from './modules/tiff-format-utils.js';
 import { isPackedTiffRgb, nativeTiffRaster } from './modules/native-tiff.js';
 import { tiffMetadataBytes } from './modules/tiff-stream-prefix.js';
 import { planHdr } from './modules/hdr-plan.js';
@@ -338,6 +338,7 @@ function decodeTiffWasm(buffer: ArrayBuffer, pageIndex = 0, levelHint?: TiffLeve
 		directDecode: result.direct_decode,
 		data,
 		...(exactData ? { exactData } : {}),
+		...takeTiffPageNotes(result),
 		...(result.incomplete_json ? { incomplete: JSON.parse(result.incomplete_json) } : {}),
 		rasters,
 		min: result.min_value,
@@ -621,9 +622,9 @@ async function decodePfm(buffer: ArrayBuffer) {
 	return decodePfmWithWasm(decode_pfm_display_fast, buffer, 'worker');
 }
 
-async function decodePpm(buffer: ArrayBuffer) {
+async function decodePpm(buffer: ArrayBuffer, options: { band?: number }) {
 	await requireWasm('NetPBM');
-	return decodePpmWithWasm(decode_ppm_display_fast, buffer, 'worker');
+	return decodePpmWithWasm(decode_ppm_display_fast, buffer, 'worker', options);
 }
 
 async function decodeNpy(buffer: ArrayBuffer) {
@@ -939,7 +940,7 @@ async function decodeFormat(format: string, buffer: ArrayBuffer, options: Record
 					numpyDataset?.decoder.free();
 					numpyDataset = null;
 					if (options.volumeFormat && !isTensorFormat(options.volumeFormat)) {
-						const volume = openVolume(buffer, options.sourceCacheKey);
+						const volume = openVolume(buffer, options.sourceCacheKey, options.rawLayout);
 						numpyDataset = { key: options.sourceCacheKey, decoder: volume };
 						unpackBetweenRequests(numpyDataset, volume);
 					} else {
@@ -963,7 +964,7 @@ async function decodeFormat(format: string, buffer: ArrayBuffer, options: Record
 		case 'pfm':
 			return decodePfm(buffer);
 		case 'ppm':
-			return decodePpm(buffer);
+			return decodePpm(buffer, options);
 		case 'png16':
 			return decodePng16(buffer);
 		case 'hdr':
@@ -1084,8 +1085,8 @@ let damagedVolume = '';
 /** About 25 ms of work, the longest a request waits for it. */
 const UNPACK_STEP_BYTES = 4 * 1024 * 1024;
 
-function openVolume(buffer: ArrayBuffer, key: string): VolumeDataset {
-	const volume = new VolumeDataset(new Uint8Array(buffer));
+function openVolume(buffer: ArrayBuffer, key: string, rawLayout?: object): VolumeDataset {
+	const volume = new VolumeDataset(new Uint8Array(buffer), rawLayout && JSON.stringify({ rawLayout }));
 	if (key === damagedVolume) {
 		// The damage is behind the first planes: look there before showing them.
 		try {

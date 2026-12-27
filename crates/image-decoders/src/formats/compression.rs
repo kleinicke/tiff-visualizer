@@ -293,7 +293,7 @@ fn copy_wide(out: &mut [u8], src: usize, dst: usize, len: usize) {
 /// (a 32 KiB window plus repeated `Vec` growth). What it does not take goes
 /// through flate2, which stops at `expected_len`: a stream may lack its end, but
 /// a damaged one must not expand without bound. A wrong checksum is final.
-#[cfg(any(feature = "tiff", feature = "npy"))]
+#[cfg(any(feature = "tiff", feature = "npy", feature = "psd"))]
 pub(crate) fn inflate_zlib(
     block: &[u8],
     expected_len: usize,
