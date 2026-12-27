@@ -139,6 +139,15 @@ export class DecodedArray {
         }
     }
     /**
+     * Hands f32 samples over as the u8 or u16 the file stores when every
+     * value allows it; changes `sample_kind`, so call it before reading that.
+     * @returns {boolean}
+     */
+    narrow_integers() {
+        const ret = wasm.decodedarray_narrow_integers(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
      * @returns {number}
      */
     get non_finite_count() {
@@ -198,24 +207,20 @@ export class DecodedArray {
      */
     take_data_as_u16() {
         const ret = wasm.decodedarray_take_data_as_u16(this.__wbg_ptr);
-        if (ret[3]) {
-            throw takeFromExternrefTable0(ret[2]);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
         }
-        var v1 = getArrayU16FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free(ret[0], ret[1] * 2, 2);
-        return v1;
+        return takeFromExternrefTable0(ret[0]);
     }
     /**
      * @returns {Uint8Array}
      */
     take_data_as_u8() {
         const ret = wasm.decodedarray_take_data_as_u8(this.__wbg_ptr);
-        if (ret[3]) {
-            throw takeFromExternrefTable0(ret[2]);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
         }
-        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
-        return v1;
+        return takeFromExternrefTable0(ret[0]);
     }
     /**
      * The full-precision samples, laid out as the carrier; empty when the
@@ -5551,6 +5556,49 @@ export function demosaic(data, width, height, pattern, algorithm, offset_x, offs
 }
 
 /**
+ * One value of the `dicom_tags` listing in full, by row index.
+ * @param {Uint8Array | number[]} data
+ * @param {number} index
+ * @returns {string}
+ */
+export function dicom_tag_value(data, index) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const val2 = +index;
+        const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.dicom_tag_value(ptr0, len0, val2);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * Every data element of a DICOM file as JSON, for the Metadata panel. Runs
+ * only when the panel asks; see `formats/dicom_tags.rs` for the shape.
+ * @param {Uint8Array | number[]} data
+ * @returns {string}
+ */
+export function dicom_tags(data) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.dicom_tags(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
  * SQUARED Euclidean distance from each set pixel to the nearest background
  * pixel — the same convention the TypeScript used, so callers that compare
  * against a squared radius keep working unchanged.
@@ -5743,6 +5791,31 @@ export function hdr_scanline_plan(data) {
         throw takeFromExternrefTable0(ret[1]);
     }
     return HdrScanlinePlanJs.__wrap(ret[0]);
+}
+
+/**
+ * @param {Uint8Array | number[]} data
+ * @returns {string}
+ */
+export function heic_plan(data) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.heic_plan(ptr0, len0);
+        var ptr2 = ret[0];
+        var len2 = ret[1];
+        if (ret[3]) {
+            ptr2 = 0; len2 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred3_0 = ptr2;
+        deferred3_1 = len2;
+        return getStringFromWasm0(ptr2, len2);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
 }
 
 /**
@@ -6237,6 +6310,14 @@ function __wbg_get_imports() {
         },
         __wbg_new_bb74001155cb8ca8: function() {
             const ret = new Error();
+            return ret;
+        },
+        __wbg_new_from_slice_1ed4a41a79189233: function(arg0, arg1) {
+            const ret = new Uint16Array(getArrayU16FromWasm0(arg0, arg1));
+            return ret;
+        },
+        __wbg_new_from_slice_b8daf545a41c6aa0: function(arg0, arg1) {
+            const ret = new Uint8Array(getArrayU8FromWasm0(arg0, arg1));
             return ret;
         },
         __wbg_now_463ac581d2fc7ea3: function() {

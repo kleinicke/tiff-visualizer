@@ -21,6 +21,7 @@
 | SGI RGB (`.rgb`, `.rgba`, `.sgi`, `.bw`) | Yes | Yes | No | No | Uncompressed and RLE; grayscale, grayscale-alpha, RGB and RGBA. Obsolete colormap modes are unsupported. |
 | PNG | Yes | Yes | No | No | Palette PNGs become 8-bit RGB, or RGBA with a `tRNS` chunk |
 | JPEG / WebP / AVIF / BMP / ICO / TGA | Yes | No | No | No | Decoded as 8-bit |
+| HEIC (`.heic`, `.heif`, `.hif`) | Yes | No | No | No | Needs an HEVC decoder on the computer; see [HEIC](#heic) |
 | Lossless JPEG (`.jpg`, grey or colour) | Yes | Yes | No | No | Decoded in Rust at its own precision (2-16 bit), as is 12-bit lossy JPEG (4:4:4, 4:2:2, 4:4:0 or 4:2:0); arithmetic-coded, hierarchical and 12-bit progressive JPEG report an error instead of a blank image |
 | JPEG XL (`.jxl`) | Yes | Yes | No | Yes | Decoded in Rust; 8/16-bit and float, greyscale or RGB(A) |
 | ORA / KRA / PSD / PSB / XCF / Affinity | Yes | PSD/PSB | No | PSD/PSB | Previews, and layer composition where supported — see [layers](./layers.md) |
@@ -29,7 +30,7 @@ File extensions registered by the extension:
 `tif tiff tf2 tf8 btf geotiff exr pfm npy npz nii nii.gz ppm pgm pbm pam hdr tga rgb rgba sgi bw jxl jxr wdp hdp
 jp2 jpf jpx j2k j2c jpc fits fit fts fz dcm dicom nc cdf czi nd2 lif sdt ora
 kra psd psb xcf afphoto af` open automatically, as do
-`png jpeg jpg bmp ico webp avif`. If another extension or an earlier choice
+`png jpeg jpg bmp ico webp avif heic heif hif`. If another extension or an earlier choice
 already owns one of these types, use **Open With… → Configure default editor →
 Scientific Image Visualizer** (see [Getting started](./getting-started.md)).
 
@@ -52,6 +53,27 @@ unavailable.
 
 ## Format notes
 
+### HEIC
+
+HEIC photos hold HEVC-compressed pictures. HEVC is patent-licensed, so the
+viewer includes no decoder for it. It reads the container itself (tiles, crop,
+rotation, mirroring, colour, transparency) and gives the compressed tiles to a
+decoder the computer already has:
+
+1. The browser engine's, through WebCodecs. It uses the operating system or the
+   graphics card. Chrome reports HEVC support on Macs; Windows may need "HEVC
+   Video Extensions" from the Microsoft Store, and Linux needs a graphics card
+   and driver with HEVC support. VS Code's own engine reported none on macOS
+   (VS Code 1.151), although the same Mac's Chrome did.
+2. In VS Code with the extension running on a Mac, the `sips` tool of macOS.
+   This is what opens HEIC there today. On Windows and Linux there is no such
+   fallback yet.
+
+If neither works, the viewer says so. Pictures are shown as 8-bit sRGB, like a
+JPEG in the browser; 10-bit photos lose their extra precision. HEIF files with
+AV1 or JPEG data, HDR gain maps, depth maps and further pictures in the file
+are not shown.
+
 ### TIFF and OME-TIFF
 
 Decoded by a Rust/WebAssembly decoder built on
@@ -69,7 +91,8 @@ Aperio 33003/33004/33005 codes slide scanners write), JPEG XR (34934, and the
 Huffman fax (stripped or tiled). Every one of these is decoded in pure Rust, so they
 work the same in VS Code Web as on the desktop. LERC is lossy when it was
 written that way; the decoder reproduces the reconstruction its own encoder
-defines, and pixels a LERC blob marks invalid read as zero. JPEG 2000 decodes
+defines. Pixels a LERC blob marks invalid read as NaN in float rasters, as
+libtiff and GDAL do, and as zero in integer ones. JPEG 2000 decodes
 at its native bit depth, so a 16-bit image stays 16-bit.
 
 JPEG 2000, JPEG XR, LERC, LZMA and WebP are decoded by a second WebAssembly
@@ -82,6 +105,8 @@ report the codec by name rather than failing silently.
 
 Multi-page files are navigable with `[` and `]`. OME-TIFF adds semantic
 dimensions and multi-file datasets — see [datasets](./datasets.md).
+A plane that the file set does not hold is marked as not available, and the
+channel composite leaves it out and says so.
 ImageJ TIFF hyperstacks also expose separate channel (C), slice (Z), and time
 (T) controls when their declared dimensions match the stored pages.
 
@@ -171,6 +196,10 @@ pair cannot express rotation. GTRasterTypeGeoKey is honoured: PixelIsArea
 anchors coordinates at a pixel's corner and so reads out its centre half a
 pixel in, while PixelIsPoint is already a centre and is taken as-is.
 
+Large files open at a stored overview, which carries none of these tags when
+GDAL wrote it. The placement, band scales, units and names are then taken from
+the full-resolution page, and positions are always those of the full image.
+
 Two deliberate limits. A file with multiple tiepoints and no scale describes a
 GCP warp rather than an affine placement, and that is declined rather than
 approximated by its first point. And projected coordinates are NOT converted to
@@ -207,7 +236,9 @@ outside specialist medical data.
 
 Half and full float, grayscale, RGB and RGBA, scanline or tiled, with any of
 the classic compressions (none, RLE, ZIP, ZIPS, PIZ, PXR24, B44, B44A, DWAA,
-DWAB). A file opens on its RGB(A) group; a file with only an alpha channel
+DWAB). A file opens on its RGB(A) group, always from a single layer: the
+channels without a layer name first, then a layer called `Combined`, `Beauty`,
+`rgba`, `main` or `C`, then the first complete one. A file with only an alpha channel
 or with custom channel names (render AOVs) opens on its first channel as
 grayscale. When a file holds more than that, a **Channels** selector in the
 navigation overlay lists everything else: the `Z` of an RGBA+Z render, each
@@ -236,9 +267,9 @@ but cannot be decoded yet. EXR stores rows bottom-up, so the
 viewer flips the Y axis on load; the pixel coordinates you see are ordinary
 top-left-origin image coordinates.
 
-Because EXR is scene-referred, the default is gamma mode with a 0–1 range rather
-than auto-normalization. Values above 1 are real, not errors — use the histogram
-and the normalization range to explore them.
+EXR opens auto-normalized: the image's own minimum and maximum fill the display
+range. Values above 1 are real, not errors. For a fixed 0–1 range with gamma and
+exposure, click the range in the status bar and choose **Gamma/Brightness Mode**.
 
 ### NIfTI-1 and NIfTI-2
 
@@ -344,17 +375,18 @@ exactly carry no second copy.
   dimensions and attributes map onto the classic model, so selection,
   masking, scaling and planes behave the same; variables in groups are listed
   as `group/name`. Plain HDF5 files without NetCDF conventions open too, with
-  `phony_dim_N` dimensions as netCDF-C names them. Only the variable shown is
+  `phony_dim_N` dimensions as netCDF-C names them. Only the plane shown is
   decompressed. The reader ships in the separately loaded codec module, so a
   classic file never downloads it. HDF5 2.0's new chunk layout (version 5),
   compound, string and enum variables are not read.
 - **ND2** — Nikon microscopy. Pixels live in one chunk per acquired frame,
   addressed by a flat sequence index; the multi-dimensional shape is
-  reconstructed from the experiment loop descriptors, so a time series over
-  stage positions presents as separate `T` and `P` sliders. Where a loop is
-  present in the data but absent from the header, the leftover factor of the
-  frame count is recovered as an extra innermost axis rather than collapsing
-  the file into an undifferentiated list of frames. An 8-bit three-component
+  reconstructed from the experiment loop descriptors, inner loops included, so
+  a time series over stage positions with a Z stack presents as separate `T`,
+  `P` and `Z` sliders, and channels carry their dye or filter names. Where a
+  loop is present in the data but absent from the header, the leftover factor
+  of the frame count is recovered as an extra innermost `Frame` axis rather
+  than collapsing the file into an undifferentiated list of frames. An 8-bit three-component
   frame is treated as a colour image; other multi-component frames are
   fluorescence channels and are shown one at a time behind a `C` selector.
 

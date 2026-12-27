@@ -31,7 +31,10 @@ declare module '*/wasm/tiff-wasm.js' {
     export const decode_sgi_fast: any;
     export const decode_tga_rgba: any;
     export const decode_sdt_fast: any;
+    export function heic_plan(data: Uint8Array): string;
     export const decode_dicom_fast: any;
+    export const dicom_tags: any;
+    export const dicom_tag_value: any;
     export const label_components_fast: any;
     export const subtract_background_fast: any;
     export const gaussian_blur_fast: any;
@@ -146,6 +149,8 @@ declare module '*/wasm/codec-wasm.js' {
     export const decode_tiff_fast: any;
     export const decode_tiff_page: any;
     export const decode_tiff_page_fast: any;
+    export const decode_tiff_preview: any;
+    export const tiff_preview_reduction: any;
     export const tiff_page_count: any;
     export const tiff_page_directory: any;
 	export const remote_tiff_header: any;

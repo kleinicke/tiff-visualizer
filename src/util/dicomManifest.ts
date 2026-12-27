@@ -1,4 +1,4 @@
-import type { DatasetManifest, DatasetPlane, DatasetSeries } from '../imagePreview/datasetTypes';
+import type { DatasetManifest, DatasetPlane, DatasetSeries } from '../../shared/dataset';
 
 interface ElementLocation { offset: number; length: number; vr: string; }
 

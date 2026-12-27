@@ -32,6 +32,17 @@ export interface TagEntry {
 	name: string;
 	group: string;
 	value: string;
+	/** Displayed tag number, e.g. `(0010,0010)` for DICOM. */
+	id?: string;
+	/** Value representation (DICOM VR). */
+	vr?: string;
+	/** Nesting level in a tree of tags; children follow their parent. */
+	depth?: number;
+	/** `sequence` and `item` rows can be expanded. */
+	kind?: 'element' | 'sequence' | 'item';
+	private?: boolean;
+	/** `value` is shortened; `loadFull` reads the whole value. */
+	loadFull?: () => Promise<string>;
 }
 
 export function parseAllTagsJson(json: string | undefined | null): TagEntry[] {
@@ -129,21 +140,38 @@ function stringifyTagValue(value: any): string {
 	return String(value);
 }
 
+/** Tags GDAL stores only on the full-resolution page, by geotiff.js name. */
+const FULL_RESOLUTION_TAG_NAMES = new Set(['ModelPixelScale', 'ModelTiepoint', 'ModelTransformation', 'GeoKeyDirectory', 'GeoDoubleParams', 'GeoAsciiParams', 'GDAL_METADATA']);
+/** Also taken from there, unless the level carries its own. */
+const INHERITED_TAG_NAMES = new Set(['ImageDescription', 'GDAL_NODATA']);
+
 /**
  * Enumerate every tag geotiff.js has already parsed for an image, generically
  * (no curated subset) — used only on the geotiff.js compatibility fallback
  * path, since the Rust/WASM decoder path has its own raw-IFD walk.
  * @param image - geotiff.js GeoTIFFImage instance
+ *
+ * For a pyramid level, `fullImage` is the page it reduces. Its placement and
+ * band metadata apply to the level too, as in Rust's `extract_page_tags_json`.
  */
-export function buildTagsFromGeotiffImage(image: any): TagEntry[] {
+export function buildTagsFromGeotiffImage(image: any, fullImage: any = image): TagEntry[] {
 	const out: TagEntry[] = [];
-	const fileDirectory = image?.fileDirectory || {};
+	let fileDirectory = image?.fileDirectory || {};
+	if (fullImage && fullImage !== image) {
+		const full = fullImage.fileDirectory || {};
+		const pick = (from: any, keep: (name: string) => boolean) => Object.fromEntries(Object.entries(from).filter(([name]) => keep(name)));
+		fileDirectory = {
+			...pick(full, name => INHERITED_TAG_NAMES.has(name)),
+			...pick(fileDirectory, name => !FULL_RESOLUTION_TAG_NAMES.has(name)),
+			...pick(full, name => FULL_RESOLUTION_TAG_NAMES.has(name)),
+		};
+	}
 	for (const [name, rawValue] of Object.entries(fileDirectory)) {
 		out.push({ tag: null, name, group: 'TIFF', value: stringifyTagValue(rawValue) });
 	}
 	// geotiff.js resolves the GeoKeyDirectory into a plain object when present.
 	let geoKeys = null;
-	try { geoKeys = typeof image?.getGeoKeys === 'function' ? image.getGeoKeys() : image?.geoKeys; } catch { /* not a GeoTIFF */ }
+	try { geoKeys = typeof fullImage?.getGeoKeys === 'function' ? fullImage.getGeoKeys() : fullImage?.geoKeys; } catch { /* not a GeoTIFF */ }
 	if (geoKeys && typeof geoKeys === 'object') {
 		for (const [name, rawValue] of Object.entries(geoKeys)) {
 			out.push({ tag: null, name, group: 'GeoKeys', value: stringifyTagValue(rawValue) });

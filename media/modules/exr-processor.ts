@@ -1,3 +1,4 @@
+import { paddedSampleText } from './number-text.js';
 import { imageRaster, retainedBytes, type ActiveImage, type DecodedSnapshot } from './active-image.js';
 "use strict";
 import { NormalizationHelper, ImageRenderer, ImageStatsCalculator } from './normalization-helper.js';
@@ -87,7 +88,7 @@ export class ExrProcessor {
       return { stats: this._cachedStats, histogram: this._lastRenderHistogram, raster: imageRaster(this.rawExrData, { isFloat: true, typeMax: 1, sourceNumericType: this.rawExrData?.type === 1016 ? 'float16' : 'float32' }),
           readPixel: (x, y) => {
               const values = this.getPixelValue(x, y);
-              return values ? Array.from(values, (v: number, i) => `${i === 3 && values.length === 4 ? 'α:' : ''}${v.toFixed(6)}`).join(' ') : '';
+              return values ? Array.from(values, (v: number, i) => `${i === 3 && values.length === 4 ? 'α:' : ''}${paddedSampleText(v)}`).join(' ') : '';
           }, pixelDisplay: 'float', impliedAlpha: this.rawExrData?.impliedAlpha ? 1 : undefined };
   }
 
@@ -226,8 +227,8 @@ export class ExrProcessor {
 						if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
 					}
 					// HTJ2K files (OpenEXR 3.4+) need the codec module's JPEG 2000
-					// decoder; the core reports that and they decode on the main
-					// thread with the same Rust EXR reader.
+					// decoder; the worker asks for it and uses the same Rust EXR
+					// reader. The main thread does so only if that fails.
 					exrResult = await DecodeWorkerClient.decodeWithFallback(
 						this.decodeWorker, 'exr', buffer, src, loadSignal,
 						async (b, localOptions) => localOptions?.externalCodec

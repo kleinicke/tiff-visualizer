@@ -3,7 +3,7 @@
 # requires-python = ">=3.10"
 # dependencies = ["numpy", "netCDF4"]
 # ///
-"""Regenerate the small NetCDF-4/HDF5 conformance fixture.
+"""Regenerate the small NetCDF-4/HDF5 conformance fixtures.
 
 `synthetic-temperature-nc4.nc` holds a deflated, shuffled
 `temperature(time, latitude, longitude)` float field with a `_FillValue`
@@ -16,6 +16,20 @@ from pathlib import Path
 
 import netCDF4
 import numpy as np
+
+
+def make_stack(out: Path) -> None:
+    """Four-dimensional variables whose chunks cut across every axis, one of
+    them shorter than the record dimension. Each sample is its own coordinates
+    `1000 t + 100 z + 10 y + x`, so a plane read from the wrong place shows."""
+    t, z, y, x = np.indices((5, 3, 7, 9), dtype=np.int32)
+    values = 1000 * t + 100 * z + 10 * y + x
+    with netCDF4.Dataset(out, "w", format="NETCDF4") as ds:
+        for name, size in (("time", None), ("level", 3), ("y", 7), ("x", 9)):
+            ds.createDimension(name, size)
+        axes = ("time", "level", "y", "x")
+        ds.createVariable("across", "i2", axes, zlib=True, chunksizes=(2, 2, 4, 5))[:] = values
+        ds.createVariable("short", "f4", axes, zlib=True, chunksizes=(3, 1, 7, 9), fill_value=-1.0)[:2] = values[:2]
 
 
 def main() -> None:
@@ -44,6 +58,7 @@ def main() -> None:
         g.createDimension("rows", 3)
         g.createDimension("cols", 4)
         g.createVariable("elevation", "f8", ("rows", "cols"))[:] = np.arange(12).reshape(3, 4) * 1.25
+    make_stack(out.with_name("synthetic-stack-nc4.nc"))
     with netCDF4.Dataset(out) as ds:
         for name in ["temperature", "pressure"]:
             plane = ds[name][0] if ds[name].ndim == 3 else ds[name][:]

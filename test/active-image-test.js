@@ -15,6 +15,11 @@ async function main() {
   assert.ok(Number.isNaN(layer.data[1]));
   assert.equal(layer.data[2], Infinity);
   assert.equal(imageLayer({ raster: null }, 'streamed', 'url'), null);
+  // Integers shown as float32 join a layer stack as the f32 they stand for.
+  const words = { ...raster, data: new Uint16Array([0, 1, 4095, 65535]), sourceNumericType: 'uint16' };
+  const widened = imageLayer({ raster: words, readPixel: () => '', pixelDisplay: 'float' }, 'source', 'file://source').data;
+  assert.deepEqual(widened, new Float32Array([0, 1, 4095, 65535]));
+  assert.equal(imageLayer({ raster: words, readPixel: () => '', pixelDisplay: 'float' }, 'again', 'file://source').data, widened, 'widened once');
 
   for (const [file, name, extra] of [
     ['pfm', 'PfmProcessor', {}], ['hdr', 'HdrProcessor', {}],

@@ -3,6 +3,10 @@ pub(crate) mod compression;
 pub(crate) mod czi;
 #[cfg(feature = "dicom")]
 pub(crate) mod dicom;
+#[cfg(feature = "dicom")]
+pub(crate) mod dicom_dictionary;
+#[cfg(feature = "dicom")]
+pub(crate) mod dicom_tags;
 #[cfg(feature = "exr")]
 pub(crate) mod exr;
 #[cfg(feature = "exr")]
@@ -23,6 +27,8 @@ pub(crate) mod hdr;
 // feature implying both; ungated so there is exactly one implementation.
 pub(crate) mod external_codec;
 pub(crate) mod half;
+#[cfg(feature = "heif")]
+pub(crate) mod heif;
 #[cfg(feature = "jpeg2000")]
 pub(crate) mod jpeg2000;
 #[cfg(feature = "codec-jpeg2000")]
@@ -42,7 +48,8 @@ pub(crate) mod jpegxr;
     feature = "czi",
     feature = "nd2",
     feature = "lif",
-    feature = "sdt"
+    feature = "sdt",
+    feature = "heif"
 ))]
 pub(crate) mod json_value;
 #[cfg(feature = "jxl")]
@@ -65,7 +72,8 @@ pub(crate) mod ljpeg;
     feature = "czi",
     feature = "nd2",
     feature = "lif",
-    feature = "sdt"
+    feature = "sdt",
+    feature = "heif"
 ))]
 pub(crate) mod metadata;
 #[cfg(feature = "nd2")]

@@ -1,0 +1,12 @@
+/** The colormaps every host offers, in the order its picker lists them. */
+export const COLORMAPS: readonly { value: string; label: string; description: string }[] = [
+	{ value: 'viridis', label: 'Viridis', description: 'Purple-blue-green-yellow perceptually uniform colormap' },
+	{ value: 'plasma', label: 'Plasma', description: 'Purple-pink-orange perceptually uniform colormap' },
+	{ value: 'inferno', label: 'Inferno', description: 'Black-purple-orange-yellow perceptually uniform colormap' },
+	{ value: 'magma', label: 'Magma', description: 'Black-purple-pink-yellow perceptually uniform colormap' },
+	{ value: 'jet', label: 'Jet', description: 'Rainbow colormap (blue-cyan-green-yellow-red)' },
+	{ value: 'hot', label: 'Hot', description: 'Black-red-orange-yellow-white colormap' },
+	{ value: 'cool', label: 'Cool', description: 'Cyan-magenta colormap' },
+	{ value: 'turbo', label: 'Turbo', description: 'Improved rainbow colormap' },
+	{ value: 'gray', label: 'Gray', description: 'Grayscale colormap' },
+];

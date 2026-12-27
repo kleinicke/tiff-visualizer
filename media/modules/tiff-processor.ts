@@ -18,7 +18,7 @@ import { PerfTrace } from './perf-trace.js';
 import { WebGL2FloatRenderer } from './webgl2-float-renderer.js';
 import { parseAllTagsJson, buildTagsFromGeotiffImage, parseGdalNodata, nodataForSamples, parseBitsPerSample, parseExtraSamplesAreAlpha, TagEntry } from './tiff-tag-utils.js';
 import { linkSubIfdOverviews } from './scene/tiff-subifd.js';
-import { chooseOpenLevel, chooseRemoteOpenLevel, levelsForPage, pageOwningIfd, parsePageDirectory, TiffPageEntry } from './tiff-pages.js';
+import { chooseOpenLevel, chooseRemoteOpenLevel, levelsForPage, overviewParent, pageOwningIfd, parsePageDirectory, TiffPageEntry } from './tiff-pages.js';
 import type { TiffLevelHint } from './tiff-pages.js';
 import { applyBandScaling, bandDescription, hasBandScaling, parseGdalMetadata, GdalMetadata } from './gdal-metadata.js';
 import { parseGeoReference, type GeoReference } from './geo-reference.js';
@@ -178,9 +178,23 @@ export class TiffProcessor {
       const ifd = this.rawTiffData?.ifd;
       return { typeMin: ifd && tiffTypeMin(ifd.t339, ifd.t258), nodataValue: this._gdalNodata,
           stats: this._lastStatistics, histogram: this._lastRenderHistogram,
+          display: ifd && { channels: this.selectableBandCount > 1 ? (this.displayRgbBands ? 3 : 1) : ifd.t277 || 1, inverted: this.paintsInverted() },
           planar: this.rawTiffData?.rasters?.length ? this.rawTiffData.rasters : undefined,
           page: this.rawTiffData?.ifd.pageIndex, pageCount: this.rawTiffData?.ifd.pageCount,
           raster: this.imageRaster(), readPixel: (x, y, width, height) => this.getColorAtPixel(x, y, width, height), pixelDisplay: 'tiff' };
+  }
+  /**
+   * WhiteIsZero is a display convention: paint a mirrored copy. A colormap
+   * is a value-to-colour key of its own, so it reads the stored values.
+   * 1-bit pages already decode to display bytes; they report 8 bits, so
+   * ask the file's own BitsPerSample tag.
+   */
+  private paintsInverted(): boolean {
+      if (this.rawTiffData?.ifd?.t262 !== 0) { return false; }
+      const settings = this.settingsManager.settings;
+      return parseBitsPerSample(this._lastAllTags) > 1
+          && (!settings.displayColormap || settings.displayColormap === 'none')
+          && !settings.rgbAs24BitGrayscale;
   }
   private imageRaster(): ActiveImage['raster'] {
       const raw = this.rawTiffData;
@@ -1563,6 +1577,8 @@ export class TiffProcessor {
 			this.pageIndex = pageIndex;
 			const image = await tiff.getImage(pageIndex);
 			const firstImage = pageIndex === 0 ? image : await tiff.getImage(0);
+			const parentIndex = overviewParent(this.pageDirectory, pageIndex);
+			const fullImage = parentIndex === null ? image : await tiff.getImage(parentIndex);
 			loadSignal?.throwIfAborted();
 			const firstDescription = String(firstImage?.fileDirectory?.ImageDescription || '');
 			this._setOmeXml(firstDescription);
@@ -1632,7 +1648,7 @@ export class TiffProcessor {
 				},
 				data: data
 			};
-			this._lastAllTags = buildTagsFromGeotiffImage(image);
+			this._lastAllTags = buildTagsFromGeotiffImage(image, fullImage);
 			this._setOmeXml(findOmeXmlInTags(this._lastAllTags));
 			this.rawTiffData.ome = this.omeMetadata;
 			this._gdalNodata = nodataForSamples(parseGdalNodata(this._lastAllTags), this.rawTiffData?.data);
@@ -1774,6 +1790,8 @@ export class TiffProcessor {
 		const decodeStart = performance.now();
 		const image = await tiff.getImage(pageIndex);
 		const firstImage = pageIndex === 0 ? image : await tiff.getImage(0);
+		const parentIndex = overviewParent(this.pageDirectory, pageIndex);
+		const fullImage = parentIndex === null ? null : await tiff.getImage(parentIndex);
 		signal?.throwIfAborted();
 		this._setOmeXml(String(firstImage?.fileDirectory?.ImageDescription || ''));
 		const width = image.getWidth();
@@ -1817,7 +1835,7 @@ export class TiffProcessor {
 			data,
 			progressiveRemote,
 		};
-		this._lastAllTags = buildTagsFromGeotiffImage(image);
+		this._lastAllTags = buildTagsFromGeotiffImage(image, fullImage || image);
 		this._setOmeXml(findOmeXmlInTags(this._lastAllTags));
 		this.rawTiffData.ome = this.omeMetadata;
 		this._gdalNodata = nodataForSamples(parseGdalNodata(this._lastAllTags), this.rawTiffData?.data);
@@ -1827,9 +1845,10 @@ export class TiffProcessor {
 		// Build the affine from the FULL page. The displayed overview has a
 		// coarser pixel scale, while scene/picker coordinates are full-resolution.
 		try {
-			const origin = firstImage.getOrigin();
-			const resolution = firstImage.getResolution();
-			const keys = firstImage.getGeoKeys?.() || {};
+			const placed = fullImage || firstImage;
+			const origin = placed.getOrigin();
+			const resolution = placed.getResolution();
+			const keys = placed.getGeoKeys?.() || {};
 			const projected = Number(keys.ProjectedCSTypeGeoKey || 0);
 			const geographic = Number(keys.GeographicTypeGeoKey || 0);
 			this.geoReference = {
@@ -2130,15 +2149,8 @@ export class TiffProcessor {
 		const typeMax = currentRgb24Mode ? 0xffffff : tiffTypeMax(renderSampleFormat, bitsPerSample);
 		const floatSamples = showNorm || (isFloat && !tiffNeedsFloatCarrier(renderSampleFormat, bitsPerSample));
 
-		// WhiteIsZero is a display convention: paint a mirrored copy. A colormap
-		// is a value-to-colour key of its own, so it reads the stored values.
-		// 1-bit pages already decode to display bytes; they report 8 bits, so
-		// ask the file's own BitsPerSample tag.
 		let display = { data: interleavedData, settings, stats, nodata: this._gdalNodata };
-		const inverted = this.rawTiffData?.ifd?.t262 === 0
-			&& parseBitsPerSample(this._lastAllTags) > 1
-			&& (!settings.displayColormap || settings.displayColormap === 'none')
-			&& !settings.rgbAs24BitGrayscale;
+		const inverted = this.paintsInverted();
 		if (inverted) {
 			display = mirrorWhiteIsZero({
 				...display, channels, isFloat: showNorm,
