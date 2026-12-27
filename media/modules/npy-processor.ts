@@ -351,8 +351,8 @@ export class NpyProcessor {
 
     private async _decode(src: string, decodeOptions: Record<string, any>, loadSignal?: AbortSignal) {
         const computeStats = NormalizationHelper.needsStats(this.settingsManager.settings);
-        if ((decodeOptions.rawNifti || decodeOptions.rangedNpy) && this.decodeWorker && this._workerCachedSource !== src) {
-            const format = decodeOptions.rawNifti ? 'nifti' : 'npy';
+        if ((decodeOptions.rawVolume || decodeOptions.rangedNpy) && this.decodeWorker && this._workerCachedSource !== src) {
+            const format = decodeOptions.rawVolume ? 'volume' : 'npy';
             const cached = this._rangedFile?.src === src ? this._rangedFile : undefined;
             const before = cached?.bytesRead || 0;
             try {
@@ -393,7 +393,7 @@ export class NpyProcessor {
             throw error;
         }
         if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
-        this._workerCachedSource = parsed.sourceRetained !== false && (parsed.metadata?.arrays || decodeOptions.niftiDataset) ? src : '';
+        this._workerCachedSource = parsed.sourceRetained !== false && (parsed.metadata?.arrays || decodeOptions.volumeFormat) ? src : '';
         return parsed;
     }
 
@@ -402,7 +402,7 @@ export class NpyProcessor {
         this._cachedStats = undefined;
         this._cachedStatsRgb24Mode = false;
         // Once a volume is open slice by slice it is no single matrix.
-        const planeOf = decodeOptions.rawNifti ? (this._rangedFile?.src === src || this._workerCachedSource === src ? null : ciftiScenePlane)
+        const planeOf = decodeOptions.rawVolume ? (this._rangedFile?.src === src || this._workerCachedSource === src ? null : ciftiScenePlane)
             : decodeOptions.rangedNpy ? npyScenePlane : null;
         const scene = planeOf ? await this._openScene(src, planeOf, loadSignal) : null;
         const parsed = scene ? scene.parsed : await this._decode(src, decodeOptions, loadSignal);
@@ -428,7 +428,7 @@ export class NpyProcessor {
         canvas.height = height;
 
         // Send format info BEFORE rendering (for deferred rendering)
-        this._postFormatInfo(scene ? scene.plane.width : width, scene ? scene.plane.height : height, decodeOptions.niftiDataset ? 'NIfTI' : 'NPY/NPZ');
+        this._postFormatInfo(scene ? scene.plane.width : width, scene ? scene.plane.height : height, decodeOptions.volumeFormat || 'NPY/NPZ');
         if (this._isInitialLoad) {
             this._pendingRenderData = { data, width, height };
             // Return placeholder

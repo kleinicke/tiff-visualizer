@@ -1,4 +1,4 @@
-import { resolveFormat } from '../../media/modules/format-registry';
+import { resolveFormat, volumeFormatOf } from '../../media/modules/format-registry';
 import { sniffImageFormat, type DetectedImageFormat } from './imageFormatSniffer';
 
 /**
@@ -12,9 +12,8 @@ export function contentFormatMismatch(path: string, prefix: Uint8Array): Detecte
 	const named = resolveFormat(path);
 	const actual = resolveFormat('', detected.hint);
 	if (!actual) { return null; }
-	const isNifti = /\.nii(?:\.gz)?$/i.test(path);
 	if (named?.kind === actual.kind && named.layeredFormat === actual.layeredFormat
-		&& (actual.kind !== 'npy' || isNifti === (detected.hint === 'nii'))) { return null; }
+		&& (actual.kind !== 'npy' || volumeFormatOf(path) === volumeFormatOf('', detected.hint))) { return null; }
 	// Dual files start as a TIFF and are also valid DICOM: go by their name.
 	if (named?.kind === 'dicom' && String.fromCharCode(...prefix.subarray(128, 132)) === 'DICM') { return null; }
 	return detected;

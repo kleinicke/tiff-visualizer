@@ -57,7 +57,7 @@ import {
 } from './modules/channel-composite.js';
 import { RoiManager } from './modules/measure/roi-manager.js';
 import { RoiOverlay } from './modules/measure/roi-overlay.js';
-import { calibrationFromOme, calibrationFromMicroscopy, calibrationFromDicom, calibrationFromNifti, calibrationFromTagList } from './modules/measure/calibration.js';
+import { calibrationFromOme, calibrationFromMicroscopy, calibrationFromDicom, calibrationFromVolume, calibrationFromTagList } from './modules/measure/calibration.js';
 import { deserializeRoi, parseSidecar, serializeRoi } from './modules/measure/roi-io.js';
 import { toScalarPlane, UNCALIBRATED, type Calibration, type MeasurementSource } from './modules/measure/types.js';
 import type { TagEntry } from './modules/tiff-tag-utils.js';
@@ -93,7 +93,7 @@ import type { LayerExportFormat } from './modules/layer-document-writers.js';
 import { LayeredPreviewProcessor } from './modules/layered-preview-processor.js';
 import { offerPrefetch, offerPushedSource, setPushedSourceChannel, startPrefetch } from './modules/pushed-source.js';
 import type { LayeredDocumentFormat } from './modules/layered-document.js';
-import { isTiffPath, layeredFormatOf, opensUnwrapped, POINT_CLOUD_FORMATS, resolveFormat, undecodableImageMessage, unwrappedPath } from './modules/format-registry.js';
+import { isTiffPath, isVolumeFormat, layeredFormatOf, opensUnwrapped, POINT_CLOUD_FORMATS, resolveFormat, undecodableImageMessage, unwrappedPath } from './modules/format-registry.js';
 import type { GzipSources } from './modules/gzip-source.js';
 import { describeLoadError, emptyFileMessage } from './modules/load-error-message.js';
 import { PyramidScene } from './modules/pyramid-scene.js';
@@ -1117,11 +1117,11 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			: currentLoadFormat === 'ND2' && nd2Processor._lastRaw ? calibrationFromMicroscopy(nd2Processor.metadata, 'nd2')
 				: currentLoadFormat === 'LIF' && lifProcessor._lastRaw ? calibrationFromMicroscopy(lifProcessor.metadata, 'lif')
 					: null;
-		const nifti = npyProcessor._lastRaw && currentLoadFormat === 'NIfTI' ? calibrationFromNifti(npyProcessor.metadata) : null;
+		const volume = npyProcessor._lastRaw && isVolumeFormat(currentLoadFormat) ? calibrationFromVolume(npyProcessor.metadata, currentLoadFormat!) : null;
 		const tiff = currentLoadFormat === 'TIFF';
 		const ome = tiff ? tiffProcessor.rawTiffData?.ome || null : null;
 		const fromTags = tiff ? calibrationFromTagList(tiffProcessor._lastAllTags as TagEntry[] | null) : null;
-		measureCalibration = dicom || microscopy || nifti
+		measureCalibration = dicom || microscopy || volume
 			|| (ome ? calibrationFromOme(ome) : null) || fromTags || { ...UNCALIBRATED };
 		roiOverlay.scheduleRedraw();
 	}
@@ -2781,14 +2781,14 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	}
 
 	async function handleScientificArray(processor: any, src: string, gen: number = navigation.generation, decodeOptions: Record<string, any> = {}) {
-		const label = decodeOptions.niftiDataset ? 'NIfTI' : processor.config.formatLabel;
+		const label = decodeOptions.volumeFormat || processor.config.formatLabel;
 		currentLoadFormat = label;
 		currentLoadDecodeInfo = null;
 		try {
 			const result = await processor.load(src, decodeOptions);
 			if (gen !== navigation.generation) { return; }
-			if (decodeOptions.niftiDataset) {
-				const scale = calibrationFromNifti(processor.metadata);
+			if (decodeOptions.volumeFormat) {
+				const scale = calibrationFromVolume(processor.metadata, decodeOptions.volumeFormat);
 				mouseHandler.setPhysicalPixelSize(scale ? { x: scale.pixelWidth, y: scale.pixelHeight, xUnit: scale.unit, yUnit: scale.unit } : null);
 			}
 			if (!canvasCanHold(result.canvas.width, result.canvas.height)) {
@@ -4916,7 +4916,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		} else if (npyProcessor._lastRaw) {
 			const r = npyProcessor._lastRaw;
 			width = r.width; height = r.height; channels = r.channels || 1;
-			formatLabel = currentLoadFormat === 'NIfTI' ? 'NIfTI' : 'NPY/NPZ';
+			formatLabel = isVolumeFormat(currentLoadFormat) ? currentLoadFormat! : 'NPY/NPZ';
 			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels), 'Dtype': r.dtype || 'n/a', ...arrayFacts(npyProcessor.metadata) };
 			data = r.data;
 		} else if (pfmProcessor._lastRaw) {
@@ -4982,7 +4982,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 					currentLoadFormat === 'PFM' ? pfmProcessor :
 						currentLoadFormat === 'PPM/PGM' ? ppmProcessor :
 							currentLoadFormat === 'PNG/JPEG' ? pngProcessor :
-								currentLoadFormat === 'NPY/NPZ' || currentLoadFormat === 'NIfTI' ? npyProcessor :
+								currentLoadFormat === 'NPY/NPZ' || isVolumeFormat(currentLoadFormat) ? npyProcessor :
 									currentLoadFormat === 'HDR' ? hdrProcessor :
 										currentLoadFormat === 'TGA' ? tgaProcessor :
 											currentLoadFormat === 'JPEG XL' ? jxlProcessor :
@@ -6773,7 +6773,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// say the same thing twice.
 		renderNavOverlay({
 			owner: 'plane',
-			title: currentLoadFormat === 'NIfTI' ? 'NIfTI' : planeNavProcessor?.config.formatLabel || 'Image',
+			title: isVolumeFormat(currentLoadFormat) ? currentLoadFormat! : planeNavProcessor?.config.formatLabel || 'Image',
 			controls: planeControlsFromSelectors(metadata),
 			loading,
 			note: metadata.notice || '',
@@ -7008,7 +7008,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 	/** The array processor showing the current image as a scene, if one is. */
 	function arrayScene(processor?: any): any {
-		const current = currentLoadFormat === 'CZI' ? cziProcessor : currentLoadFormat === 'NPY/NPZ' || currentLoadFormat === 'NIfTI' ? npyProcessor : null;
+		const current = currentLoadFormat === 'CZI' ? cziProcessor : currentLoadFormat === 'NPY/NPZ' || isVolumeFormat(currentLoadFormat) ? npyProcessor : null;
 		return current?.isScene && (!processor || processor === current) ? current : null;
 	}
 
@@ -7827,8 +7827,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			mouseHandler.setGeoReference(tiffProcessor.geoReference);
 			updateTiffPageOverlay();
 		}
-		if (cache.label === 'NIfTI') {
-			const scale = calibrationFromNifti(npyProcessor.metadata);
+		if (isVolumeFormat(cache.label)) {
+			const scale = calibrationFromVolume(npyProcessor.metadata, cache.label);
 			mouseHandler.setPhysicalPixelSize(scale ? { x: scale.pixelWidth, y: scale.pixelHeight, xUnit: scale.unit, yUnit: scale.unit } : null);
 		}
 		if (resolveFormat(resourceUri, formatHint)?.kind === 'tiff') { registerTiffDataset(); }
@@ -8011,11 +8011,11 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		} else if (format?.kind === 'png') {
 			handleImageLoad(pngProcessor, 'PNG/JPEG', uri, gen);
 		} else if (format?.kind === 'npy') {
-			const { niftiDataset, rawNifti } = arrayDecodeOptions(resourceUri, formatHint);
+			const { volumeFormat, rawVolume } = arrayDecodeOptions(resourceUri, formatHint);
 			const rangedNpy = uri === rangedNpyUri && lower.endsWith('.npy');
-			npyProcessor.decodeWorker = niftiDataset || rangedNpy ? decodeWorkerClient : fastRawWorkerClient;
+			npyProcessor.decodeWorker = volumeFormat || rangedNpy ? decodeWorkerClient : fastRawWorkerClient;
 			handleScientificArray(npyProcessor, uri, gen, {
-				...(planeOptions || planeSelection), niftiDataset, rangedNpy, rawNifti,
+				...(planeOptions || planeSelection), volumeFormat, rangedNpy, rawVolume,
 			});
 		} else if (format?.kind === 'hdr') {
 			handleImageLoad(hdrProcessor, 'HDR', uri, gen);

@@ -102,6 +102,10 @@ pub(crate) mod ljpeg_fast;
     feature = "heif"
 ))]
 pub(crate) mod metadata;
+#[cfg(feature = "npy")]
+pub(crate) mod metaimage;
+#[cfg(feature = "npy")]
+pub(crate) mod mrc;
 #[cfg(feature = "nd2")]
 pub(crate) mod nd2;
 #[cfg(feature = "netcdf")]
@@ -117,6 +121,8 @@ pub(crate) mod npy_header;
 #[cfg(feature = "npy")]
 pub(crate) mod npy_sparse;
 #[cfg(feature = "npy")]
+pub(crate) mod nrrd;
+#[cfg(feature = "npy")]
 pub(crate) mod numpy_dataset;
 #[cfg(any(feature = "netpbm", feature = "pfm", feature = "hdr", feature = "sgi"))]
 pub(crate) mod partial;
@@ -126,6 +132,8 @@ pub(crate) mod pfm;
 pub(crate) mod png;
 #[cfg(feature = "psd")]
 pub(crate) mod psd;
+#[cfg(feature = "npy")]
+pub(crate) mod raw_volume;
 #[cfg(any(
     feature = "jpeg2000",
     feature = "jpegxr",

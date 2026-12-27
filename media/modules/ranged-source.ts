@@ -102,7 +102,7 @@ export class RangedFile {
 	}
 
 	/** Seed the header only. Rust computes and checks the selected plane offset. */
-	static async openArray(src: string, format: 'npy' | 'nifti', signal?: AbortSignal): Promise<RangedFile | null> {
+	static async openArray(src: string, format: 'npy' | 'volume', signal?: AbortSignal): Promise<RangedFile | null> {
 		const { source, header } = selectedFile(src) || {};
 		const minimum = format === 'npy' ? NPY_RANGE_MIN_BYTES : 8 * 1024 * 1024;
 		// 544 covers a NIfTI-2 header (540 bytes plus the extension flag), so
@@ -194,7 +194,10 @@ export class RangedFile {
 				this.lastWorkerMs = workerMs;
 				// Keep only the header for arrays. Repacking earlier planes
 				// on every slider change would copy the entire volume.
-				if (format !== 'nifti' && format !== 'npy') {
+				if (format === 'volume') {
+					const header = fresh.filter(piece => piece.offset === 0 && piece.bytes.length <= 64 * 1024);
+					if (header.length) { this._retained = header.slice(-1); }
+				} else if (format !== 'npy') {
 					for (const piece of fresh) { this._retain(piece); }
 					const large = fresh.filter(piece => piece.bytes.length > RETAINED_PIECE_BYTES);
 					if (large.length) { this._lastLarge = large.length === 1 ? large[0] : null; }

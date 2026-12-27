@@ -21,3 +21,6 @@ readlif==0.6.6
 liffile==2026.12.12
 sdtfile==2026.12.4
 psd-tools==1.29.0
+pynrrd==1.1.4
+SimpleITK==2.6.0
+mrcfile==1.5.4

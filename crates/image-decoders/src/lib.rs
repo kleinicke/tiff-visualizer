@@ -2922,7 +2922,7 @@ pub fn decode_npy_ranged(
 
 /// Decode one uncompressed NIfTI plane with only its header and sample range.
 #[cfg(feature = "npy")]
-pub fn decode_nifti_ranged(
+pub fn decode_volume_ranged(
     blob: &[u8],
     offsets: &[f64],
     lengths: &[u32],
@@ -2930,7 +2930,7 @@ pub fn decode_nifti_ranged(
     options_json: &str,
 ) -> Result<DecodedArray, DecodeError> {
     let file = sparse_pieces_wide(blob, offsets, lengths, file_size)?;
-    NiftiDataset::decode_ranged(&file, options_json)
+    VolumeDataset::decode_ranged(&file, options_json)
 }
 
 /// `decode_nd2_fast` on a partially read file (see `sparse_pieces`). A plane
@@ -3693,11 +3693,11 @@ mod raw_range_tests {
     }
 }
 
-#[cfg(feature = "npy")]
-pub use formats::nifti::NiftiDataset;
 /// Indexed NumPy arrays with cached member inflation and selected-plane decoding.
 #[cfg(feature = "npy")]
 pub use formats::numpy_dataset::NumpyDataset;
+#[cfg(feature = "npy")]
+pub use formats::raw_volume::VolumeDataset;
 
 #[cfg(all(test, feature = "npy"))]
 #[allow(clippy::cast_precision_loss)]

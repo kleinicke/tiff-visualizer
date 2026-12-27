@@ -144,7 +144,7 @@ closes. See [rendering](./rendering.md).
 
 | Editor | Opens |
 | --- | --- |
-| Scientific Image Visualizer (`tiffVisualizer.previewEditor`) | `*.nii.gz`, `*.fits.gz`, `*.fit.gz`, `*.fts.gz`, `*.{tif,tiff,tf2,tf8,btf,geotiff,exr,pfm,phm,pf4,npy,npz,nii,ppm,pgm,pbm,pnm,pam,hdr,tga,icb,vda,rgb,rgba,sgi,bw,jxl,jxr,wdp,hdp,jp2,jpf,jpx,j2k,j2c,jpc,jph,jhc,jls,fits,fit,fts,fz,ftz,dcm,dicom,DCM,DICOM,nc,nc4,cdf,czi,nd2,lif,lof,sdt,ora,kra,krz,psd,psb,xcf,afphoto,afdesign,afpub,af}`, `*.{png,apng,jpeg,jpg,jpe,jfif,jif,jps,mpo,thm,bmp,dib,ico,cur,webp,avif,heic,heif,hif}` |
+| Scientific Image Visualizer (`tiffVisualizer.previewEditor`) | `*.nii.gz`, `*.fits.gz`, `*.fit.gz`, `*.fts.gz`, `*.tif.gz`, `*.tiff.gz`, `*.exr.gz`, `*.pfm.gz`, `*.ppm.gz`, `*.pgm.gz`, `*.pbm.gz`, `*.pam.gz`, `*.npy.gz`, `*.nc.gz`, `*.dcm.gz`, `*.mrc.gz`, `*.{tif,tiff,tf2,tf8,btf,geotiff,exr,pfm,phm,pf4,npy,npz,nii,nrrd,mha,mrc,mrcs,ccp4,ppm,pgm,pbm,pnm,pam,hdr,tga,icb,vda,rgb,rgba,sgi,bw,jxl,jxr,wdp,hdp,jp2,jpf,jpx,j2k,j2c,jpc,jph,jhc,jls,fits,fit,fts,fz,ftz,dcm,dicom,DCM,DICOM,nc,nc4,cdf,czi,nd2,lif,lof,sdt,ora,kra,krz,psd,psb,xcf,afphoto,afdesign,afpub,af}`, `*.{png,apng,jpeg,jpg,jpe,jfif,jif,jps,mpo,thm,bmp,dib,ico,cur,webp,avif,heic,heif,hif}` |
 | Xenium Viewer (`tiffVisualizer.xeniumViewer`) | `*.xenium` |
 
 All supported formats use Scientific Image Visualizer by default, including
