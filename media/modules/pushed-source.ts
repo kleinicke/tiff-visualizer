@@ -182,6 +182,13 @@ function rangeSource(uri: string): { token: string; size: number } | null {
 		? { token: warmup.pushToken, size: Number(warmup.pushedBytes) } : null;
 }
 
+/** Whether the host sends `uri` whole: the current collection image, or the page's first image. */
+export function isSourceOffered(uri: string): boolean {
+	const warmup = (globalThis as { __tiffVisualizerDecoderWarmup?: { imageSourceUri?: string; imageBufferPromise?: unknown } })
+		.__tiffVisualizerDecoderWarmup;
+	return rangeOffer?.uri === uri || (warmup?.imageSourceUri === uri && !!warmup.imageBufferPromise);
+}
+
 /**
  * Has the host push bytes `offset..offset + length` of `uri` (the extension
  * host reads local files faster than the webview fetches its resource URI)

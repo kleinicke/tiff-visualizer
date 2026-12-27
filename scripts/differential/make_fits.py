@@ -47,3 +47,13 @@ def make(c):
         tolerance = 1e-6 if dt == 'f4' and level else 0
         write(f'tile-{codec}-{dt}.fits', [fits.PrimaryHDU(), fits.CompImageHDU(
             data, compression_type=codec, tile_shape=(16, 16), quantize_level=level)], tolerance=tolerance)
+    # Compressed as a whole.
+    write('i2.fits.gz', [fits.PrimaryHDU(samples('i2', H, W))])
+    write('f4-cube.fits.gz', [fits.PrimaryHDU(samples('f4', 4, H, W))], planes=[0, 3])
+    # Every image of a multi-extension file.
+    name = 'extensions.fits'
+    with c.variant(name):
+        stack = {'SCI': samples('f4', H, W), 'ERR': samples('f8', H, W), 'DQ': samples('u2', H + 3, W + 2)}
+        fits.HDUList([fits.PrimaryHDU()] + [fits.ImageHDU(a, name=key) for key, a in stack.items()]).writeto(c.path(name), overwrite=True)
+        for i, a in enumerate(stack.values()):
+            c.add(name, a[::-1], label=f'{name}#{i}', options={'indices': {'HDU': i}})

@@ -18,7 +18,7 @@
       "name": "Open scientific images",
       "accept": {
         "image/tiff": [".tif", ".tiff", ".geotiff"],
-        "application/octet-stream": [".exr", ".pfm", ".npy", ".npz", ".nii", ".nii.gz", ".fits", ".fit", ".fts", ".czi", ".nd2", ".lif", ".sdt"],
+        "application/octet-stream": [".exr", ".pfm", ".npy", ".npz", ".nii", ".nii.gz", ".fits", ".fit", ".fts", ".fz", ".ftz", ".fits.gz", ".fit.gz", ".fts.gz", ".czi", ".nd2", ".lif", ".sdt"],
         "application/dicom": [".dcm", ".dicom"]
       }
     }

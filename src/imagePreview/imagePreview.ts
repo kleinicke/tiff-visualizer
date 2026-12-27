@@ -22,6 +22,7 @@ import type { ImageFormatType, ImageSettings } from './appStateManager';
 import { dicomFrameSeries, findDatasetPlane, omeSeries, planeAt, positionOfPage, withPlaneSources, type DatasetManifest, type DatasetPlane } from '../../shared/dataset';
 import { parseOmeDatasetXml, tiffImageDescription } from './omeMetadataFile';
 import { isNpyStack, NPY_RANGE_MIN_BYTES } from '../../media/modules/npy-header';
+import { DATASET_PROBE_BYTES, DATASET_RANGE_MIN_BYTES, readsInRanges } from '../../media/modules/ranged-datasets';
 import { processorModulesFor, resolveFormat } from '../../media/modules/format-registry';
 import { VIEWER_INBOX_GLOBAL, VIEWER_INBOX_SCRIPT } from '../../shared/viewer-inbox';
 import { canPushSource, readLocalPrefix, PREFETCH_MAX_BYTES, PUSHED_SOURCE_MIN_BYTES, pushSource, pushSourceRange, startRawPreview, readRawRegion, type RawLayout } from './source-push';
@@ -45,12 +46,12 @@ interface WebviewImageSettings extends ImageSettings {
 }
 
 function nativeFormatForPath(path: string): ImageFormatType | undefined {
-	if (/\.png$/i.test(path)) { return 'png'; }
+	if (/\.a?png$/i.test(path)) { return 'png'; }
 	if (/\.jpe?g$/i.test(path)) { return 'jpg'; }
 	if (/\.webp$/i.test(path)) { return 'webp'; }
 	if (/\.avif$/i.test(path)) { return 'avif'; }
-	if (/\.bmp$/i.test(path)) { return 'bmp'; }
-	if (/\.ico$/i.test(path)) { return 'ico'; }
+	if (/\.(?:bmp|dib)$/i.test(path)) { return 'bmp'; }
+	if (/\.(?:ico|cur)$/i.test(path)) { return 'ico'; }
 	return undefined;
 }
 
@@ -1280,7 +1281,7 @@ export class ImagePreview extends MediaPreview {
 		const isNpy = lower.endsWith('.npy') || lower.endsWith('.npz') || /\.nii(?:\.gz)?$/.test(lower);
 		const isExr = lower.endsWith('.exr');
 		const isHdr = lower.endsWith('.hdr');
-		const isScientificArray = /\.(?:rgb|rgba|sgi|bw|fits|fit|fts|fz|dcm|dicom|nc|cdf|czi)$/.test(lower);
+		const isScientificArray = /\.(?:rgb|rgba|sgi|bw|fits|fit|fts|fits\.gz|fit\.gz|fts\.gz|fz|ftz|dcm|dicom|nc|nc4|cdf|czi)$/.test(lower);
 		const isLayeredDocument = /\.(?:ora|kra|psd|psb|xcf|afphoto|af)$/.test(lower);
 		// A content-identified TIFF whose URL happens to end in .jpg must never
 		// take the browser's native-JPEG bootstrap. The TIFF hint has higher
@@ -1370,7 +1371,6 @@ export class ImagePreview extends MediaPreview {
 		).join('\n\t');
 		const geotiffUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'geotiff.min.js'));
 		const pakoUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'pako.min.js'));
-		const upngUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'upng.min.js'));
 		const parseExrUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'parse-exr.js'));
 		const layeredPreviewFallbackUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'layeredPreviewFallback.bundle.js'));
 		const layerDocumentWriterUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'layerDocumentWriter.bundle.js'));
@@ -1398,7 +1398,6 @@ export class ImagePreview extends MediaPreview {
 			codecWasm: codecWasmUri.toString(),
 			geotiff: geotiffUri.toString(),
 			pako: pakoUri.toString(),
-			upng: upngUri.toString(),
 			parseExr: parseExrUri.toString(),
 			layeredPreviewFallback: layeredPreviewFallbackUri.toString(),
 			layerDocumentWriter: layerDocumentWriterUri.toString(),
@@ -1432,7 +1431,7 @@ export class ImagePreview extends MediaPreview {
 			try {
 				const { size } = await vscode.workspace.fs.stat(this.resource);
 				streamSourceBytes = isTiff && size >= STREAMED_TIFF_MIN_BYTES ? size : 0;
-				if (pushable && !isTiff && await this.isRangedNpy(this.resource, size)) {
+				if (pushable && !isTiff && await this.opensInRanges(this.resource, size)) {
 					extendedSettings.rangedNpy = true;
 					warmSourceRead = false;
 				}
@@ -2015,12 +2014,16 @@ export class ImagePreview extends MediaPreview {
 		// Raw NIfTI, CZI, ND2 and LIF are absent: the page reads only the parts of them a
 		// plane needs (czi-source.ts, ranged-source.ts), never the whole file.
 		return /\.(?:ppm|pgm|pbm|pam|pfm|npy|npz|nii\.gz|exr|hdr|tga)$/.test(lower)
-			|| /\.(?:rgb|rgba|sgi|bw|fits|fit|fts|fz|dcm|dicom|nc|cdf|sdt)$/.test(lower)
+			|| /\.(?:rgb|rgba|sgi|bw|fits|fit|fts|fits\.gz|fit\.gz|fts\.gz|fz|ftz|dcm|dicom|nc|nc4|cdf|sdt)$/.test(lower)
 			|| /\.(?:jxl|jxr|wdp|hdp|jp2|jpf|jpx|j2k|j2c|jpc|jph|jhc)$/.test(lower)
 			|| /\.(?:ora|kra|psd|psb|xcf|afphoto|af)$/.test(lower);
 	}
 
-	private async isRangedNpy(resource: vscode.Uri, size: number): Promise<boolean> {
+	/** Whether the page reads this file in ranges, one plane at a time, so the host must not push it whole. */
+	private async opensInRanges(resource: vscode.Uri, size: number): Promise<boolean> {
+		if (size >= DATASET_RANGE_MIN_BYTES && /\.(?:fits|fit|fts|fz)$/i.test(resource.path)) {
+			return readsInRanges(await readLocalPrefix(resource, DATASET_PROBE_BYTES), size);
+		}
 		if (size < NPY_RANGE_MIN_BYTES || !/\.npy$/i.test(resource.path)) { return false; }
 		return isNpyStack(await readLocalPrefix(resource, 4096), size);
 	}
@@ -2039,7 +2042,7 @@ export class ImagePreview extends MediaPreview {
 		if (!canPushSource(resource) || !this.sourceIsReadWhole(resource)) { return undefined; }
 		try {
 			const { size, mtime } = await vscode.workspace.fs.stat(resource);
-			return size >= PUSHED_SOURCE_MIN_BYTES && size <= maxBytes ? { size, mtime, rangedNpy: await this.isRangedNpy(resource, size) } : undefined;
+			return size >= PUSHED_SOURCE_MIN_BYTES && size <= maxBytes ? { size, mtime, rangedNpy: await this.opensInRanges(resource, size) } : undefined;
 		} catch {
 			return undefined;
 		}

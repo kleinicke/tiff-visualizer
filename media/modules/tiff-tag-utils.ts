@@ -2,16 +2,31 @@
 
 import { loadPako } from './lazy-vendor-loader.js';
 
-async function inflateZlib(bytes: Uint8Array): Promise<Uint8Array> {
+/** More text than anyone reads in the panel; a few kilobytes can inflate to gigabytes. */
+const MAX_TEXT_BYTES = 1 << 20;
+
+/** Inflate a zlib stream to UTF-8 text, stopping at `MAX_TEXT_BYTES`. */
+async function inflateText(bytes: Uint8Array): Promise<string> {
 	const NativeDecompressionStream = (globalThis as any).DecompressionStream;
-	if (typeof NativeDecompressionStream === 'function') {
-		try {
-			const source = new Blob([bytes as BlobPart]).stream();
-			const decoded = source.pipeThrough(new NativeDecompressionStream('deflate'));
-			return new Uint8Array(await new Response(decoded).arrayBuffer());
-		} catch { /* use the compatibility inflater below */ }
+	if (typeof NativeDecompressionStream !== 'function') {
+		return new TextDecoder('utf-8').decode((await loadPako()).inflate(bytes));
 	}
-	return (await loadPako()).inflate(bytes);
+	const source = new Blob([bytes as BlobPart]).stream();
+	const inflated: ReadableStream<Uint8Array> = source.pipeThrough(new NativeDecompressionStream('deflate'));
+	const reader = inflated.getReader();
+	const decoder = new TextDecoder('utf-8');
+	let text = '';
+	let length = 0;
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) { return text + decoder.decode(); }
+		text += decoder.decode(value.subarray(0, MAX_TEXT_BYTES - length), { stream: true });
+		length += value.length;
+		if (length > MAX_TEXT_BYTES) {
+			void reader.cancel().catch((): void => undefined);
+			return `${text}… (cut after 1 MB)`;
+		}
+	}
 }
 
 /**
@@ -300,23 +315,73 @@ export interface PngChunkMetadata {
 	/** Native readback must account for transparency and animation. */
 	hasTransparency?: boolean;
 	animated?: boolean;
-	/** gAMA, cHRM or iCCP: a browser decode converts the stored samples. */
+	/** A browser decode converts the stored samples to sRGB. */
 	colorManaged?: boolean;
 	/** raw TIFF-structured bytes from the eXIf chunk, if present */
 	exifBlob: Uint8Array | null;
-	/** tEXt/zTXt/iTXt keyword+text pairs */
+	/** What the other chunks say about the samples, then tEXt/zTXt/iTXt keyword+text pairs */
 	textEntries: { name: string; value: string }[];
+}
+
+/** The colour chunks of a PNG, by name. */
+type PngColorChunks = Partial<Record<'cICP' | 'iCCP' | 'sRGB' | 'gAMA' | 'cHRM', Uint8Array>>;
+
+function u32At(bytes: Uint8Array, at: number): number {
+	return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(at, false);
+}
+
+/**
+ * Whether Chromium converts the samples of an 8-bit PNG. It uses the first of
+ * cICP, iCCP, sRGB and gAMA (with cHRM) that is present, leaves a gamma within
+ * 5 % of 1/2.2 alone, and ignores cHRM on its own.
+ */
+function browserConvertsColor(color: PngColorChunks): boolean {
+	if (color.cICP) { return String([...color.cICP]) !== '1,13,0,1'; }
+	if (color.iCCP) { return true; }
+	if (color.sRGB || !color.gAMA) { return false; }
+	return !!color.cHRM || Math.abs(u32At(color.gAMA, 0) / 100000 * 2.2 - 1) >= 0.05;
+}
+
+const PNG_INTENTS = ['Perceptual', 'Relative colorimetric', 'Saturation', 'Absolute colorimetric'];
+const CICP_PRIMARIES: Record<number, string> = { 1: 'BT.709', 9: 'BT.2020', 11: 'DCI-P3', 12: 'Display P3' };
+const CICP_TRANSFERS: Record<number, string> = { 1: 'BT.709', 8: 'Linear', 13: 'sRGB', 16: 'PQ', 18: 'HLG' };
+
+/** A chunk that describes the samples, as a metadata row, or null for any other. */
+function describePngChunk(type: string, chunk: Uint8Array): { name: string; value: string } | null {
+	const scaled = (at: number, unit: number) => String(u32At(chunk, at) / unit);
+	switch (type) {
+		case 'sBIT': return { name: 'Significant bits', value: [...chunk].join(' ') };
+		case 'pHYs': {
+			const [x, y] = [u32At(chunk, 0), u32At(chunk, 4)];
+			if (!x || !y) { return null; }
+			// 1: pixels per metre; otherwise only the ratio is known.
+			if (chunk[8] !== 1) { return { name: 'Pixel aspect ratio', value: `${y}:${x}` }; }
+			const size = (perMetre: number) => Number((1e6 / perMetre).toPrecision(6));
+			return { name: 'Pixel size', value: `${size(x)} × ${size(y)} µm (${Math.round(x * 0.0254)} dpi)` };
+		}
+		case 'gAMA': return { name: 'Gamma', value: scaled(0, 100000) };
+		case 'cHRM': return { name: 'Chromaticities (white, red, green, blue)',
+			value: [0, 8, 16, 24].map(at => `${scaled(at, 100000)} ${scaled(at + 4, 100000)}`).join(', ') };
+		case 'sRGB': return { name: 'sRGB intent', value: PNG_INTENTS[chunk[0]] ?? String(chunk[0]) };
+		case 'iCCP': return { name: 'ICC profile', value: latin1Decode(chunk.subarray(0, chunk.indexOf(0))) };
+		case 'cICP': return { name: 'Color encoding (cICP)',
+			value: `${CICP_PRIMARIES[chunk[0]] ?? `primaries ${chunk[0]}`}, ${CICP_TRANSFERS[chunk[1]] ?? `transfer ${chunk[1]}`}, ${chunk[3] ? 'full' : 'limited'} range` };
+		case 'mDCV': return { name: 'Mastering luminance', value: `${scaled(20, 10000)} to ${scaled(16, 10000)} cd/m²` };
+		case 'cLLI': return { name: 'Content light level', value: `maximum ${scaled(0, 10000)}, frame average ${scaled(4, 10000)} cd/m²` };
+		default: return null;
+	}
 }
 
 /**
  * Scan a PNG byte stream's chunks for the eXIf chunk (a raw Exif/TIFF blob,
  * no "Exif\0\0" prefix — unlike JPEG's APP1) and any tEXt/zTXt/iTXt text
  * chunks (PNG's own native key/value metadata), decompressing zTXt/iTXt
- * payloads with pako where needed. Malformed/unsupported individual chunks
+ * payloads. Malformed/unsupported individual chunks
  * are skipped rather than aborting the whole scan.
  */
 export async function parsePngChunks(bytes: Uint8Array): Promise<PngChunkMetadata> {
 	const result: PngChunkMetadata = { exifBlob: null, textEntries: [] };
+	const color: PngColorChunks = {};
 	const sig = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 	if (!(bytes instanceof Uint8Array) || bytes.length < 8) { return result; }
 	for (let i = 0; i < 8; i++) {
@@ -334,12 +399,14 @@ export async function parsePngChunks(bytes: Uint8Array): Promise<PngChunkMetadat
 		const chunk = bytes.subarray(dataStart, dataEnd);
 
 		try {
+			const described = describePngChunk(type, chunk);
+			if (described) { result.textEntries.push(described); }
 			if (type === 'tRNS') {
 				result.hasTransparency = true;
 			} else if (type === 'acTL') {
 				result.animated = true;
-			} else if (type === 'gAMA' || type === 'cHRM' || type === 'iCCP') {
-				result.colorManaged = true;
+			} else if (type === 'cICP' || type === 'iCCP' || type === 'sRGB' || type === 'gAMA' || type === 'cHRM') {
+				color[type] = chunk;
 			} else if (type === 'eXIf') {
 				result.exifBlob = chunk;
 			} else if (type === 'tEXt') {
@@ -355,7 +422,7 @@ export async function parsePngChunks(bytes: Uint8Array): Promise<PngChunkMetadat
 				if (nullIdx >= 0) {
 					const keyword = latin1Decode(chunk.subarray(0, nullIdx));
 					const compressed = chunk.subarray(nullIdx + 2); // skip null + 1-byte compression method
-					const text = new TextDecoder('utf-8').decode(await inflateZlib(compressed));
+					const text = await inflateText(compressed);
 					result.textEntries.push({ name: keyword, value: text });
 				}
 			} else if (type === 'iTXt') {
@@ -369,7 +436,7 @@ export async function parsePngChunks(bytes: Uint8Array): Promise<PngChunkMetadat
 				p = translatedEnd + 1;
 				const textBytes = chunk.subarray(p);
 				const text = compressionFlag === 1
-					? new TextDecoder('utf-8').decode(await inflateZlib(textBytes))
+					? await inflateText(textBytes)
 					: new TextDecoder('utf-8').decode(textBytes);
 				result.textEntries.push({ name: keyword, value: text });
 			} else if (type === 'IEND') {
@@ -381,5 +448,6 @@ export async function parsePngChunks(bytes: Uint8Array): Promise<PngChunkMetadat
 
 		offset = dataEnd + 4; // skip CRC
 	}
+	result.colorManaged = browserConvertsColor(color);
 	return result;
 }

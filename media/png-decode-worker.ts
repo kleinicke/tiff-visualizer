@@ -6,11 +6,10 @@
  * Keeping this separate from decode-worker.ts means a 16-bit PNG does not
  * download or parse GeoTIFF, EXR, layered-document, or scientific-container
  * compatibility code. The Rust module remains shared because it owns the
- * authoritative precise PNG decoder. Compatibility fallback is deliberately
- * returned to the webview, which loads UPNG only if Rust rejects the file.
+ * authoritative precise PNG decoder.
  */
-import { decodePng16Into, decodePngSamples } from './modules/wasm-decoders.js';
-import initTiffWasm, { decode_png16_fast, decode_png16_into, decode_png_low, decode_png_samples_fast } from './wasm/tiff-wasm.js';
+import { decodePng16Into, decodePng8Into, decodePngSamples } from './modules/wasm-decoders.js';
+import initTiffWasm, { decode_png16_fast, decode_png16_into, decode_png8_into, decode_png_low, decode_png_samples_fast } from './wasm/tiff-wasm.js';
 
 let wasmReady = false;
 let wasmMemory: WebAssembly.Memory | null = null;
@@ -38,9 +37,10 @@ let wasmMemory: WebAssembly.Memory | null = null;
 		if (!wasmReady) throw new Error('PNG WASM decoder not initialized');
 		const packed = format === 'png-low';
 		const decode = packed ? decode_png_low : format === 'png8' ? decode_png_samples_fast : decode_png16_fast;
-		// A 16-bit PNG streams its rows into JS memory, so the heap holds only
+		// An 8- or 16-bit PNG streams its rows into JS memory, so the heap holds only
 		// the file; tRNS, interlaced and indexed ones decode whole.
 		const result = (format === 'png16' && decodePng16Into(buffer, decode_png16_into, 'worker'))
+			|| (format === 'png8' && decodePng8Into(buffer, decode_png8_into, 'worker'))
 			|| decodePngSamples(buffer, decode, packed, 'worker');
 		const transferables: ArrayBuffer[] = [];
 		if (result.decodedData?.buffer instanceof ArrayBuffer) transferables.push(result.decodedData.buffer);
