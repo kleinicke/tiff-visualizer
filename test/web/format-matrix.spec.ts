@@ -86,6 +86,7 @@ const FORMAT_CASES: Case[] = [
   { file: 'test-samples/scientific/synthetic-stack.czi' },
   { file: 'test-samples/scientific/synthetic-stack.nd2' },
   { file: 'test-samples/scientific/synthetic-stack.lif' },
+  { file: 'test-samples/scientific/synthetic-object.lof' },
   { file: 'test-samples/scientific/synthetic-flim.sdt' },
   // Layered documents.
   { file: 'test-samples/e2e/pattern.psd' },
