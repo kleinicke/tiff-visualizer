@@ -168,9 +168,10 @@ export abstract class ArraySceneProcessor extends ScientificArrayProcessor {
 		return region ? this._readCached(0, storedX, storedY) : null;
 	}
 
-	async readStoredPixel(x: number, y: number): Promise<string | null> {
-		const reduction = this.pageDirectory[this.pageIndex]?.reduction ?? 1;
-		return this.isScene ? this.readFullResolutionPixel(x * reduction, y * reduction) : null;
+	/** The stored samples in a rectangle of the full plane, for measuring. */
+	async readFullRegion(rect: SceneRect) {
+		const region = await this._decodeLevelRegion(0, rect);
+		return region && { ...region, data: region.exactData ?? region.data };
 	}
 
 	private async _decodeLevelRegion(levelIndex: number, rect: SceneRect, signal?: AbortSignal): Promise<SceneRegion | null> {

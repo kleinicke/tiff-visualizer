@@ -19,7 +19,7 @@
   function stability(canvas:HTMLCanvasElement, _view: typeof viewData) {panel.bindStability(canvas); return { update: () => panel.drawStability(canvas) };}
   function choose(method:ThresholdMethodView) {method.apply();panel.analysis.applyThreshold();panel.render();}
 </script>
-{#if !viewData.hasSource}<Section title="Threshold"><div class="measure-note">No measurable image is loaded.</div></Section>
+{#if !viewData.hasSource}<Section title="Threshold"><div class="measure-note">{viewData.wholeImageOnly??'No measurable image is loaded.'}</div></Section>
 {:else}
   <Section title="Histogram">{#if viewData.hasHistogram}<canvas class="measure-histogram" class:measure-histogram-inactive={adaptive} width="460" height="120" use:histogram={viewData}></canvas><div class="measure-note">{adaptive?'An adaptive method is active, so it computes its own threshold per neighbourhood and this range is not in use. Drag a handle to take manual control.':`Drag either edge of the shaded band to set the range. Currently ${formatNumber(t.low,4)} – ${formatNumber(t.high,4)}.`}</div>{/if}</Section>
   <Section title="Preprocess (segmentation only)"><div class="measure-note">Applied to a copy used for thresholding. The displayed image is never modified.</div>
