@@ -214,8 +214,15 @@ export class PngProcessor {
             loadSignal?.throwIfAborted();
             // A PNG with a .jpg name may hold 16-bit samples: decode it as a PNG.
             if (!isPngSignature(head)) {
-                const process = jpegProcess(head);
-                if (process.kind !== 'native') { return this._loadNonNativeJpeg(src, process); }
+                let process = jpegProcess(head);
+                let encoded: ArrayBuffer | undefined;
+                if (process.kind === 'native' && process.incomplete && head.length === JPEG_HEAD_BYTES) {
+                    // Metadata fills the prefix; the frame header comes later.
+                    encoded = await DecodeWorkerClient.fetchArrayBuffer(src, loadSignal, 'jpeg-head');
+                    loadSignal?.throwIfAborted();
+                    process = jpegProcess(new Uint8Array(encoded));
+                }
+                if (process.kind !== 'native') { return this._loadNonNativeJpeg(src, process, encoded); }
                 // Give the visible native decode first access to the resource.
                 // Starting an independent full-file Exif fetch first made the two
                 // reads contend and delayed first paint for large JPEGs.
@@ -240,7 +247,7 @@ export class PngProcessor {
             // from the resident bytes and reuse them for embedded metadata.
             const bytes = new Uint8Array(arrayBuffer);
             if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
-                const process = jpegProcess(bytes.subarray(0, JPEG_HEAD_BYTES));
+                const process = jpegProcess(bytes);
                 if (process.kind !== 'native') {
                     nonNativeJpeg = true;
                     return await this._loadNonNativeJpeg(src, process, arrayBuffer);
@@ -361,10 +368,10 @@ export class PngProcessor {
 
     /**
      * A JPEG coding process browsers cannot decode. Lossless JPEG (process
-     * 14, as scientific cameras and DICOM use), JPEG-LS and 12-bit sequential
-     * JPEG decode in the Rust heavy-codec module with their true precision, so a
-     * 12-bit image keeps 4095 as its type maximum; the other processes fail
-     * by name.
+     * 14, as scientific cameras and DICOM use), JPEG-LS, arithmetic coding and
+     * 12-bit JPEG decode in the Rust heavy-codec module with their true
+     * precision, so a 12-bit image keeps 4095 as its type maximum; the other
+     * processes fail by name.
      */
     async _loadNonNativeJpeg(
         src: string,
@@ -372,7 +379,7 @@ export class PngProcessor {
         encoded?: ArrayBuffer,
     ): Promise<{ canvas: HTMLCanvasElement, imageData: ImageData | null }> {
         if (process.kind === 'unsupported') {
-            throw new Error(`This JPEG uses ${process.description}, which browsers cannot decode.`);
+            throw new Error(`This JPEG uses ${process.description}, which this viewer does not support.`);
         }
         const loadSignal = this.loadSignal;
         this._cachedStats = undefined;
@@ -393,9 +400,11 @@ export class PngProcessor {
             }, { codec: true }) as ReturnType<typeof decodeCodedJpegWithWasm>;
         loadSignal?.throwIfAborted();
         // Greyscale, or the components of a colour frame interleaved.
-        const { width, height, channels, data, metadata } = decoded;
+        const { channels, metadata } = decoded;
+        // The browser turns the JPEGs it draws upright; so do these.
+        const { data, width, height } = orientSamples(decoded.data, decoded.width, decoded.height, channels, exifOrientation(exif));
         const { bitsPerSample: bits, typeMax } = decoded.numericDomain;
-        const label = process.kind === 'extended' ? 'JPEG' : process.kind === 'jpeg-ls' ? 'JPEG-LS' : 'Lossless JPEG';
+        const label = process.kind === 'extended' || process.kind === 'arithmetic' ? 'JPEG' : process.kind === 'jpeg-ls' ? 'JPEG-LS' : 'Lossless JPEG';
         const coding = metadata.maxError > 0 ? `${label}, near-lossless with a maximum error of ${metadata.maxError}` : label;
         this._lastRaw = {
             width, height, data, channels, bitDepth: data instanceof Uint8Array ? 8 : 16, precision: bits, coding,

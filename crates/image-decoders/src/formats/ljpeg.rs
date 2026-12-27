@@ -1,6 +1,6 @@
 //! Standalone lossless JPEG (ITU-T T.81 process 14, `SOF3`), JPEG-LS (T.87,
-//! `SOF55`), and 12-bit sequential JPEG (`SOF0`/`SOF1`, decoded by
-//! `jpeg_extended`). DICOM reads its lossless frames here as well.
+//! `SOF55`), and what browsers cannot draw of the DCT processes: 12-bit samples
+//! (`jpeg_extended`) and arithmetic coding (zune-jpeg). DICOM reads its lossless frames here as well.
 //!
 //! Browsers decode baseline and progressive JPEG only; given a lossless
 //! codestream Chromium reports the image size and then draws nothing, so a
@@ -58,6 +58,11 @@ fn frame_marker(data: &[u8]) -> Option<u8> {
         .filter(|&marker| marker != 0xda)
 }
 
+/// An arithmetic-coded DCT frame (`SOF9`, `SOF10`), which browsers refuse.
+fn is_arithmetic(data: &[u8]) -> bool {
+    matches!(frame_marker(data), Some(0xc9 | 0xca))
+}
+
 pub(crate) fn is_lossless(data: &[u8]) -> bool {
     frame_marker(data) == Some(0xc3)
 }
@@ -67,16 +72,16 @@ fn is_jpegls(data: &[u8]) -> bool {
     frame_marker(data) == Some(0xf7)
 }
 
-/// The sample precision of a sequential Huffman DCT frame (`SOF0`/`SOF1`);
+/// The sample precision of a Huffman-coded DCT frame (`SOF0` to `SOF2`);
 /// `None` for any other process, or when no frame header precedes the scan.
-pub(crate) fn sequential_precision(data: &[u8]) -> Option<u8> {
+pub(crate) fn huffman_dct_precision(data: &[u8]) -> Option<u8> {
     if !data.starts_with(&[0xff, 0xd8]) {
         return None;
     }
     segments(data)
         .find_map(|(marker, body)| match marker {
-            0xc0 | 0xc1 => Some(body.first().copied()),
-            0xc2 | 0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf | 0xda => Some(None),
+            0xc0..=0xc2 => Some(body.first().copied()),
+            0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf | 0xda => Some(None),
             _ => None,
         })
         .flatten()
@@ -84,6 +89,9 @@ pub(crate) fn sequential_precision(data: &[u8]) -> Option<u8> {
 
 /// What to tell the user about an image whose data ends early.
 pub(crate) fn cut_short(missing_rows: u32, height: u32) -> String {
+    if missing_rows >= height {
+        return "The image data is cut short or damaged: every row is incomplete.".to_string();
+    }
     format!(
         "The image data is cut short or damaged: {missing_rows} of {height} rows are incomplete and hold no measured values."
     )
@@ -106,6 +114,29 @@ pub(crate) fn decode_deep(data: &[u8], ycbcr: bool) -> Result<CodedImage, Decode
         components: u32::from(image.components),
         precision: u32::from(image.precision),
         samples: image.samples,
+        max_error: 0,
+        missing_rows: image.missing_rows,
+    })
+}
+
+/// zune-jpeg reads arithmetic coding of 8-bit samples, sequential and
+/// progressive; its colours come out as RGB.
+#[cfg(feature = "codec-jpegls")]
+fn decode_arithmetic(data: &[u8]) -> Result<CodedImage, DecodeError> {
+    let components = segments(data)
+        .find(|(marker, _)| matches!(marker, 0xc9 | 0xca))
+        .and_then(|(_, body)| body.get(5).copied());
+    let mut image = if components == Some(1) {
+        crate::decode_jpeg_with_channels(data, 1)?
+    } else {
+        crate::decode_jpeg_fast(data)?
+    };
+    Ok(CodedImage {
+        width: image.width(),
+        height: image.height(),
+        components: image.channels(),
+        precision: 8,
+        samples: image.take_data_as_u8().into_iter().map(u16::from).collect(),
         max_error: 0,
         missing_rows: image.missing_rows,
     })
@@ -323,10 +354,12 @@ pub(crate) fn decode(data: &[u8]) -> Result<DecodedArray, DecodeError> {
         (decode_jpegls(data)?, "JPEG-LS")
     } else if is_lossless(data) {
         (decode_lossless(data, true)?, "Lossless JPEG")
-    } else if sequential_precision(data).is_some() {
+    } else if huffman_dct_precision(data).is_some() {
         // As libjpeg does: three components are YCbCr unless marked RGB.
         let ycbcr = super::jpeg_extended::three_components_are_ycc(data);
         (decode_deep(data, ycbcr)?, "JPEG")
+    } else if is_arithmetic(data) {
+        (decode_arithmetic(data)?, "JPEG")
     } else {
         return Err(DecodeError::new("Lossless JPEG: no SOF3 frame header"));
     };
@@ -369,8 +402,14 @@ pub(crate) fn decode(data: &[u8]) -> Result<DecodedArray, DecodeError> {
             "this JPEG-LS file",
         ));
     }
+    if is_arithmetic(data) {
+        return Err(super::external_codec::needed(
+            "arithmetic-coded JPEG",
+            "this arithmetic-coded JPEG",
+        ));
+    }
     if !is_lossless(data) {
-        if sequential_precision(data).is_some_and(|p| p != 8) {
+        if huffman_dct_precision(data).is_some_and(|p| p != 8) {
             return Err(super::external_codec::needed(
                 "12-bit JPEG",
                 "this 12-bit JPEG",
@@ -402,9 +441,25 @@ mod tests {
             let _ = frame_marker(&data[..cut]);
         }
         assert!(!is_lossless(&[0xff, 0xd8, 0xff, 0xc0, 0, 0x11]));
-        assert_eq!(sequential_precision(&data), None);
+        assert_eq!(huffman_dct_precision(&data), None);
         data[11] = 0xc1;
-        assert_eq!(sequential_precision(&data), Some(12));
+        assert_eq!(huffman_dct_precision(&data), Some(12));
+    }
+
+    #[cfg(feature = "codec-jpegls")]
+    #[test]
+    fn arithmetic_coding_matches_libjpeg() {
+        let data = include_bytes!("../../../../test-samples/jpegfamily/arithmetic-progressive.jpg");
+        let mut image = decode(data).unwrap();
+        assert_eq!(
+            (image.width(), image.height(), image.channels()),
+            (140, 57, 3)
+        );
+        let samples = image.take_data_as_u8().unwrap();
+        let hash = samples.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, v| {
+            (h ^ u64::from(*v)).wrapping_mul(0x0100_0000_01b3)
+        });
+        assert_eq!(hash, 0xe878_adce_3286_46e2);
     }
 
     #[cfg(feature = "codec-jpegls")]

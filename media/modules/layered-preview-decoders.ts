@@ -3,7 +3,8 @@ import { decodeLayerPixels, getLayerMaskImageData, getLayerRealMaskImageData, in
 import { Inflate } from 'pako';
 import UPNG from 'upng-js';
 import type { DecodedLayeredPreview, LayeredRasterAsset, LayerNodeKind, LayerNodeSummary, LayeredDocumentSummary, LayeredPixelArray } from './layered-document.js';
-import { composite as compositeLayers, importedBlendMode, type Layer, type LayerAdjustment } from './layer-compositor.js';
+import { blendModeStandIn, drawsBlendModeExactly, importedBlendMode } from './document-blend-modes.js';
+import { composite as compositeLayers, type Layer, type LayerAdjustment } from './layer-compositor.js';
 import { releaseBuffer } from './release-buffer.js';
 
 const MAX_PREVIEW_PIXELS = 150_000_000;
@@ -214,8 +215,6 @@ function oraBlendMode(value: string | undefined): string {
 
 /** Source blend mode of a group whose children composite onto the stack below it. */
 const PASS_THROUGH = 'pass through';
-/** Blend modes the layer compositors reproduce for imported documents. */
-const DOCUMENT_BLEND_MODE_SET = new Set(['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'difference', 'exclusion', PASS_THROUGH]);
 
 /** Pass-through is exact at full opacity without a group mask; otherwise an isolated surface approximates it. */
 function psdPassThroughApproximated(layer: any): boolean {
@@ -304,7 +303,6 @@ function decodeOraResult(
 	if (!xml.trim()) { warnings.push('OpenRaster stack.xml is missing; only the integrated preview is available'); }
 	let nodeSequence = 0;
 	const reserve = layerBudget();
-	const supportedBlendModes = DOCUMENT_BLEND_MODE_SET;
 	const buildNodes = (nodes: OraXmlNode[], groupPath: string[] = [], groupIds: string[] = [], parentId: string | undefined = undefined, inheritedX = 0, inheritedY = 0): LayerNodeSummary[] => nodes.map(node => {
 		const id = `ora-node-${nodeSequence++}`;
 		const name = node.attrs.name || (node.tag === 'stack' ? 'Group' : `Layer ${nodeSequence}`);
@@ -318,8 +316,8 @@ function decodeOraResult(
 		// straight onto the layers below (pass-through).
 		const blendMode = node.tag === 'stack' && sourceMode === 'normal' && opacity >= 1 && (node.attrs.isolation || 'auto') !== 'isolate'
 			? PASS_THROUGH : sourceMode;
-		const support = supportedBlendModes.has(blendMode) ? 'native' : 'approximate';
-		if (!supportedBlendModes.has(blendMode)) { warnings.push(`“${name}” uses ${blendMode}; reconstruction currently approximates it as normal`); }
+		const support = drawsBlendModeExactly(blendMode) ? 'native' : 'approximate';
+		if (!drawsBlendModeExactly(blendMode)) { warnings.push(`“${name}” uses ${blendMode}; reconstruction currently approximates it as ${blendModeStandIn(blendMode)}`); }
 		const summary: LayerNodeSummary = { id, name, kind: node.tag === 'stack' ? 'group' : 'raster', support, visible, opacity, blendMode, left: x, top: y };
 		if (node.tag === 'stack') {
 			assets.push({ nodeId: id, name, sourcePath: '', kind: 'group', parentId, width: declaredWidth, height: declaredHeight, x: 0, y: 0, opacity, visible, blendMode, groupPath, groupIds, support });
@@ -666,7 +664,6 @@ function decodeKraResult(
 	const assets: LayeredRasterAsset[] = [], warnings: string[] = [];
 	const reserve = layerBudget();
 	let sequence = 0;
-	const supportedBlendModes = DOCUMENT_BLEND_MODE_SET;
 	const build = (nodes: KraXmlNode[], parentId?: string, groupPath: string[] = [], groupIds: string[] = []): LayerNodeSummary[] => nodes.map((node, nodeIndex) => {
 		const attrs = node.attrs, id = attrs.uuid || `kra-node-${sequence++}`, name = attrs.name || `Layer ${sequence}`;
 		const { x, y } = kraNodePosition(attrs);
@@ -676,9 +673,9 @@ function decodeKraResult(
 		const visible = attrs.visible !== '0';
 		const passThrough = kind === 'group' && attrs.passthrough === '1';
 		const blendMode = passThrough ? PASS_THROUGH : editableBlendMode(attrs.compositeop);
-		let support: LayerNodeSummary['support'] = kind === 'group' || kind === 'raster' ? (supportedBlendModes.has(blendMode) ? 'native' : 'approximate') : 'unsupported';
+		let support: LayerNodeSummary['support'] = kind === 'group' || kind === 'raster' ? (drawsBlendModeExactly(blendMode) ? 'native' : 'approximate') : 'unsupported';
 		const summary: LayerNodeSummary = { id, name, kind, support, visible, opacity, blendMode, left: x, top: y };
-		if ((kind === 'group' || kind === 'raster') && !supportedBlendModes.has(blendMode)) { warnings.push(`“${name}” uses Krita's ${blendMode}; reconstruction currently approximates it as normal`); }
+		if ((kind === 'group' || kind === 'raster') && !drawsBlendModeExactly(blendMode)) { warnings.push(`“${name}” uses Krita's ${blendMode}; reconstruction currently approximates it as ${blendModeStandIn(blendMode)}`); }
 		if (kind === 'group') {
 			if (passThrough && (opacity < 1 || node.masks.some(mask => (mask.nodetype || '').toLowerCase() === 'transparencymask' && mask.visible !== '0'))) {
 				support = 'approximate'; summary.support = support;
@@ -961,7 +958,7 @@ function summarizePsdLayers(layers: any[] | undefined, colorMode: number, path =
 			id: `${path}-${index}`,
 			name: String(layer.name || `Layer ${index + 1}`),
 			kind,
-			support: (psdFillApproximated(layer) || !DOCUMENT_BLEND_MODE_SET.has(editableBlendMode(layer.blendMode))) && (kind === 'group' || kind === 'raster') ? 'approximate' : kind === 'group' ? (psdPassThroughApproximated(layer) ? 'approximate' : 'native') : kind === 'adjustment' ? (adjustmentSupported ? 'approximate' : 'unsupported') : layer.imageData?.data ? (kind === 'raster' ? 'native' : 'cached-raster') : 'unsupported',
+			support: (psdFillApproximated(layer) || !drawsBlendModeExactly(editableBlendMode(layer.blendMode))) && (kind === 'group' || kind === 'raster') ? 'approximate' : kind === 'group' ? (psdPassThroughApproximated(layer) ? 'approximate' : 'native') : kind === 'adjustment' ? (adjustmentSupported ? 'approximate' : 'unsupported') : layer.imageData?.data ? (kind === 'raster' ? 'native' : 'cached-raster') : 'unsupported',
 			visible: !layer.hidden,
 			opacity: psdLayerOpacity(layer),
 			blendMode: layer.blendMode || 'normal',
@@ -1133,8 +1130,8 @@ function buildPsdAssets(layers: any[] | undefined, notes: LayerNotes, bitDepth: 
 		const visible = !layer.hidden, blendMode = editableBlendMode(layer.blendMode);
 		// Photoshop modes the compositors lack (dodge, burn, light, HSL, ...)
 		// render as normal; say so instead of badging the layer exact.
-		const modeExact = DOCUMENT_BLEND_MODE_SET.has(blendMode) && !psdFillApproximated(layer);
-		if (!DOCUMENT_BLEND_MODE_SET.has(blendMode)) { notes.add(name, (subject, plural) => `${subject} ${plural ? 'use' : 'uses'} ${blendMode}; reconstruction currently approximates ${plural ? 'them' : 'it'} as normal`); }
+		const modeExact = drawsBlendModeExactly(blendMode) && !psdFillApproximated(layer);
+		if (!drawsBlendModeExactly(blendMode)) { notes.add(name, (subject, plural) => `${subject} ${plural ? 'use' : 'uses'} ${blendMode}; reconstruction currently approximates ${plural ? 'them' : 'it'} as ${blendModeStandIn(blendMode)}`); }
 		if (psdFillApproximated(layer)) { notes.add(name, subject => `The fill opacity of ${subject} is applied like the ordinary opacity`); }
 		const activeMask = activePsdMask(layer), maskParameters = layer.mask || activeMask;
 		if (maskParameters?.userMaskFeather || maskParameters?.vectorMaskFeather) { notes.add(name, subject => `PSD mask feathering on ${subject} is not reconstructed`); }
@@ -1989,7 +1986,7 @@ function rasterAssetCount(assets: LayeredRasterAsset[] | undefined): number {
  * in linear light (and blends most of them perceptually), so only Normal over
  * hard-edged, fully opaque pixels is exact; the rest are close approximations.
  */
-const XCF_LINEAR_MODES: Record<number, string> = { 23: 'overlay', 28: 'normal', 30: 'multiply', 31: 'screen', 32: 'difference', 35: 'darken', 36: 'lighten', 52: 'exclusion' };
+const XCF_LINEAR_MODES: Record<number, string> = { 23: 'overlay', 28: 'normal', 30: 'multiply', 31: 'screen', 32: 'difference', 35: 'darken', 36: 'lighten', 52: 'exclusion', 33: 'gimp-33', 34: 'gimp-34', 41: 'gimp-41' };
 
 function hasOnlyHardAlpha(rgba: Uint8Array): boolean {
 	for (let i = 3; i < rgba.length; i += 4) { if (rgba[i] !== 0 && rgba[i] !== 255) { return false; } }
@@ -2220,7 +2217,7 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 		const blendMode = xcfBlendMode(mode);
 		const node: LayerNodeSummary = {
 			id: `xcf-layer-${index}`, name: name.value || `Layer ${index + 1}`,
-			kind: props.group ? 'group' : 'raster', support: props.group ? (blendMode === PASS_THROUGH && (props.opacity ?? 1) < 1 ? 'approximate' : 'native') : blendMode !== `gimp-${mode}` ? 'native' : 'approximate',
+			kind: props.group ? 'group' : 'raster', support: props.group ? (blendMode === PASS_THROUGH && (props.opacity ?? 1) < 1 ? 'approximate' : 'native') : drawsBlendModeExactly(blendMode) ? 'native' : 'approximate',
 			visible: props.visible !== false, opacity: props.opacity ?? 1, blendMode,
 			left: props.offsetX || 0, top: props.offsetY || 0, width: layerWidth, height: layerHeight,
 		};
@@ -2247,16 +2244,16 @@ function prepareXcfPreview(buffer: ArrayBuffer): PreparedXcf {
 		const linearMode = !props.group && XCF_LINEAR_MODES[mode] !== undefined;
 		if (linearMode && !(mode === 28 && (props.opacity ?? 1) >= 1 && (!pixels || hasOnlyHardAlpha(pixels)))) {
 			node.support = 'approximate';
-			warnings.push(`Layer “${node.name}” uses GIMP's linear-light ${blendMode} mode, composited here in perceptual sRGB`);
+			warnings.push(`Layer “${node.name}” uses GIMP's linear-light ${blendModeStandIn(blendMode)} mode, composited here in perceptual sRGB`);
 		}
-		if (blendMode.startsWith('gimp-') && !props.group) { warnings.push(`Layer “${node.name}” blend mode ${mode} is approximated as normal`); }
-		else if (mode !== 0 && !props.group && !linearMode) { warnings.push(`Layer “${node.name}” uses ${blendMode}; the quick preview is flattened normally, while Layers View preserves the blend mode`); }
+		if (!drawsBlendModeExactly(blendMode) && !props.group) { warnings.push(`Layer “${node.name}” blend mode ${mode} is approximated as ${blendModeStandIn(blendMode)}`); }
+		else if (mode !== 0 && !props.group && !linearMode) { warnings.push(`Layer “${node.name}” uses ${blendModeStandIn(blendMode)}; the quick preview is flattened normally, while Layers View preserves the blend mode`); }
 		if (props.group && (blendMode !== PASS_THROUGH || (props.opacity ?? 1) < 1)) { warnings.push(`Group “${node.name}” is composited as an isolated editable surface after opening Layers View`); }
 		// A group's own mode blends its isolated result like a layer's would:
 		// unknown modes fall back to normal and GIMP 2.10 modes run in linear light.
-		if (props.group && (blendMode.startsWith('gimp-') || mode === 5 || (XCF_LINEAR_MODES[mode] !== undefined && (mode !== 28 || (props.opacity ?? 1) < 1)))) {
+		if (props.group && (!drawsBlendModeExactly(blendMode) || mode === 5 || (XCF_LINEAR_MODES[mode] !== undefined && (mode !== 28 || (props.opacity ?? 1) < 1)))) {
 			node.support = 'approximate';
-			warnings.push(`Group “${node.name}” uses GIMP mode ${mode} (${blendMode}), approximated here`);
+			warnings.push(`Group “${node.name}” uses GIMP mode ${mode}, approximated here as ${blendModeStandIn(blendMode)}`);
 		}
 		let mask: Uint8Array | undefined;
 		if (maskPointer && props.applyMask) {

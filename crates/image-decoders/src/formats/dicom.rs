@@ -48,24 +48,24 @@ fn is_long_vr(vr: &str) -> bool {
 }
 
 #[derive(Clone, Copy)]
-struct TagEntry {
-    offset: usize,
-    length: u32,
+pub(super) struct TagEntry {
+    pub(super) offset: usize,
+    pub(super) length: u32,
 }
 
-struct Encoding {
+pub(super) struct Encoding {
     explicit: bool,
-    little: bool,
+    pub(super) little: bool,
     /// `Some(_)` for an encapsulated (compressed) transfer syntax, naming the
     /// decoder that handles it.
-    compressed: Option<CompressedCodec>,
+    pub(super) compressed: Option<CompressedCodec>,
 }
 
 /// Which decoder handles an encapsulated transfer syntax. All of them read
 /// the encapsulated fragments directly; see the module note on why none of
 /// this goes through `dicom-pixeldata`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum CompressedCodec {
+pub(super) enum CompressedCodec {
     /// 1.2.840.10008.1.2.4.50 — decoded by the `zune-jpeg` this crate already
     /// links for TIFF's compression 7.
     JpegBaseline,
@@ -88,19 +88,19 @@ enum CompressedCodec {
     Deflated,
 }
 
-struct DicomContext<'a> {
-    data: &'a [u8],
-    encoding: Encoding,
-    transfer_syntax: String,
-    tags: HashMap<u32, TagEntry>,
+pub(super) struct DicomContext<'a> {
+    pub(super) data: &'a [u8],
+    pub(super) encoding: Encoding,
+    pub(super) transfer_syntax: String,
+    pub(super) tags: HashMap<u32, TagEntry>,
     /// Where the sequences of `SEQUENCES_READ` are.
-    sequences: HashMap<u32, Nested>,
-    pixel_tag: u32,
-    pixel_offset: usize,
-    pixel_length: u32,
+    pub(super) sequences: HashMap<u32, Nested>,
+    pub(super) pixel_tag: u32,
+    pub(super) pixel_offset: usize,
+    pub(super) pixel_length: u32,
     /// Pixel Data written with VR OW. Explicit VR Big Endian then stores
     /// 8-bit samples byte-swapped in 16-bit words.
-    pixel_ow: bool,
+    pub(super) pixel_ow: bool,
 }
 
 /// Shared and Per-Frame Functional Groups of an enhanced multi-frame file.
@@ -345,6 +345,12 @@ fn no_pixel_data(data: &[u8], tags: &HashMap<u32, TagEntry>) -> DecodeError {
 
 /// Mirrors TS `parseDicomContext()`.
 fn parse_dicom_context(data: &[u8]) -> Result<DicomContext<'_>, DecodeError> {
+    parse_header(data, true)
+}
+
+/// [`parse_dicom_context`] of a file, or of the start of one that may go on
+/// behind `data`. Nothing is guessed from where such a start ends.
+pub(super) fn parse_header(data: &[u8], whole: bool) -> Result<DicomContext<'_>, DecodeError> {
     let meta = file_meta_start(data);
     let has_meta = meta.is_some();
     let mut offset: usize = meta.unwrap_or(0);
@@ -395,25 +401,24 @@ fn parse_dicom_context(data: &[u8]) -> Result<DicomContext<'_>, DecodeError> {
             // one raw deflate stream. `decode_dicom_impl` inflates it before
             // parsing, so by the time the body is read it is plain explicit
             // little-endian.
-            "1.2.840.10008.1.2.1.99" => Encoding {
+            "1.2.840.10008.1.2.1.99" if whole => Encoding {
                 explicit: true,
                 little: true,
                 compressed: None,
             },
-            // Baseline, and the retired progressive processes, which the same
-            // decoder reads.
-            "1.2.840.10008.1.2.4.50" | "1.2.840.10008.1.2.4.53" | "1.2.840.10008.1.2.4.55" => {
+            "1.2.840.10008.1.2.4.50" => Encoding {
+                explicit: true,
+                little: true,
+                compressed: Some(CompressedCodec::JpegBaseline),
+            },
+            // Extended, and the retired progressive processes: 8 or 12 bits.
+            "1.2.840.10008.1.2.4.51" | "1.2.840.10008.1.2.4.53" | "1.2.840.10008.1.2.4.55" => {
                 Encoding {
                     explicit: true,
                     little: true,
-                    compressed: Some(CompressedCodec::JpegBaseline),
+                    compressed: Some(CompressedCodec::JpegExtended),
                 }
             }
-            "1.2.840.10008.1.2.4.51" => Encoding {
-                explicit: true,
-                little: true,
-                compressed: Some(CompressedCodec::JpegExtended),
-            },
             "1.2.840.10008.1.2.1.98" => Encoding {
                 explicit: true,
                 little: true,
@@ -530,7 +535,10 @@ fn parse_dicom_context(data: &[u8]) -> Result<DicomContext<'_>, DecodeError> {
                 encoding.little,
                 0,
             )
-            .or_else(|| find_sequence_end(data, el.value_offset, encoding.little).ok())
+            .or_else(|| {
+                let end = || find_sequence_end(data, el.value_offset, encoding.little).ok();
+                whole.then(end).flatten()
+            })
             .ok_or_else(|| DecodeError::new("Unsupported unterminated DICOM sequence"))?;
             if SEQUENCES_READ.contains(&el.tag) {
                 sequences.insert(
@@ -587,18 +595,18 @@ fn parse_dicom_context(data: &[u8]) -> Result<DicomContext<'_>, DecodeError> {
     })
 }
 
-struct DicomImageInfo {
-    rows: u32,
-    columns: u32,
-    samples: u32,
+pub(super) struct DicomImageInfo {
+    pub(super) rows: u32,
+    pub(super) columns: u32,
+    pub(super) samples: u32,
     planar: u32,
-    bits_allocated: u32,
+    pub(super) bits_allocated: u32,
     bits_stored: u32,
     signed: bool,
-    frames: u32,
-    photometric: String,
+    pub(super) frames: u32,
+    pub(super) photometric: String,
     /// The frame shown: the requested one, or the last.
-    frame: u32,
+    pub(super) frame: u32,
     slope: f64,
     intercept: f64,
     /// Modality LUT, which takes the place of slope and intercept.
@@ -783,7 +791,7 @@ fn pow2(exp: f64) -> f64 {
 
 /// Mirrors TS `dicomImageInfo()`.
 #[allow(clippy::too_many_lines)] // one field after another
-fn dicom_image_info(
+pub(super) fn dicom_image_info(
     context: &DicomContext,
     frame_index: u32,
 ) -> Result<DicomImageInfo, DecodeError> {
@@ -1999,7 +2007,7 @@ fn decode_own_codec_frame(
             }
         }
         CompressedCodec::JpegExtended
-            if crate::formats::ljpeg::sequential_precision(&encoded) != Some(8) =>
+            if crate::formats::ljpeg::huffman_dct_precision(&encoded) != Some(8) =>
         {
             decode_extended_jpeg_frame(&encoded, info, bytes_per_sample, missing_rows)?
         }
@@ -2103,7 +2111,7 @@ fn decode_extended_jpeg_frame(
 }
 
 /// Pixel Data stored as words (OW): the tag every integer frame is read as.
-const PIXEL_DATA: u32 = 0x7fe0_0010;
+pub(super) const PIXEL_DATA: u32 = 0x7fe0_0010;
 
 /// The rescaled output sample of every raw 8- or 16-bit code: `read_sample`'s
 /// value times Rescale Slope plus Intercept, as f32 — exactly what the
@@ -2689,21 +2697,31 @@ pub(crate) fn dicom_jpeg2000_frame_impl(
     min_bytes: usize,
 ) -> Result<Option<DicomJpeg2000Frame>, DecodeError> {
     let context = parse_dicom_context(data)?;
+    if data.len() - context.pixel_offset.min(data.len()) < min_bytes {
+        return Ok(None);
+    }
+    let info = dicom_image_info(&context, frame_index)?;
+    jpeg2000_frame(&context, &info, min_bytes)
+}
+
+pub(super) fn jpeg2000_frame(
+    context: &DicomContext,
+    info: &DicomImageInfo,
+    min_bytes: usize,
+) -> Result<Option<DicomJpeg2000Frame>, DecodeError> {
     let codec = CompressedCodec::Jpeg2000;
     let classic = ["1.2.840.10008.1.2.4.90", "1.2.840.10008.1.2.4.91"];
     if context.encoding.compressed != Some(codec)
         || !classic.contains(&context.transfer_syntax.as_str())
-        || data.len() - context.pixel_offset.min(data.len()) < min_bytes
     {
         return Ok(None);
     }
-    let info = dicom_image_info(&context, frame_index)?;
-    let codestream = encapsulated_frame_bytes(&context, &info, codec)?;
+    let codestream = encapsulated_frame_bytes(context, info, codec)?;
     if codestream.len() < min_bytes {
         return Ok(None);
     }
     Ok(Some(DicomJpeg2000Frame {
-        header: data[..context.pixel_offset].to_vec(),
+        header: context.data[..context.pixel_offset].to_vec(),
         codestream,
     }))
 }
@@ -2731,7 +2749,18 @@ pub(crate) fn decode_dicom_with(
     let data = inflated.as_deref().unwrap_or(data);
 
     let context = parse_dicom_context(data)?;
-    let mut info = dicom_image_info(&context, frame_index)?;
+    let info = dicom_image_info(&context, frame_index)?;
+    let shown = info.frame;
+    decode_frame(context, info, shown, shares)
+}
+
+/// Decode frame `info.frame` of `context`, which is frame `shown` of the file.
+pub(super) fn decode_frame(
+    context: DicomContext,
+    mut info: DicomImageInfo,
+    shown: u32,
+    shares: Option<Jpeg2000Shares>,
+) -> Result<DicomImage, DecodeError> {
     let swapped = big_endian_ow_bytes(&context, &info);
     let context = match &swapped {
         Some(bytes) => DicomContext {
@@ -2852,7 +2881,7 @@ pub(crate) fn decode_dicom_with(
     if let Some(entry) = fields.iter_mut().find(|(k, _)| k == "photometric") {
         entry.1 = JsonValue::Str(photometric.clone());
     }
-    fields.push(("frameIndex".to_string(), JsonValue::Num(safe_frame as f64)));
+    fields.push(("frameIndex".to_string(), JsonValue::Num(shown as f64)));
     if missing_rows > 0 {
         fields.push((
             "decodeWarning".to_string(),

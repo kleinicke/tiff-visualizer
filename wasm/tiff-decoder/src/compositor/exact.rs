@@ -12,10 +12,11 @@
 //! TypeScript for everything else (masks, arithmetic modes, other channel
 //! counts, offset document layers, the remaining adjustments).
 
+use super::document::{blend_document_color, blend_document_unit, is_whole_color};
 use wasm_bindgen::prelude::*;
 
 /// `Math.max(a, b)`: NaN if either is NaN, and +0 above -0.
-fn js_max(a: f64, b: f64) -> f64 {
+pub(super) fn js_max(a: f64, b: f64) -> f64 {
     if a.is_nan() || b.is_nan() {
         f64::NAN
     } else if a > b {
@@ -29,7 +30,7 @@ fn js_max(a: f64, b: f64) -> f64 {
 }
 
 /// `Math.min(a, b)`: NaN if either is NaN, and -0 below +0.
-fn js_min(a: f64, b: f64) -> f64 {
+pub(super) fn js_min(a: f64, b: f64) -> f64 {
     if a.is_nan() || b.is_nan() {
         f64::NAN
     } else if a < b {
@@ -44,7 +45,7 @@ fn js_min(a: f64, b: f64) -> f64 {
 }
 
 /// `Math.max(0, Math.min(1, value))`.
-fn js_clamp_unit(value: f64) -> f64 {
+pub(super) fn js_clamp_unit(value: f64) -> f64 {
     js_max(0.0, js_min(1.0, value))
 }
 
@@ -90,8 +91,29 @@ fn blend_document_value(below: f64, source: f64, mode: u32, type_max: f64) -> f6
         5 => js_max(below, source),
         6 => (below - source).abs(),
         7 => below + source - 2.0 * below * source / max,
-        _ => source,
+        0 => source,
+        _ => blend_document_unit(below / max, source / max, mode) * max,
     }
+}
+
+/// `compositeWholeColor`: one invalid channel leaves no color to compare.
+fn compose_whole_color(
+    below: [f64; 3],
+    source: [f64; 3],
+    mode: u32,
+    (sa, da, oa): (f64, f64, f64),
+    type_max: f64,
+) -> [f64; 3] {
+    if !below.iter().chain(&source).all(|value| value.is_finite()) {
+        return [f64::NAN; 3];
+    }
+    let blended = blend_document_color(below, source, mode, type_max);
+    std::array::from_fn(|channel| {
+        ((1.0 - sa) * da * below[channel]
+            + (1.0 - da) * sa * source[channel]
+            + da * sa * blended[channel])
+            / oa
+    })
 }
 
 #[allow(clippy::too_many_arguments)] // The TypeScript helper's parameter list.
@@ -541,6 +563,7 @@ impl ExactRgbaComposite {
         if source.len() != self.data.len() {
             return Err(JsValue::from_str("Document layer must cover the canvas"));
         }
+        let whole_color = is_whole_color(mode);
         for pixel in 0..self.covered.len() {
             let offset = pixel * 4;
             let source_alpha = js_clamp_unit(source[offset + 3].value() / maximum * opacity);
@@ -559,6 +582,17 @@ impl ExactRgbaComposite {
                         store(source[offset + channel].value() * value_scale);
                 }
                 self.covered_count += 1.0;
+            } else if whole_color {
+                let result = compose_whole_color(
+                    std::array::from_fn(|channel| f64::from(self.data[offset + channel])),
+                    std::array::from_fn(|channel| source[offset + channel].value() * value_scale),
+                    mode,
+                    (source_alpha, da, oa),
+                    self.type_max,
+                );
+                for channel in 0..3 {
+                    self.data[offset + channel] = store(result[channel]);
+                }
             } else {
                 for channel in 0..3 {
                     let foreground = source[offset + channel].value() * value_scale;
