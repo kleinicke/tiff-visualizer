@@ -24,7 +24,14 @@ public final class ViewerServer implements AutoCloseable {
     private final boolean folder;
     private final String prefix = "/" + UUID.randomUUID() + "/";
     private final String authority;
-    public ViewerServer(Path file, String kind) throws IOException {
+    private final Exporter exporter;
+
+    /** Receives a file the viewer exports, as a temporary file that is then the receiver's to delete. */
+    public interface Exporter { void export(String name, Path content); }
+
+    public ViewerServer(Path file, String kind) throws IOException { this(file, kind, null); }
+    public ViewerServer(Path file, String kind, Exporter exporter) throws IOException {
+        this.exporter = exporter;
         if (!"image".equals(kind)) throw new IllegalArgumentException("Unknown viewer");
         this.file = file.toRealPath();
         folder = Files.isDirectory(this.file);
@@ -56,6 +63,10 @@ public final class ViewerServer implements AutoCloseable {
             }
             if ("PUT".equals(exchange.getRequestMethod()) && relative.startsWith("state/")) {
                 saveState(exchange, relative.substring("state/".length()));
+                return;
+            }
+            if ("PUT".equals(exchange.getRequestMethod()) && relative.equals("export")) {
+                receiveExport(exchange);
                 return;
             }
             if (!"GET".equals(exchange.getRequestMethod())) {
@@ -255,6 +266,25 @@ public final class ViewerServer implements AutoCloseable {
         if (target.equals("document")) ViewerSessionState.document(file.toString(), json.strip());
         else ViewerSessionState.formats(json.strip());
         exchange.sendResponseHeaders(204, -1);
+    }
+    /** Same-origin page writes only. The page is answered before anyone is asked where the file goes. */
+    private void receiveExport(HttpExchange exchange) throws IOException {
+        String query = Objects.toString(exchange.getRequestURI().getRawQuery(), "");
+        if (exporter == null || !"same-origin".equals(exchange.getRequestHeaders().getFirst("Sec-Fetch-Site"))
+                || !query.startsWith("name=")) {
+            exchange.sendResponseHeaders(403, -1); return;
+        }
+        String name = URLDecoder.decode(query.substring("name=".length()), StandardCharsets.UTF_8)
+            .replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_");
+        Path content = Files.createTempFile("viewer-export-", null);
+        try {
+            Files.copy(exchange.getRequestBody(), content, StandardCopyOption.REPLACE_EXISTING);
+            exchange.sendResponseHeaders(204, -1);
+        } catch (IOException error) {
+            Files.deleteIfExists(content);
+            throw error;
+        }
+        exporter.export(name, content);
     }
     private static final java.util.regex.Pattern RANGE = java.util.regex.Pattern.compile("bytes=(\\d+)-(\\d*)");
     /** Streams a file, answering a single `bytes=a-b` Range with 206 so the viewer reads only the planes it shows. */

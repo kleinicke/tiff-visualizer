@@ -1,10 +1,12 @@
 import { robustRange } from './modules/robust-range.js';
 import { encodeDepthPlane } from './modules/depth-plane.js';
-import { installShortcutListKey, menuShortcut, showShortcutList } from './modules/keyboard-shortcuts.js';
+import { updateLandmarks } from './modules/page-landmarks.js';
+import { installPanelKeys, installShortcutListKey, menuShortcut, showShortcutList } from './modules/keyboard-shortcuts.js';
 import { extraMetadataFields, shownIncomplete } from './modules/incomplete-image.js';
 import { AxisPlayback, PLAYBACK_RATES } from './modules/axis-playback.js';
 import { NavigationKeys } from './modules/navigation-shortcuts.js';
 import type { ActiveImageProcessor } from './modules/active-image.js';
+import type { ColorSwitch } from './modules/light-view.js';
 import { HeldRange } from './modules/held-range.js';
 import { takeViewerInbox } from '../shared/viewer-inbox';
 import { parseAutomationRequest, type HostToViewerMessage, type ViewerToHostMessage, type FormatInfo } from '../shared/viewer-protocol';
@@ -454,6 +456,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		return looksEmpty(imageElement) ? getActiveImage() : null;
 	}, message => vscode.postMessage(message));
 	installShortcutListKey();
+	installPanelKeys(message => vscode.postMessage(message));
 	const metadataPanel = new MetadataPanel(settingsManager, vscode);
 	const debayerPanel = new DebayerPanel(settings => { void handleDebayerSettingsChanged(settings); });
 	// Do not initialize the multi-megabyte WASM module merely because the
@@ -3108,6 +3111,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		zoomController.setCanvas(canvas);
 		zoomController.setImageLoaded();
 		mouseHandler.setImageElement(nextImageElement);
+		updateLandmarks(nextImageElement, currentResource());
 		// A persisted channel composite or an already-open analysis panel can
 		// affect the visible result immediately. Ordinary measurement/cache
 		// invalidation does not, so keep it out of the first-paint task.
@@ -4467,8 +4471,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 					type: 'didGetLayerExportCompatibility',
 					options: layerManager.hasCompositeStack()
 						? layerWriter!.analyzeLayerExports(layerManager.layers)
-						: [{ format: 'png', label: 'PNG', description: '✓ Rendered image', detail: 'Exports exactly the current rendered image.', compatible: true },
-							...(currentColorBar() ? [{ format: 'png', colorBar: true, label: 'PNG with color bar', description: '✓ Rendered image and value scale', detail: 'Adds the color bar with its value labels to the right of the image.', compatible: true }] : [])],
+						: [{ format: 'png', label: 'PNG', description: '✓ Rendered image', detail: 'Keeps the image as you see it, in 8-bit colours. The original sample values are not kept.', compatible: true },
+							...(currentColorBar() ? [{ format: 'png', colorBar: true, label: 'PNG with color bar', description: '✓ Rendered image and value scale', detail: 'Keeps the image as you see it plus the color bar and its value labels on the right, in 8-bit colours. The original sample values are not kept.', compatible: true }] : [])],
 				});
 				break;
 
@@ -5802,8 +5806,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) {
 			container.addEventListener(type, event => zoomController.handleTouch(event as TouchEvent), { passive: false });
 		}
-		// Wheel zoom handling
-		container.addEventListener('wheel', (e) => {
+		// Wheel zoom handling. On the document, not the container: on the website
+		// a zoomed image scrolls the page, which can move the body out from under
+		// the pointer, and the wheel must still reach the image.
+		document.addEventListener('wheel', (e) => {
 			// Prevent pinch to zoom
 			if (e.ctrlKey) {
 				e.preventDefault();
@@ -6042,6 +6048,11 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			if (currentLoadFormat === 'PNG/JPEG' && pngProcessor.hasPalette) {
 				const shown = pngProcessor.showsPaletteIndex;
 				displayItems.push(createMenuItem(shown ? '✓ Use Palette Index as Value' : 'Use Palette Index as Value', () => { void showPaletteIndex(!shown); }));
+			}
+
+			const colorSwitch = activeProcessor()?.colorSwitch;
+			if (colorSwitch) {
+				displayItems.push(createMenuItem(`${colorSwitch.on ? '✓ ' : ''}${colorSwitch.label}`, () => { void useColorSwitch(colorSwitch); }));
 			}
 
 			// "Apply Colormap" (pseudocolor): map a single-channel scalar to colors.
@@ -6770,6 +6781,21 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	/** Read a palette PNG by its class numbers, or by its colours again. */
 	async function showPaletteIndex(show: boolean): Promise<void> {
 		if (await pngProcessor.showPaletteIndex(show)) { await showChangedSamples(); }
+	}
+
+	/** Draw the open picture through one of the switches of light-view.ts, or as stored again. */
+	async function useColorSwitch({ label, on, set }: ColorSwitch): Promise<void> {
+		const generation = navigation.generation;
+		let done = false;
+		try { done = await set(!on); }
+		catch (error) { console.warn(`[ColorSwitch] ${label} failed:`, error); }
+		if (generation !== navigation.generation) { return; }
+		if (!done) {
+			vscode.postMessage({ type: 'showMessage', level: 'warning', message: `"${label}" cannot be used for this file.` });
+			return;
+		}
+		await showChangedSamples();
+		mouseHandler.refreshAtPointer();
 	}
 
 	/** Another picture of the open file took over: its layers composed, one channel, or palette indices. */

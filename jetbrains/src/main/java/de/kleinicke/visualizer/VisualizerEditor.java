@@ -29,19 +29,11 @@ public final class VisualizerEditor extends UserDataHolderBase implements FileEd
             String kind = "image";
             Path source = Path.of(file.getPath());
             // The metadata file of a Zarr dataset stands for its folder.
-            server = new ViewerServer(ViewerFormats.isZarrDocument(file.getName()) ? source.getParent() : source, kind);
+            server = new ViewerServer(ViewerFormats.isZarrDocument(file.getName()) ? source.getParent() : source, kind,
+                new ExportDialog(panel, source.getParent()));
             // Set before browser creation: changing the live OSR cap did not update
             // animation cadence in the tested runtime (30 fps versus 60 fps).
             browser = new com.intellij.ui.jcef.JBCefBrowserBuilder().setWindowlessFramerate(60).build();
-            browser.getJBCefClient().getCefClient().addDownloadHandler(new org.cef.handler.CefDownloadHandlerAdapter() {
-                @Override public boolean onBeforeDownload(org.cef.browser.CefBrowser cef,
-                        org.cef.callback.CefDownloadItem item, String suggestedName,
-                        org.cef.callback.CefBeforeDownloadCallback callback) {
-                    // JCEF's native Save dialog owns the destination and overwrite confirmation.
-                    callback.Continue(suggestedName, true);
-                    return true;
-                }
-            });
             if (kind.equals("image")) {
                 imageStatus = new ImageStatusBridge(browser, server.url());
                 macScroll = new MacImageScroll(browser, server.url());

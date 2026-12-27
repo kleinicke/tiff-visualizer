@@ -35,7 +35,8 @@ image again.
 Set `tiffVisualizer.scrollToZoom` to `true` to zoom with the wheel or trackpad
 scroll alone, about the cursor, and to pan by dragging the image. Single clicks
 do not zoom in either mode; double-click fits the image when scroll-to-zoom is
-enabled. Turning the setting off clears any drag displacement while keeping the current zoom level. Drag
+enabled. On the website and in JetBrains scroll-to-zoom is on by default; turn
+it off under **More → Scroll to zoom** on the website. Turning the setting off clears any drag displacement while keeping the current zoom level. Drag
 position is preserved with the viewer's zoom state when its tab is restored.
 
 Use **Scientific Image Visualizer: Toggle Scroll to Zoom** in the Command Palette

@@ -1,9 +1,10 @@
+import { hdrEncoding, type HdrEncoding } from './light-view.js';
 import { getWasmModule } from './tiff-wasm-wrapper.js';
 
 /** CICP numbers of the matrices WebCodecs names. */
 const MATRICES: Readonly<Record<string, number>> = { rgb: 0, bt709: 1, unspecified: 2, bt470bg: 5, smpte170m: 6, 'bt2020-ncl': 9 };
-/** Encodings the page draws as sRGB; samples in others need converting to look right. */
-const SRGB_LIKE = new Set(['iec61966-2-1', 'bt709', 'smpte170m', 'unspecified']);
+/** CICP transfers the page draws as sRGB; samples in others need converting to look right. */
+const SRGB_LIKE = new Set([1, 2, 6, 13]);
 const MAX_PIXELS = 64_000_000;
 const ROWS_PER_CALL = 256;
 
@@ -13,12 +14,14 @@ const ROWS_PER_CALL = 256;
  * its Y'CbCr planes, and Rust converts them. Null leaves the file to the
  * canvas: transparency, animations, turned pictures, and colours that are not
  * sRGB (a wide gamut, PQ or HLG), which the browser converts for display.
+ * With `hdr`, only PQ and HLG pictures are read, with what their samples mean.
  */
-export async function decodeDeepAvif(bytes: ArrayBuffer): Promise<{ data: Uint16Array; width: number; height: number; bits: number } | null> {
+export async function decodeDeepAvif(bytes: ArrayBuffer, hdr = false): Promise<{ data: Uint16Array; width: number; height: number; bits: number; hdr?: HdrEncoding } | null> {
 	if (typeof ImageDecoder !== 'function') { return null; }
 	const wasm = await getWasmModule();
 	if (typeof wasm?.yuv_rows_to_rgb16 !== 'function') { return null; }
-	const { rows, icc }: { rows: [string, string][]; icc?: unknown } = JSON.parse(wasm.image_details(new Uint8Array(bytes), 'avif'));
+	// WebCodecs names no transfer for PQ, HLG and others, so the file's own code decides.
+	const { rows, icc, cicp: [primaries, transfer] = [2, 2] }: { rows: [string, string][]; icc?: unknown; cicp?: [number, number] } = JSON.parse(wasm.image_details(new Uint8Array(bytes), 'avif'));
 	if (icc || rows.some(([name]) => name === 'Rotation' || name === 'Mirrored' || name === 'Animation')) { return null; }
 
 	const decoder = new ImageDecoder({ data: bytes, type: 'image/avif', colorSpaceConversion: 'none' });
@@ -27,10 +30,12 @@ export async function decodeDeepAvif(bytes: ArrayBuffer): Promise<{ data: Uint16
 		frame = (await decoder.decode()).image;
 		const [, subsampling, depth] = /^I4(20|22|44)P(10|12)$/.exec(String(frame.format)) ?? [];
 		const rect = frame.visibleRect;
-		const { primaries, transfer, matrix, fullRange } = frame.colorSpace;
+		const { matrix, fullRange } = frame.colorSpace;
 		const coefficients = MATRICES[matrix ?? 'unspecified'];
-		if (!depth || !rect || coefficients === undefined || rect.width * rect.height > MAX_PIXELS
-			|| !['bt709', 'unspecified'].includes(primaries ?? 'unspecified') || !SRGB_LIKE.has(transfer ?? 'unspecified')) { return null; }
+		if (!depth || !rect || coefficients === undefined || rect.width * rect.height > MAX_PIXELS) { return null; }
+		// The planes become RGB of the full range below.
+		const encoding = hdr ? hdrEncoding(primaries, transfer, true) : undefined;
+		if (hdr ? !encoding : (primaries !== 1 && primaries !== 2) || !SRGB_LIKE.has(transfer)) { return null; }
 		const { width, height } = rect;
 		const planes = new ArrayBuffer(frame.allocationSize());
 		const layout = await frame.copyTo(planes);
@@ -51,7 +56,7 @@ export async function decodeDeepAvif(bytes: ArrayBuffer): Promise<{ data: Uint16
 				strides, first, end, chromaFirst, width, height, halvedColumns, halvedRows, bits, coefficients, fullRange === true,
 			), first * width * 3);
 		}
-		return { data, width, height, bits };
+		return { data, width, height, bits, ...(encoding ? { hdr: encoding } : {}) };
 	} finally {
 		frame?.close();
 		decoder.close();

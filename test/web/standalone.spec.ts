@@ -22,7 +22,7 @@ test('home opens the overview while retaining image tabs', async ({ page }) => {
   await expect(canvas).toBeVisible();
   await expect(page.locator('#web-empty-state')).toBeHidden();
   await page.getByRole('link', { name: /^Scientific Image Visualizer/ }).click();
-  await page.getByRole('button', { name: 'Close house.tif', exact: true }).click();
+  await page.getByTitle('Close house.tif', { exact: true }).click();
   await expect(page.locator('#web-empty-state')).toBeVisible();
   await expect(page.getByRole('tab')).toHaveCount(1);
   await page.getByRole('tab', { name: 'remote.tif', exact: true }).click();
@@ -46,8 +46,8 @@ test('new images reset zoom and closing the last tab clears the viewer', async (
   await page.locator('#web-url-dialog-form').evaluate(form => (form as HTMLFormElement).requestSubmit());
   await expect(page.getByRole('tab', { name: 'new.tif' })).toBeVisible();
   await expect(page.locator('#web-status-zoom')).toHaveText('Whole Image');
-  await page.getByRole('button', { name: 'Close house.tif', exact: true }).click();
-  await page.getByRole('button', { name: 'Close new.tif', exact: true }).click();
+  await page.getByTitle('Close house.tif', { exact: true }).click();
+  await page.getByTitle('Close new.tif', { exact: true }).click();
   await expect(page.locator('#web-empty-state')).toBeVisible();
   await expect(canvas).toHaveCount(0);
   await expect(page.locator('.pyramid-scene')).toHaveCount(0);
@@ -275,10 +275,10 @@ test('keeps separately opened images available as toolbar tabs', async ({ page }
   await page.keyboard.press('ArrowRight');
   await expect(page.getByRole('tab', { name: 'orientation_tag1.tif' })).toHaveAttribute('aria-selected', 'true');
 
-  await page.getByRole('button', { name: 'Close orientation_tag2.tif' }).click();
+  await page.getByTitle('Close orientation_tag2.tif', { exact: true }).click();
   await expect(page.getByRole('tab')).toHaveCount(1);
-  await expect(page.getByRole('button', { name: 'Close orientation_tag1.tif' })).toBeVisible();
-  await page.getByRole('button', { name: 'Close orientation_tag1.tif' }).click();
+  await expect(page.getByTitle('Close orientation_tag1.tif', { exact: true })).toBeVisible();
+  await page.getByTitle('Close orientation_tag1.tif', { exact: true }).click();
   await expect(page.getByRole('tab')).toHaveCount(0);
   await expect(page.getByRole('button', { name: /Drop images here/ })).toBeVisible();
 });
