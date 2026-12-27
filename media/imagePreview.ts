@@ -5660,6 +5660,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				inspectItems.push(createMenuItem(decayPanel.isVisible() ? 'Close Decay Curve' : 'Decay Curve…', () => decayPanel.toggle()));
 			}
 
+			if (planeNavProcessor?.metadata?.scenesTogether && planeSelection.indices.S !== ALL_SCENES) {
+				displayItems.push(createMenuItem('Show All Scenes Together', () => selectPlane('S', ALL_SCENES)));
+			}
+
 			if (planeSelection.projection) {
 				displayItems.push(createMenuItem('Show Single Planes', () => setProjection(undefined)));
 			} else {
@@ -6485,11 +6489,15 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		}));
 	}
 
+	/** The index of a CZI's `S` axis that shows every scene at its place on the slide. */
+	const ALL_SCENES = -1;
+
 	/** CZI / ND2 / LIF. */
 	function planeControlsFromSelectors(metadata: Record<string, any>): NavControlSpec[] {
 		const { projection } = planeSelection;
+		const allScenes = planeSelection.indices.S === ALL_SCENES;
 		// The projected axis has no position; its row chooses the projection.
-		const selectors = readSelectors(metadata).filter(selector => selector.name !== projection?.axis).map(selector => ({
+		const selectors = readSelectors(metadata).filter(selector => selector.name !== projection?.axis && !(allScenes && selector.name === 'S')).map(selector => ({
 			...selector,
 			// While the composite is on, the C control shows the soloed channel.
 			value: selector.name === 'C' && selectorSolosChannels() && compositeSelectorChannel !== null
@@ -6500,6 +6508,18 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			if (selector.name === 'C' && selectorSolosChannels()) { soloFromSelector(index); return; }
 			selectPlane(selector.name, index);
 		});
+		const scenes = allScenes && readSelectors(metadata).find(selector => selector.name === 'S');
+		if (scenes) {
+			// A row of its own, so that one scene still opens with the usual control.
+			controls.unshift({
+				key: 'all-scenes',
+				label: 'S',
+				size: scenes.size + 1,
+				value: 0,
+				labels: ['All scenes', ...Array.from({ length: scenes.size }, (_, index) => scenes.labels?.[index] ?? `Scene ${index + 1}`)],
+				go: index => { if (index > 0) { selectPlane('S', index - 1); } },
+			});
+		}
 		if (projection) {
 			controls.push({
 				key: 'projection',

@@ -1,17 +1,11 @@
 import { expect, test } from '@playwright/test';
 import fs from 'node:fs';
 
+import { cziSegment } from './czi-file';
 import { captureViewerMessages, collectProblems } from './viewer-automation';
 
 /** `file` with attachments, laid out as ZEN writes them. */
 function withAttachments(file: Buffer, attachments: { name: string, type: string, data: Buffer }[]): Buffer {
-  const segment = (id: string, data: Buffer) => {
-    const header = Buffer.alloc(32);
-    header.write(id, 'latin1');
-    header.writeBigInt64LE(BigInt(data.length), 16);
-    header.writeBigInt64LE(BigInt(data.length), 24);
-    return Buffer.concat([header, data]);
-  };
   const parts = [file];
   let position = file.length;
   const entries = attachments.map(({ name, type, data }) => {
@@ -23,13 +17,13 @@ function withAttachments(file: Buffer, attachments: { name: string, type: string
     const head = Buffer.alloc(256);
     head.writeInt32LE(data.length, 0);
     entry.copy(head, 16);
-    parts.push(segment('ZISRAWATTACH', Buffer.concat([head, data])));
+    parts.push(cziSegment('ZISRAWATTACH', Buffer.concat([head, data])));
     position += parts[parts.length - 1].length;
     return entry;
   });
   const count = Buffer.alloc(256);
   count.writeInt32LE(entries.length, 0);
-  const result = Buffer.concat([...parts, segment('ZISRAWATTDIR', Buffer.concat([count, ...entries]))]);
+  const result = Buffer.concat([...parts, cziSegment('ZISRAWATTDIR', Buffer.concat([count, ...entries]))]);
   result.writeBigInt64LE(BigInt(position), 32 + 0x48);
   return result;
 }
