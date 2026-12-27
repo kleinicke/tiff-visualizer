@@ -163,6 +163,8 @@ pub(crate) mod raw_volume;
 pub(crate) mod scientific_common;
 #[cfg(feature = "sdt")]
 pub(crate) mod sdt;
+#[cfg(feature = "npy")]
+pub(crate) mod tensor_files;
 #[cfg(feature = "tiff")]
 pub(crate) mod tiff;
 
