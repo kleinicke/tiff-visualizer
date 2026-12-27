@@ -5,7 +5,7 @@ import { imageRaster, retainedBytes, type ActiveImage, type DecodedSnapshot } fr
 
 import { PfmProcessor } from './pfm-processor.js';
 import { extraMetadataFields, reportIncompleteImage } from './incomplete-image.js';
-import { DecodeWorkerClient } from './decode-worker-client.js';
+import { DecodeWorkerClient, type DecodeWorkerLike } from './decode-worker-client.js';
 import { DecoderVerdict, RangedFile } from './ranged-source.js';
 import { isSourceOffered } from './pushed-source.js';
 import { displayTransform } from './icc-display.js';
@@ -394,7 +394,8 @@ export class ScientificArrayProcessor extends PfmProcessor {
 		if (this._rangedTried !== src) {
 			this._rangedTried = src;
 			// A file the host already sends whole needs no reads of its own.
-			this._rangedFile = this.config.ranged === 'nd2' || this.config.ranged === 'lif' ? await RangedFile.open(src, signal)
+			this._rangedFile = this.config.ranged === 'nd2' ? await RangedFile.open(src, signal)
+				: this.config.ranged === 'lif' ? await this._openLeica(src, worker, signal)
 				: isSourceOffered(src) ? null : await (this.config.ranged === 'dicom' ? RangedFile.openDicom(src, signal) : RangedFile.openDataset(src, signal));
 		}
 		const file = this._rangedFile;
@@ -420,6 +421,20 @@ export class ScientificArrayProcessor extends PfmProcessor {
 			this._rangedFile = null;
 			return null;
 		}
+	}
+
+	/** A LIF or LOF, or the files of a LAS X project, whose XML begins with none of the binary signatures. */
+	private async _openLeica(src: string, worker: DecodeWorkerLike, signal?: AbortSignal): Promise<RangedFile | null> {
+		const file = await RangedFile.open(src, signal);
+		if (!file || ![0x3c, 0xef, 0xfe, 0xff].includes(file.firstByte ?? 0)) { return file; }
+		const { openLasXProject } = await import('./las-x-project.js');
+		const { file: project, missing } = await openLasXProject(src, worker, signal);
+		if (missing.length) {
+			const more = missing.length > 3 ? ` and ${missing.length - 3} more` : '';
+			this.vscode.postMessage({ type: 'showMessage', level: 'warning',
+				message: `This LAS X project is shown without the images whose files could not be read: ${missing.slice(0, 3).join(', ')}${more}` });
+		}
+		return project;
 	}
 
 	/** Whether the shown rows are the stored ones in reverse order. */
