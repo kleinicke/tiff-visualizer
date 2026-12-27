@@ -518,6 +518,14 @@ exactly carry no second copy.
   of the shown plane (LIF). A large file opens without being read whole, and
   stepping through planes reads only each new plane.
 
+  **Projections.** In CZI, ND2, LIF and FITS files, the right-click menu has
+  **Maximum Projection over Z** (or over T, a detector axis, ...). It shows all
+  planes of the axis as one picture; the axis' slider turns into a list with
+  mean, sum and minimum, and **Single planes** to go back. Values, histogram and
+  measurements are those of the projection, and a channel composite projects
+  every channel. Planes missing from the file are left out and counted in the
+  controls. Mosaics too large to hold whole cannot be projected.
+
 - **CZI** — Zeiss microscopy (ZISRAW). Each plane is stored as its own
   subblock, so the overlay gives one slider per non-spatial axis (Z, C, T, ...)
   and mosaic tiles are assembled into the full frame. Arrow keys step through Z
@@ -542,8 +550,12 @@ exactly carry no second copy.
   `B` control and open on their first image, and blocks that hold several
   detector channels add `C`. Decay curves and other blocks without an image
   are drawn as one row per curve. Uncompressed, ZIP- and LZ4-compressed blocks
-  are supported. Pixels without photons have no mean arrival time (NaN). Mean arrival is an exploratory visualization, not a fitted
-  fluorescence lifetime.
+  are supported. Pixels without photons have no mean arrival time (NaN).
+  Mean arrival is an exploratory visualization, not a fitted fluorescence
+  lifetime. **Decay Curve…** in the right-click menu plots the photons over
+  time of the pixel under the pointer, beside those of the selected ROIs or the
+  whole image, each scaled to its own peak. A click in the plot shows the image
+  at that time, and **Copy** puts the counts on the clipboard as CSV.
 
 See [datasets](./datasets.md) for navigation.
 

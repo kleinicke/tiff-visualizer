@@ -10,6 +10,8 @@
  * decoded samples only. A subclass supplies `readSceneRegion`, and may keep the
  * loaded samples itself (`keepRegion`, `loadedSamples`).
  */
+import type { ScientificDecodedImage } from './types.js';
+import type { PlaneProjection } from './plane-projection.js';
 import { ScientificArrayProcessor } from './scientific-array-processor.js';
 import { ImageRenderer, NormalizationHelper } from './normalization-helper.js';
 import type { DecodedSnapshot } from './active-image.js';
@@ -44,6 +46,15 @@ export abstract class ArraySceneProcessor extends ScientificArrayProcessor {
 	_lastStatistics: { min: number, max: number } | null = null;
 
 	get isScene(): boolean { return this.pageDirectory.length > 1; }
+
+	/** Only planes held whole can be put together. */
+	projectionAxes(): string[] {
+		return this.isScene ? [] : super.projectionAxes();
+	}
+
+	protected async _project(src: string, shown: ScientificDecodedImage, projection?: PlaneProjection): Promise<ScientificDecodedImage> {
+		return Array.isArray(shown.metadata?.imageSize) ? shown : super._project(src, shown, projection);
+	}
 
 	/** A scene holds one level and its loaded regions, not the whole plane. */
 	captureDecoded(): DecodedSnapshot | null {

@@ -84,6 +84,7 @@ declare module '*/wasm/tiff-wasm.js' {
     export class SdtViews {
         constructor();
         decode(data: Uint8Array, options: string): any;
+        curve(data: Uint8Array, options: string, spans: Uint32Array): Float64Array;
         free(): void;
     }
     export const decode_pfm_fast: any;

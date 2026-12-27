@@ -149,6 +149,9 @@ export class MouseHandler {
 		element.addEventListener('mouseleave', (e) => this._handleMouseLeave(e));
 	}
 
+	/** Told the pixel under the pointer, for a panel that follows it. */
+	onPixel: ((x: number, y: number) => void) | null = null;
+
 	/**
 	 * Handle mouse enter event
 	 * @private
@@ -162,6 +165,7 @@ export class MouseHandler {
 	/** Publish the pixel currently under a viewport-space pointer position. */
 	private _publishAtPointer(e: Pick<MouseEvent, 'clientX' | 'clientY'>): void {
 		if (!this.imageElement) { return; }
+		if (this.onPixel) { const position = this._pixelPosition(e); if (position) { this.onPixel(position.x, position.y); } }
 		if (this._storedValuesOnly) {
 			const position = this._pixelPosition(e);
 			if (!position) {

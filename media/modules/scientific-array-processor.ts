@@ -1,4 +1,5 @@
 import { distinctChannelColors, type ChannelAxis } from './channel-axis.js';
+import { projectableAxes, projectPlanes, type PlaneProjection } from './plane-projection.js';
 import { imageRaster, retainedBytes, type ActiveImage, type DecodedSnapshot } from './active-image.js';
 "use strict";
 
@@ -202,9 +203,34 @@ export class ScientificArrayProcessor extends PfmProcessor {
 	_rangedTried = '';
 
 	async load(src: string, decodeOptions: Record<string, any> = {}) {
-		const decoded = await this._decodePlane(src, decodeOptions);
+		const { projection, ...planeOptions } = decodeOptions;
+		const decoded = await this._project(src, await this._decodePlane(src, planeOptions), projection);
 		this._loadedSrc = src;
 		return this.finishLoad(decoded, decodeOptions);
+	}
+
+	/** Told which plane a projection is reading. */
+	onProjectionProgress: ((done: number, total: number) => void) | null = null;
+
+	/** The axes whose planes can be shown as one picture. */
+	projectionAxes(): string[] {
+		// The time bins of a lifetime histogram have their own modes.
+		return this._lastRaw && this.config.workerFormat !== 'sdt' ? projectableAxes(this.metadata) : [];
+	}
+
+	/** SDT: photon counts per time bin at the shown block and channel, summed over rows of pixels (`y, x, length`). */
+	async decayCurve(curveSpans: Uint32Array): Promise<Float64Array> {
+		const decoded = await this.decodeAgain({ indices: this.metadata.selectedIndices, curveSpans });
+		return (decoded as unknown as { curve: Float64Array }).curve;
+	}
+
+	/** `shown` with its siblings along the projected axis, or `shown` itself without a projection. */
+	protected async _project(src: string, shown: ScientificDecodedImage, projection?: PlaneProjection): Promise<ScientificDecodedImage> {
+		if (!projection) { return shown; }
+		const indices = shown.metadata?.selectedIndices as Record<string, number> || {};
+		return projectPlanes(shown, projection,
+			index => this._decodePlane(src, { indices: { ...indices, [projection.axis]: index } }),
+			{ signal: this.loadSignal, onProgress: (done, total) => this.onProjectionProgress?.(done, total) });
 	}
 
 	/**
@@ -218,15 +244,18 @@ export class ScientificArrayProcessor extends PfmProcessor {
 		const selector = this.metadata.selectors?.find((entry: { name: string }) => entry.name === 'C');
 		if (!raw || !src || raw.channels !== 1 || !(selector?.size > 1)) { return null; }
 		const { C: current = 0, ...position } = this.metadata.selectedIndices as Record<string, number> || {};
+		const projection: PlaneProjection | undefined = this.metadata.projection;
+		// Any plane of the projected axis stands for all of them.
+		if (projection) { delete position[projection.axis]; }
 		return {
 			count: selector.size,
 			current,
 			names: this.metadata.channelNames || selector.labels || [],
 			colors: distinctChannelColors((this.metadata.channelColors || []).map((color: string) => color || undefined)),
-			position: JSON.stringify(position),
+			position: JSON.stringify({ ...position, projection }),
 			decode: async channel => {
 				const decoded = channel === current ? { ...raw, metadata: this.metadata }
-					: await this._decodePlane(src, { indices: { ...position, C: channel } });
+					: await this._project(src, await this._decodePlane(src, { indices: { ...position, C: channel } }), projection);
 				return { data: decoded.data, width: decoded.width, height: decoded.height, channels: decoded.channels, notice: decoded.metadata?.notice };
 			},
 		};

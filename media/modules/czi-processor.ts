@@ -69,9 +69,11 @@ export class CziProcessor extends ArraySceneProcessor {
 
 	async _decodePlane(src: string, decodeOptions: Record<string, any>) {
 		const source = this._sourceTried === src ? this._source : null;
-		return source
-			? await source.region({ indices: decodeOptions.indices || {}, factor: 1 }, this.loadSignal)
-			: super._decodePlane(src, decodeOptions);
+		if (!source) { return super._decodePlane(src, decodeOptions); }
+		const indices = decodeOptions.indices || {};
+		const decoded = await source.region({ indices, factor: 1 }, this.loadSignal);
+		decoded.metadata = { ...JSON.parse((await source.layout(indices)).metadataJson || '{}'), ...decoded.metadata };
+		return decoded;
 	}
 
 	private async _loadCziRanged(source: CziSource, src: string, decodeOptions: Record<string, any>) {
@@ -85,12 +87,16 @@ export class CziProcessor extends ArraySceneProcessor {
 		const sceneFactors = full > SCENE_MIN_PIXELS ? sceneLevels(layout.width, layout.height, factors) : [1];
 		const overview = sceneFactors.find(factor => (layout.width / factor) * (layout.height / factor) <= OVERVIEW_MAX_PIXELS)
 			?? sceneFactors[sceneFactors.length - 1];
-		const decoded = sceneFactors.length > 1
+		let decoded = sceneFactors.length > 1
 			? await this._decodeOverview(source, layout, indices, overview, signal)
 			: await source.region({ indices, factor: 1 }, signal);
 		if (signal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
 		PerfTrace.detail('czi-ranged-read+decode', performance.now() - started);
 		PerfTrace.note('czi-ranged-bytes', `${(source.bytesRead / 1048576).toFixed(1)}MB of ${(source.size / 1048576).toFixed(0)}MB`);
+		if (decodeOptions.projection && sceneFactors.length === 1) {
+			decoded.metadata = { ...metadata, ...(decoded.metadata || {}) };
+			decoded = await this._project(src, decoded, decodeOptions.projection);
+		}
 
 		this.clearScene();
 		this._indices = indices;
