@@ -12,6 +12,8 @@
 - Open LIF files that contain xz, xt or line scans, empty or aborted series, channels of different bit depths, or colour images stored as blue, green, red. Channels carry their dye names.
 - Show the channels of CZI, ND2 and LIF files together as a coloured composite. Open **Channels…** from the right-click menu; names and colours come from the file. Files still open on one channel unless `tiffVisualizer.channels.autoComposite` is on.
 - Open single Leica images (`.lof`), which LAS X saves next to its projects. LIF files name the lifetime (FLIM) recordings the viewer cannot show instead of leaving them out silently.
+- Show the objective, exposure, wavelengths and acquisition date of CZI files in the Metadata panel, and open CZI files with complex samples as their magnitude.
+- Step through the time bins of compressed SDT files without decompressing them again each time.
 - Open Becker & Hickl SDT files from FIFO imaging, with several detector channels in one block, with LZ4 compression, or that begin with a decay curve. Files that are cut short show the part that is there.
 - Open CZI files whose channels, slices or time points do not all exist, whose channels differ in bit depth, or that contain a damaged tile or a damaged directory. What is missing stays empty and is named instead of failing the file.
 - Fix CZI mosaics that drew overlapping tiles in the wrong order or lost the edge of a pyramid level, and channel names taken from the experiment settings instead of the image. Line scans show as an image, and scenes carry their names.
@@ -123,6 +125,7 @@
 - Adjust the range of inverted X-rays (`MONOCHROME1`) and WhiteIsZero TIFFs without copying and uploading the image again at every step.
 - Open large JPEG 2000 DICOM frames, such as mammograms, about twice as fast by decoding them in several workers.
 - Open large NPZ archives by reading only the array and slice on screen. Local archives above 2 GB, which failed before, now open.
+- Open Fortran-order NumPy matrices that are too large to open whole, such as those written by MATLAB or Julia, by zooming into pieces like other large matrices.
 - Open large masks, label maps and big-endian NumPy arrays with a fraction of the memory and up to a third faster.
 - Read and measure label numbers in DICOM label map segmentations, with the segment's name, instead of the palette colour.
 - Browse enhanced multi-frame DICOM by slice position, time, b-value or echo instead of by stored frame, and pick the segments of a segmentation by name.
