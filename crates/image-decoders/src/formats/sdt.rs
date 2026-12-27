@@ -411,15 +411,20 @@ fn serial_value(curve: &[u8], item_size: usize, mode: usize, bin_width_ns: f64) 
         * bin_width_ns
 }
 
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "histogram values are stored as f32 in the output raster"
-)]
-pub(crate) fn decode_sdt_impl(
-    data: &[u8],
+/// The block a view reads: its layout and its samples, unpacked.
+struct OpenBlock<'a> {
+    blocks: Vec<Block>,
+    index: usize,
+    shape: BlockShape,
+    raw: &'a [u8],
+}
+
+/// Read the headers and unpack the block `options_json` selects.
+fn open_block<'a>(
+    data: &'a [u8],
     options_json: &str,
-    unpacked: &mut Option<UnpackedBlock>,
-) -> Result<ScientificParsed, DecodeError> {
+    unpacked: &'a mut Option<UnpackedBlock>,
+) -> Result<OpenBlock<'a>, DecodeError> {
     if data.len() < 42 {
         return Err(DecodeError::new("SDT: file is shorter than its header"));
     }
@@ -519,18 +524,6 @@ pub(crate) fn decode_sdt_impl(
     let block_index = option_index(options_json, "B", blocks.len()).unwrap_or(opening);
     let block = blocks[block_index];
     let shape = shapes.swap_remove(block_index)?;
-    let BlockShape {
-        width,
-        height,
-        stored_width,
-        stored_height,
-        channels,
-        bins,
-        item_size,
-        is_image,
-        ..
-    } = shape;
-
     let compressed = block.block_type & (BLOCK_ZIP | BLOCK_LZ4) != 0;
     // The last block has no successor to end at, and some writers leave 0.
     let payload_end = if compressed {
@@ -570,6 +563,77 @@ pub(crate) fn decode_sdt_impl(
     } else {
         payload
     };
+
+    Ok(OpenBlock {
+        blocks,
+        index: block_index,
+        shape,
+        raw,
+    })
+}
+
+/// The photon counts over time of a set of pixels: the sum of their histograms,
+/// one value per time bin. `spans` holds rows of pixels as `y, x, length`;
+/// pixels outside the picture or cut off the file add nothing.
+pub(crate) fn sdt_curve(
+    data: &[u8],
+    options_json: &str,
+    spans: &[u32],
+    unpacked: &mut Option<UnpackedBlock>,
+) -> Result<Vec<f64>, DecodeError> {
+    let OpenBlock { shape, raw, .. } = open_block(data, options_json, unpacked)?;
+    if !shape.is_image || shape.bins < 2 {
+        return Err(DecodeError::new("SDT: this block has no time histograms"));
+    }
+    let channel = option_index(options_json, "C", shape.channels).unwrap_or(0);
+    let first_curve = channel * shape.stored_width * shape.stored_height;
+    let curve_bytes = shape.bins * shape.item_size;
+    let mut sums = vec![0.0; shape.bins];
+    for span in spans.as_chunks::<3>().0 {
+        let [y, x, length] = span.map(|value| value as usize);
+        if y >= shape.height {
+            continue;
+        }
+        for x in x..x.saturating_add(length).min(shape.width) {
+            let start = (first_curve + y * shape.stored_width + x) * curve_bytes;
+            let Some(curve) = raw.get(start..start + curve_bytes) else {
+                continue;
+            };
+            for (bin, sum) in sums.iter_mut().enumerate() {
+                *sum += sample_at(curve, shape.item_size, bin);
+            }
+        }
+    }
+    Ok(sums)
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "histogram values are stored as f32 in the output raster"
+)]
+pub(crate) fn decode_sdt_impl(
+    data: &[u8],
+    options_json: &str,
+    unpacked: &mut Option<UnpackedBlock>,
+) -> Result<ScientificParsed, DecodeError> {
+    let OpenBlock {
+        blocks,
+        index: block_index,
+        shape,
+        raw,
+    } = open_block(data, options_json, unpacked)?;
+    let block = blocks[block_index];
+    let BlockShape {
+        width,
+        height,
+        stored_width,
+        stored_height,
+        channels,
+        bins,
+        item_size,
+        is_image,
+        ..
+    } = shape;
 
     // A block with one value per pixel has nothing to integrate.
     let has_histograms = is_image && bins > 1;
@@ -904,6 +968,31 @@ mod tests {
                 for x in 0..5 {
                     assert_eq!(decoded.data[y * 5 + x], (10 * y + 3 * x + 3) as f32);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_curve_sums_the_time_bins_of_its_pixels() {
+        let bin = |t: usize| {
+            let options = format!(r#"{{"indices":{{"Mode":2,"T":{t}}}}}"#);
+            super::decode_sdt_impl(RAW, &options, &mut None)
+                .unwrap()
+                .data
+        };
+        for bytes in [RAW, ZIP] {
+            let curve = |spans: &[u32]| super::sdt_curve(bytes, "{}", spans, &mut None).unwrap();
+            let (pixel, row) = (curve(&[2, 3, 1]), curve(&[1, 0, 5, 9, 0, 5]));
+            // A span is clipped at the picture, not wrapped into the padding.
+            let all = curve(&[0, 0, 99, 1, 0, 5, 2, 0, 5, 3, 0, 5]);
+            for t in 0..pixel.len() {
+                let plane = bin(t);
+                assert_eq!(pixel[t], f64::from(plane[2 * 5 + 3]));
+                assert_eq!(
+                    row[t],
+                    plane[5..10].iter().map(|&v| f64::from(v)).sum::<f64>()
+                );
+                assert_eq!(all[t], plane.iter().map(|&v| f64::from(v)).sum::<f64>());
             }
         }
     }

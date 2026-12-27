@@ -95,7 +95,7 @@ use formats::pfm::decode_pfm_impl;
 #[cfg(feature = "png")]
 use formats::png::decode_png16_impl;
 #[cfg(feature = "sdt")]
-use formats::sdt::decode_sdt_impl;
+use formats::sdt::{decode_sdt_impl, sdt_curve};
 use formats::tiff::decode_tiff_impl;
 
 #[cfg(any(feature = "jpeg", feature = "tiff"))]
@@ -3055,6 +3055,17 @@ impl SdtViews {
     pub fn decode(&mut self, data: &[u8], options_json: &str) -> Result<DecodedArray, DecodeError> {
         Ok(decode_sdt_impl(data, options_json, &mut self.unpacked)?.into())
     }
+
+    /// The photon counts per time bin, summed over rows of pixels given as
+    /// `y, x, length`.
+    pub fn curve(
+        &mut self,
+        data: &[u8],
+        options_json: &str,
+        spans: &[u32],
+    ) -> Result<Vec<f64>, DecodeError> {
+        sdt_curve(data, options_json, spans, &mut self.unpacked)
+    }
 }
 
 /// Where the HEVC data of a HEIC photo is and how to put its tiles together,
@@ -3673,6 +3684,7 @@ pub use formats::tiff::remote::{
     directory_json as remote_tiff_page_directory, header_json as remote_tiff_header,
     ifd_json as remote_tiff_ifd, index_values as remote_tiff_index_values,
     metadata_file as remote_tiff_metadata_file, page_head as remote_tiff_page_head,
+    stack_planes as remote_tiff_stack_planes, stack_planes_held as remote_tiff_stack_planes_held,
     BlockWindow as RemoteTiffWindow,
 };
 

@@ -247,10 +247,11 @@ async function main() {
 	assert.strictEqual(paintedKra.layerAssets.length, 1);
 	assert.strictEqual(paintedKra.layerAssets[0].blendMode, 'multiply');
 	assert.deepStrictEqual([paintedKra.document.root[0].left, paintedKra.document.root[0].top], [1, 0]);
-	assert.deepStrictEqual([paintedKra.layerAssets[0].x, paintedKra.layerAssets[0].y], [0, 0]);
 	// Tiles count from the layer's and the mask's own position (KisPaintDevice
 	// x/y): one pixel to the right for the layer, one to the left for the mask.
-	assert.deepStrictEqual(Array.from(paintedKra.layerAssets[0].data.slice(0, 8)), [0, 0, 0, 0, 255, 0, 0, 255]);
+	// A layer has the size of its tiles on the canvas.
+	assert.deepStrictEqual([paintedKra.layerAssets[0].x, paintedKra.layerAssets[0].y, paintedKra.layerAssets[0].width], [1, 0, 1]);
+	assert.deepStrictEqual(Array.from(paintedKra.layerAssets[0].data), [255, 0, 0, 255]);
 	assert.deepStrictEqual([paintedKra.layerAssets[0].rasterMask.x, paintedKra.layerAssets[0].rasterMask.y], [0, 0]);
 	assert.deepStrictEqual(Array.from(paintedKra.layerAssets[0].rasterMask.data.slice(0, 2)), [255, 0]);
 	const kraMoved = (x, tileX) => decodeLayeredPreview('kra', asArrayBuffer(zipSync({
@@ -295,18 +296,19 @@ async function main() {
 		assert.deepStrictEqual(Array.from(u8.data.slice(0, 8)), [10, 20, 30, 255, 3, 2, 1, 4], `RGBA ${lzf ? 'LZF' : 'raw'}`);
 		assert.strictEqual(u8.support, 'native');
 		const u16 = kraDeep('RGBA16', 8, le('u16', [0, 32896, 65535, 65535, 65535, 0, 0, 32896]), lzf);
-		assert.deepStrictEqual(Array.from(u16.layerAssets[0].data.slice(0, 8)), [255, 128, 0, 255, 0, 0, 255, 128], `RGBA16 ${lzf ? 'LZF' : 'raw'}`);
-		assert.strictEqual(u16.layerAssets[0].support, 'approximate');
-		assert.ok(u16.document.warnings.some(warning => warning.includes('RGBA16 layers are shown')));
+		assert.deepStrictEqual(Array.from(u16.layerAssets[0].data), [65535, 32896, 0, 65535, 0, 0, 65535, 32896], `RGBA16 ${lzf ? 'LZF' : 'raw'}`);
+		assert.strictEqual(u16.layerAssets[0].support, 'native');
+		assert.strictEqual(u16.layerAssets[0].typeMax, 65535);
+		assert.deepStrictEqual(u16.document.warnings, []);
 		const f32 = kraDeep('RGBAF32', 16, le('f32', [1, 0.5, 0, 0.5, 0, 0, 1, 1]), lzf).layerAssets[0];
 		assert.deepStrictEqual(Array.from(f32.data.slice(0, 8)), [255, 188, 0, 128, 0, 0, 255, 255], `RGBAF32 ${lzf ? 'LZF' : 'raw'}`);
 		const grayA = kraDeep('GRAYA', 2, [100, 200, 7, 255], lzf).layerAssets[0];
 		assert.deepStrictEqual(Array.from(grayA.data.slice(0, 8)), [100, 100, 100, 200, 7, 7, 7, 255], `GRAYA ${lzf ? 'LZF' : 'raw'}`);
 		assert.strictEqual(grayA.support, 'native');
 	}
-	const cmyk = kraDeep('CMYKA', 5, [0, 0, 0, 0, 255], false);
-	assert.strictEqual(cmyk.layerAssets.length, 0);
-	assert.ok(cmyk.document.warnings.some(warning => warning.includes('CMYKA is not supported')));
+	const unknownSpace = kraDeep('XYZA16', 8, new Array(8).fill(255), false);
+	assert.strictEqual(unknownSpace.layerAssets.length, 0);
+	assert.ok(unknownSpace.document.warnings.some(warning => warning.includes('XYZA16 is not supported')));
 	const kritaMode = mode => kraKritaIds(`<layer name="Top" nodetype="paintlayer" filename="top" opacity="255" visible="1" compositeop="${mode}"/><layer name="Base" nodetype="paintlayer" filename="base" opacity="255" visible="1" compositeop="normal"/>`);
 	assert.strictEqual(kritaMode('dodge').layerAssets[0].support, 'native');
 	assert.strictEqual(kritaMode('penumbra a').layerAssets[0].support, 'approximate');

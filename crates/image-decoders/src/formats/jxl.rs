@@ -349,7 +349,7 @@ fn decode_once(
     wanted: Wanted,
     legacy_gradient: bool,
 ) -> Result<JxlImage, Failure> {
-    let mut start = |alpha_mode| -> Result<_, Failure> {
+    let start = |alpha_mode| -> Result<_, Failure> {
         let mut input = data;
         let mut decoder = JxlDecoder::new(decoder_options(legacy_gradient, alpha_mode));
         let header = |event: &Event| matches!(event, Event::BasicInfo);
@@ -1067,7 +1067,7 @@ mod tests {
         assert_eq!((upright.width, upright.height), (100, 256));
         assert_eq!((turned.width, turned.height), (256, 100));
         let (upright, turned) = (values(&upright), values(&turned));
-        for (at, pixel) in turned.chunks_exact(3).enumerate() {
+        for (at, pixel) in turned.as_chunks::<3>().0.iter().enumerate() {
             let (x, y) = (at % 256, at / 256);
             let from = ((255 - x) * 100 + y) * 3;
             assert_eq!(pixel, &upright[from..from + 3], "at {x}, {y}");
@@ -1102,9 +1102,9 @@ mod tests {
     fn paints_black_ink() {
         let image = shown(sample_file!("cmyk_konly.jxl"), "{}");
         assert_eq!((image.width, image.height, image.channels), (96, 64, 3));
-        for (at, pixel) in values(&image).chunks_exact(3).enumerate() {
+        for (at, pixel) in values(&image).as_chunks::<3>().0.iter().enumerate() {
             let inked = (24..72).contains(&(at % 96)) && (16..48).contains(&(at / 96));
-            assert_eq!(pixel, [if inked { 0.0 } else { 255.0 }; 3]);
+            assert_eq!(pixel, &[if inked { 0.0 } else { 255.0 }; 3]);
         }
     }
 
@@ -1116,8 +1116,10 @@ mod tests {
         let stored = decode(sample_file!("rgba8_premul.jxl"), Wanted::Stored)
             .unwrap_or_else(|error| panic!("{}", error.message()));
         for (shown, stored) in values(&image)
-            .chunks_exact(4)
-            .zip(values(&stored).chunks_exact(4))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(values(&stored).as_chunks::<4>().0)
         {
             assert_eq!(shown[3], stored[3]);
             for (colour, stored_colour) in shown[..3].iter().zip(stored) {

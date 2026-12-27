@@ -1136,7 +1136,7 @@ async function openUrl(rawUrl: string): Promise<void> {
     window.clearTimeout(probeTimeout);
   }
 
-  const suffixSaysTiff = /\.(?:tif|tiff|tf2|tf8|btf|geotiff)$/i.test(parsed.pathname);
+  const suffixSaysTiff = /\.(?:tif|tiff|tf2|tf8|btf|geotiff|svs|qptiff|scn|stk|lsm)$/i.test(parsed.pathname);
   if (supportsRanges !== false && (detected?.hint === 'tiff' || (!detected && suffixSaysTiff))) {
     showToast(`Opening ${name}…`);
     await ready;

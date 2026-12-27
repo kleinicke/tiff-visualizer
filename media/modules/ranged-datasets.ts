@@ -169,14 +169,23 @@ export async function countTiffImages(read: (offset: number, length: number) => 
 		if (!directory) { return 0; }
 		// SubIFDs are the smaller levels of an OME-TIFF, unless they belong to a
 		// thumbnail (NewSubfileType 1), as the raw image of a DNG does.
-		let thumbnail = false, nested = false;
+		// One directory can also stand for a stack: MetaMorph (33629), volumes
+		// (32997), and ImageJ and tifffile, which say so in the description.
+		let thumbnail = false, nested = false, stack = false;
 		for (let entry = 0; images === 1 && entry < entries; entry++) {
 			const tag = directory.getUint16(entry * entryBytes, little);
 			if (tag === 254) { thumbnail = (directory.getUint32(entry * entryBytes + entryBytes - offsetBytes, little) & 1) === 1; }
 			if (tag === 330) { nested = true; }
+			if (tag === 33629 || tag === 32997) { stack = true; }
+			if (tag === 270) {
+				const at = offsetAt(directory, entry * entryBytes + entryBytes - offsetBytes);
+				const text = String.fromCharCode(...await read(at, 512));
+				stack ||= /^ImageJ=[^\0]*\nimages=\d/.test(text) || /^\{"shape"[^\0]*"truncated": true/.test(text);
+			}
 		}
 		if (nested) { return thumbnail ? 1 : 2; }
 		offset = offsetAt(directory, entries * entryBytes);
+		if (images === 1 && !offset && stack) { return 2; }
 	}
 	return images;
 }

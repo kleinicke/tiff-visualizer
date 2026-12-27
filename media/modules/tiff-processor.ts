@@ -26,6 +26,8 @@ import { parseGeoReference, type GeoReference } from './geo-reference.js';
 import { SettingsManager, ImageSettings } from './settings-manager.js';
 import { DeferredRenderOptions, RenderOptions, Stats } from './types.js';
 import { DecodeWorkerClient } from './decode-worker-client.js';
+import { crashMessage, decodeFailure, failureMessage } from './decode-failure.js';
+import { externalCodecName } from './external-codec.js';
 import { findOmeXmlInTags, OmeBinaryOnly, OmeMetadata, parseOmeBinaryOnly, parseOmeXml, parseImageJLabels, parseImageJMetadata } from './ome-tiff.js';
 import { loadGeoTiff } from './lazy-vendor-loader.js';
 import { tiffFormatTypeFor, tiffNeedsFloatCarrier, tiffTypeMax, tiffTypeMin } from './tiff-format-utils.js';
@@ -130,6 +132,12 @@ export function missingUncompressedStripBytes(
 		held += Math.max(0, Math.min(Number(counts[i] ?? 0), fileLength - Number(offsets[i])));
 	}
 	return Math.max(0, needed - held);
+}
+
+/** The name a file is referred to by in OME-XML, from its URI. */
+function resourceFileName(uri: string | undefined): string | undefined {
+	const name = String(uri || '').split(/[?#]/)[0].split('/').pop();
+	try { return name && decodeURIComponent(name); } catch { return name; }
 }
 
 /** Largest raster the geotiff.js fallback decodes: Chromium's maximum canvas area. */
@@ -656,6 +664,22 @@ export class TiffProcessor {
 	}
 
 	/**
+	 * Keep why the Rust decoder refused a file: when geotiff.js then fails too,
+	 * its message explains the file less well. A decoder that stopped or ran
+	 * out of memory is not followed by a slower one; the error ends the load.
+	 */
+	private _noteLocalFailure(error: unknown): void {
+		if (error instanceof DOMException && error.name === 'AbortError') { throw error; }
+		if (decodeFailure(error) === 'crashed') {
+			// A panic can leave the module in an indeterminate state.
+			this._wasmAvailable = false;
+			throw new Error(crashMessage(error), { cause: error });
+		}
+		console.warn('[TiffProcessor] WASM decoding failed, falling back to geotiff.js:', error);
+		if (!externalCodecName(error)) { this._lastWasmFailure = failureMessage(error); }
+	}
+
+	/**
 	 * Clamp a value between min and max
 	 */
 	clamp(value: number, min: number, max: number): number {
@@ -666,9 +690,12 @@ export class TiffProcessor {
 		const description = xml || this._lastAllTags.find(tag => tag.tag === 270 || tag.name === 'ImageDescription')?.value || '';
 		if (!description) { return; }
 		this.omeBinaryOnly = parseOmeBinaryOnly(description);
-		const ome = parseOmeXml(description);
-		if (ome) { this.omeXml = description; this.omeMetadata = ome; return; }
 		const dimension = (id: number, name: string) => Number(this._lastAllTags.find(tag => tag.tag === id || tag.name === name)?.value);
+		const ome = parseOmeXml(description, {
+			samplesPerPixel: dimension(277, 'SamplesPerPixel') || undefined,
+			fileName: resourceFileName(this.settingsManager.settings.resourceUri),
+		});
+		if (ome) { this.omeXml = description; this.omeMetadata = ome; return; }
 		this.omeMetadata = this.omeMetadata || parseImageJMetadata(description,
 			dimension(256, 'ImageWidth'), dimension(257, 'ImageLength'), this.pageCount,
 			parseImageJLabels(this._lastAllTags));
@@ -996,11 +1023,11 @@ export class TiffProcessor {
 					&& width * height <= levelHint.maxArea
 					&& width * height * 4 <= levelHint.maxBytes);
 			// Pages and levels of a file with several images are read one by one,
-			// unless the bootstrap already decoded the one to show.
-			if (buffer.byteLength && !streamed && !streamedPreview) {
+			// unless the one to show is already decoded.
+			if (buffer.byteLength && !streamedPreview) {
 				await this._openBufferRanges(src, buffer);
 				if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
-				const shown = bootstrapWasmResult && withinDisplayLimits(Number(bootstrapWasmResult.width), Number(bootstrapWasmResult.height));
+				const shown = streamed || (bootstrapWasmResult && withinDisplayLimits(Number(bootstrapWasmResult.width), Number(bootstrapWasmResult.height)));
 				if (this._rangedTiff && !shown) {
 					const result = await this._tryRanged(pageIndex, levelHint, startTime);
 					if (result) {
@@ -1161,7 +1188,12 @@ export class TiffProcessor {
 			loadSignal?.throwIfAborted();
 			if (!wasmResult && this.decodeWorker?.canDecode('tiff')) {
 				const workerStart = performance.now();
-				const workerResponse = await this.decodeWorker.decode('tiff', buffer.slice(0), { pageIndex });
+				let workerResponse = await this.decodeWorker.decode('tiff', buffer.slice(0), { pageIndex });
+				if (workerResponse?.reason === 'crashed' && workerResponse.workerWasUsed && !loadSignal?.aborted) {
+					// Earlier files may have filled that worker's memory.
+					await this.decodeWorker.start();
+					workerResponse = await this.decodeWorker.decode('tiff', buffer.slice(0), { pageIndex });
+				}
 				if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
 				if (workerResponse?.ok) {
 					wasmResult = workerResponse.result;
@@ -1179,14 +1211,7 @@ export class TiffProcessor {
 					const decodedWith = wasmResult.decodedWith || 'wasm (worker)';
 					decodeInfo = { engine: decodedWith, durationMs: performance.now() - workerStart };
 					console.log(`[TiffProcessor] Worker TIFF decode time: ${decodeInfo.durationMs.toFixed(2)}ms (${decodedWith})`);
-					if (wasmResult.wasmFallbackReason) {
-						console.warn('[TiffProcessor] Worker used geotiff.js because WASM rejected the TIFF:', wasmResult.wasmFallbackReason);
-						this.vscode?.postMessage({
-							type: 'log',
-							value: `[TiffProcessor] WASM rejected TIFF; using geotiff.js worker fallback: ${wasmResult.wasmFallbackReason}`,
-						});
-					}
-					PerfTrace.mark(decodedWith.startsWith('geotiff.js') ? 'decode-geotiff-worker' : 'decode-wasm-worker');
+					PerfTrace.mark('decode-wasm-worker');
 					if (Array.isArray(wasmResult.decodeTimings)) {
 						let measuredWorkerTime = 0;
 						for (const timing of wasmResult.decodeTimings) {
@@ -1198,7 +1223,9 @@ export class TiffProcessor {
 						PerfTrace.detail('decode-worker-transfer+overhead', decodeInfo.durationMs - measuredWorkerTime);
 					}
 				} else {
+					// geotiff.js would take longer and more memory, on this thread.
 					if (workerResponse?.reason === 'timeout') { throw new Error(workerResponse.error); }
+					if (workerResponse?.reason === 'crashed') { throw new Error(crashMessage(workerResponse.error)); }
 					workerTiffFailed = true;
 					localBuffer = (workerResponse?.buffer && workerResponse.buffer.byteLength > 0) ? workerResponse.buffer : null;
 					// A codec the core module does not carry is NOT a reason to
@@ -1243,15 +1270,7 @@ export class TiffProcessor {
 					console.log(`[TiffProcessor] WASM decode time: ${decodeTime.toFixed(2)}ms`);
 					PerfTrace.mark('decode-wasm-local');
 				} catch (wasmError) {
-					console.warn('[TiffProcessor] WASM decoding failed, falling back to geotiff.js:', wasmError);
-					// Disable WASM for the rest of the session — a failure can leave
-					// the module in an indeterminate state after a panic. A missing
-					// codec is the exception: nothing is wrong with the module, the
-					// file simply needs one this build does not have, and the next
-					// file may well decode fine.
-					if (!/\[external-codec:/.test(String((wasmError as any)?.message ?? wasmError))) {
-						this._wasmAvailable = false;
-					}
+					this._noteLocalFailure(wasmError);
 					wasmResult = null;
 				}
 			}
@@ -1261,7 +1280,7 @@ export class TiffProcessor {
 				try {
 					return await this._installDecoded(wasmResult, decodeInfo!, startTime, () => {
 						this.pageIndex = Number(wasmResult.pageIndex ?? pageIndex);
-						this.pageCount = Math.max(1, Number(wasmResult.pageCount ?? 1));
+						this.pageCount = this._rangedTiff?.chainLength ?? Math.max(1, Number(wasmResult.pageCount ?? 1));
 						if (this._rangedTiff) {
 							void this._releaseRangedBuffer(src, buffer.byteLength);
 						} else {
@@ -1270,16 +1289,7 @@ export class TiffProcessor {
 						}
 					});
 				} catch (wasmError) {
-					console.warn('[TiffProcessor] WASM decoding failed, falling back to geotiff.js:', wasmError);
-					// Keep WHY the real decoder refused the file. If geotiff.js
-					// then fails too, the Rust message is the one that actually
-					// explains the file ("invalid code in LZW stream"), while
-					// geotiff.js tends to fail later and less informatively —
-					// reporting only the fallback's error told the user nothing.
-					this._lastWasmFailure = String(wasmError instanceof Error ? wasmError.message : wasmError);
-					// Disable WASM for the rest of the session — a failure can leave
-					// the module in an indeterminate state after a panic.
-					this._wasmAvailable = false;
+					this._noteLocalFailure(wasmError);
 					// Fall through to geotiff.js implementation below
 				}
 			}

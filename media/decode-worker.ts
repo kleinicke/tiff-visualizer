@@ -700,6 +700,7 @@ async function decodeSdt(buffer: ArrayBuffer, options: Record<string, any>) {
 	const key = String(options.sourceCacheKey || '');
 	if (!key) { return decodeSdtWithWasm(decode_sdt_fast, buffer, options, 'worker'); }
 	sdtViews ??= { key, decoder: new SdtViews() };
+	if (options.curveSpans) { return { curve: sdtViews.decoder.curve(new Uint8Array(buffer), JSON.stringify({ indices: options.indices }), options.curveSpans) }; }
 	return decodeSdtWithWasm((bytes, json) => sdtViews!.decoder.decode(bytes, json), buffer, options, 'worker');
 }
 

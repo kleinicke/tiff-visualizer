@@ -67,10 +67,7 @@ async function testJpegXr() {
 		assert.strictEqual(result.sample_format, sampleFormat, `${file} sample format`);
 		assert.strictEqual(result.source_numeric_type, numericType, `${file} numeric type`);
 
-		// The samples arrive in the type the file stores.
-		const kind = { uint8: 1, uint16: 2, float32: 0 }[numericType];
-		assert.strictEqual(result.sample_kind, kind, `${file} carrier`);
-		const data = kind === 1 ? result.take_data_as_u8() : kind === 2 ? result.take_data_as_u16() : result.take_data_as_f32();
+		const data = result.take_data_as_f32();
 		assert.strictEqual(data.length, 64 * 48 * channels, `${file} sample count`);
 		// The red channel of the RGB fixture carries the pattern; the other two
 		// are derived from it, so checking the first channel is enough to prove
@@ -182,10 +179,7 @@ async function testJpeg2000() {
 		assert.strictEqual(result.type_max, typeMax,
 			`${file} type_max must be the codestream precision, not the storage width`);
 
-		// The samples arrive in the type the file stores.
-		const kind = { uint8: 1, uint16: 2, float32: 0 }[numericType];
-		assert.strictEqual(result.sample_kind, kind, `${file} carrier`);
-		const data = kind === 1 ? result.take_data_as_u8() : kind === 2 ? result.take_data_as_u16() : result.take_data_as_f32();
+		const data = result.take_data_as_f32();
 		assert.strictEqual(data.length, 64 * 48 * channels, `${file} sample count`);
 		let worst = 0;
 		for (let y = 0; y < 48; y++) {

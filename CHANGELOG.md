@@ -14,6 +14,8 @@
 - Open LIF files that contain xz, xt or line scans, empty or aborted series, channels of different bit depths, or colour images stored as blue, green, red. Channels carry their dye names.
 - Show the channels of CZI, ND2 and LIF files together as a coloured composite. Open **Channels…** from the right-click menu; names and colours come from the file. Files still open on one channel unless `tiffVisualizer.channels.autoComposite` is on.
 - Open single Leica images (`.lof`), which LAS X saves next to its projects. LIF files name the lifetime (FLIM) recordings the viewer cannot show instead of leaving them out silently.
+- Plot the decay curve of lifetime images (`.sdt`): the pixel under the pointer beside the selected ROIs or the whole image. Open **Decay Curve…** from the right-click menu.
+- Show a stack in one picture: **Maximum Projection** in the right-click menu of CZI, ND2, LIF and FITS files, with mean, sum and minimum beside it. It works along Z, time or another axis, and for every channel of a composite.
 - Step through Z and time in a channel composite without a grey flash of one channel in between, in OME-TIFF files too.
 - Show the objective, exposure, wavelengths and acquisition date of CZI files in the Metadata panel, and open CZI files with complex samples as their magnitude.
 - Step through the time bins of compressed SDT files without decompressing them again each time.
@@ -70,6 +72,8 @@
 - Open TIFF pyramids stored in SubIFDs, such as pyramidal OME-TIFF, at the level that fits the window and load detail as you zoom, like pyramids stored as reduced-resolution pages. A 16384 × 16384 RGB pyramid that took about four seconds now appears in well under one.
 - Open TIFF stacks and pyramids from disk by reading only the page or level on screen, as files on the web already do. A pyramid of several gigabytes opens within the browser viewer's memory, each channel or page of a multi-page pyramid opens at the level that fits the window, and zooming in loads full detail for every compression and colour type, including palettes, WebP, LERC and turned images.
 - Show the right channel, Z and T when an OME-TIFF pyramid opens at a reduced level.
+- Open the TIFF files of slide scanners and microscopes under their own suffixes: Aperio `.svs`, Akoya `.qptiff`, Leica `.scn`, MetaMorph `.stk` and Zeiss `.lsm`. The pixel size in Aperio, Leica, Philips, MetaMorph and Zeiss metadata sets the scale bar and Measure.
+- Show every plane of TIFF stacks that describe only their first one, such as ImageJ stacks above 4 GB, MetaMorph stacks and volumetric TIFFs.
 - Measure and draw on images too large to load whole, such as slides, large maps and CZI mosaics, where shapes, lines, points and the scale bar did nothing above 50 megapixels and had the wrong scale between 40 and 50. Positions and lengths are in pixels of the whole image. Intensities of regions up to 16 megapixels are read from the stored pixels; those of larger regions come from the smaller version of the image and are marked.
 - Show images two to three times sooner on computers without a graphics card (cloud machines, VMs, remote desktops) whose browser draws WebGL in software: the viewer now uses its own CPU renderer there. A 4000 × 3000 photo appears after about 0.3 s instead of 0.8 s, and a display change takes about 0.1 s instead of 0.3 s. Computers with a graphics card are unaffected.
 - Open images a little sooner in VS Code: the viewer code an image needs is fetched at once instead of piece by piece, most noticeably on the first TIFF of a session.
@@ -97,6 +101,8 @@
 - Draw pass-through groups that have partial opacity or a mask as Photoshop and GIMP do. Adjustments in them used to have no effect, and blend modes ignored the layers below the group.
 - Fix edits to a layer inside a pass-through group, such as its opacity or blend mode, which did not change the picture.
 - Composite documents with layer masks, clipped layers or moved layers in a blend mode two to three times faster where WebAssembly does it.
+- Show Krita's clone layers, solid fill layers, canvas background colour, CMYK and Lab layers, and several transparency masks on one layer. Animated layers show the frame Krita has open instead of the first one, and 16-bit layers keep their 16-bit values.
+- Use less memory for Krita documents: a layer takes the size of its painted area instead of the whole canvas.
 - Use less memory for documents with many groups or clipped layers: a group takes the size of its layers instead of the whole canvas.
 - Fix a group turning the whole picture invalid when it held only layers clipped to a hidden one.
 - Draw Photoshop's adjustment layers with Photoshop's own formulas. Levels, Curves, Exposure, Brightness/Contrast, Hue/Saturation, Black & White (now with its tint), Posterize and Threshold used to look clearly different; the filters you add yourself change in the same way.
@@ -176,6 +182,9 @@
 - Decode tiled, DWAA, DWAB, ZSTD and multi-part EXR files across the parallel workers as well, and open files with deep parts beside ordinary ones, unusual header attributes or rows stored bottom to top.
 - Find EXR channels by name in any case (`r`, `Red`), read integer ids exactly, and list the header in the Metadata panel in plain words: windows, compression, channel types, time code, frame rate and colour primaries.
 - Open `.apng`, `.dib`, `.cur`, `.icb` and `.vda` files.
+- Show GDAL band names and units as written instead of with XML escapes such as `&amp;`, and name bands of converted netCDF files by their `long_name`.
+- Read OME-TIFF files whose channel names contain `>`, whose RGB pages do not say that they hold three samples, or whose pages refer to their own file by name.
+- Say why a TIFF took too long or needed too much memory, instead of decoding it a second time while the window is blocked. The Metadata panel names the fallback decoder when it was used.
 
 ## 1.11.0 (2026-09-06)
 

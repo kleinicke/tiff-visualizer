@@ -19,7 +19,7 @@ import { sharedTiffModule } from './shared-tiff-module.js';
 import { takePushedSource } from './pushed-source.js';
 import { PerfTrace } from './perf-trace.js';
 import { externalCodecName } from './external-codec.js';
-import type { DecodeFailure } from './decode-failure.js';
+import { crashMessage, type DecodeFailure } from './decode-failure.js';
 
 /**
  * Worker errors that are a verdict on the file rather than on the decoder: it
@@ -762,7 +762,7 @@ export class DecodeWorkerClient {
 		// The page runs the same decoder, so what the worker found stands.
 		if (response?.reason) {
 			throw new Error(response.reason === 'crashed'
-				? `The decoder stopped unexpectedly on this file, which may be damaged or need more memory than is available (${response.error})`
+				? crashMessage(response.error)
 				: response.error);
 		}
 		if (response) {

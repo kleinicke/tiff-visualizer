@@ -1059,6 +1059,9 @@ pub(crate) fn decode_lif_sparse(
     }
     let mut notices = Vec::new();
     if incomplete {
+        if stored == 0 {
+            fields.push(("frameMissing".to_string(), JsonValue::Bool(true)));
+        }
         notices.push(if stored == 0 {
             "This plane is missing from the file".to_string()
         } else {

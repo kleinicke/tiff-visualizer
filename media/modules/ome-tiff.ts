@@ -1,5 +1,6 @@
 "use strict";
 
+import { stripXmlComments, xmlElements, xmlStartTags, type XmlAttributes } from './xml-tags.js';
 import type { TagEntry } from './tiff-tag-utils.js';
 
 export type OmeAxis = 'C' | 'Z' | 'T';
@@ -85,65 +86,6 @@ export interface OmeMetadata {
 export interface OmeBinaryOnly {
 	metadataFile: string;
 	uuid?: string;
-}
-
-type Attributes = Record<string, string>;
-
-function decodeXml(value: string): string {
-	return value.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (_whole, entity: string) => {
-		const lower = entity.toLowerCase();
-		if (lower === 'amp') { return '&'; }
-		if (lower === 'lt') { return '<'; }
-		if (lower === 'quot') { return '"'; }
-		if (lower === 'apos') { return "'"; }
-		const radix = lower.startsWith('#x') ? 16 : 10;
-		const digits = lower.slice(radix === 16 ? 2 : 1);
-		const codePoint = parseInt(digits, radix);
-		return Number.isFinite(codePoint) ? String.fromCodePoint(codePoint) : _whole;
-	});
-}
-
-function parseAttributes(source: string): Attributes {
-	const out: Attributes = {};
-	const pattern = /([\w:.-]+)\s*=\s*(["'])([\s\S]*?)\2/g;
-	let match: RegExpExecArray | null;
-	while ((match = pattern.exec(source))) {
-		const rawName = match[1];
-		const localName = rawName.includes(':') ? rawName.slice(rawName.lastIndexOf(':') + 1) : rawName;
-		out[localName] = decodeXml(match[3]);
-	}
-	return out;
-}
-
-function startTags(xml: string, localName: string): Attributes[] {
-	const escaped = localName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-	const pattern = new RegExp(`<(?:[\\w.-]+:)?${escaped}\\b([^>]*)>`, 'gi');
-	const out: Attributes[] = [];
-	let match: RegExpExecArray | null;
-	while ((match = pattern.exec(xml))) { out.push(parseAttributes(match[1])); }
-	return out;
-}
-
-function firstStartTag(xml: string, localName: string): Attributes | null {
-	return startTags(xml, localName)[0] || null;
-}
-
-function firstElementBody(xml: string, localName: string): string {
-	const escaped = localName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-	const pattern = new RegExp(
-		`<(?:[\\w.-]+:)?${escaped}\\b[^>]*>([\\s\\S]*?)<\\/(?:[\\w.-]+:)?${escaped}\\s*>`,
-		'i',
-	);
-	return pattern.exec(xml)?.[1] || '';
-}
-
-function elements(xml: string, localName: string): { attributes: Attributes, body: string }[] {
-	const escaped = localName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-	const pattern = new RegExp(`<(?:[\\w.-]+:)?${escaped}\\b([^>]*?)(?:\\/\\s*>|>([\\s\\S]*?)<\\/(?:[\\w.-]+:)?${escaped}\\s*>)`, 'gi');
-	const out: { attributes: Attributes, body: string }[] = [];
-	let match: RegExpExecArray | null;
-	while ((match = pattern.exec(xml))) { out.push({ attributes: parseAttributes(match[1]), body: match[2] || '' }); }
-	return out;
 }
 
 function positiveInt(value: string | undefined, fallback: number): number {
@@ -237,12 +179,19 @@ export function findOmeXmlInTags(tags: TagEntry[]): string | undefined {
 	return undefined;
 }
 
+/** What the open file itself says, where the XML leaves something out. */
+export interface OmeFileFacts {
+	/** Samples per pixel of the first page. */
+	samplesPerPixel?: number;
+	fileName?: string;
+}
+
 /** The most TiffData planes mapped one by one, across a document's TiffData. */
 const MAX_MAPPED_PLANES = 1 << 18;
 
-function parseOmeImage(source: string, ome: Attributes, image: Attributes, imageBody: string): OmeMetadata | null {
-	const pixelsBody = firstElementBody(imageBody, 'Pixels') || imageBody;
-	const pixels = firstStartTag(imageBody, 'Pixels');
+function parseOmeImage(source: string, ome: XmlAttributes, image: XmlAttributes, imageBody: string, file: OmeFileFacts): OmeMetadata | null {
+	const pixelsBody = xmlElements(imageBody, 'Pixels')[0]?.body || imageBody;
+	const pixels = xmlStartTags(imageBody, 'Pixels')[0];
 	if (!pixels) { return null; }
 
 	const dimensionOrder = /^[XYZCT]{5}$/i.test(pixels.DimensionOrder || '')
@@ -252,7 +201,7 @@ function parseOmeImage(source: string, ome: Attributes, image: Attributes, image
 	const sizeZ = positiveInt(pixels.SizeZ, 1);
 	const sizeT = positiveInt(pixels.SizeT, 1);
 
-	const channelAttrs = startTags(pixelsBody, 'Channel');
+	const channelAttrs = xmlStartTags(pixelsBody, 'Channel');
 	const channels: OmeChannel[] = channelAttrs.map((attrs, index) => {
 		const color = finiteNumber(attrs.Color);
 		return {
@@ -265,11 +214,17 @@ function parseOmeImage(source: string, ome: Attributes, image: Attributes, image
 	});
 	const storedChannelCount = channels.length || sizeC;
 	const summedSamples = channels.reduce((sum, channel) => sum + channel.samplesPerPixel, 0);
-	const planeSizeC = summedSamples === sizeC ? storedChannelCount : sizeC;
+	// Some writers count the bands of an RGB page in SizeC without saying that
+	// they share a page. Then the page itself tells.
+	const pageSamples = file.samplesPerPixel ?? 1;
+	const bandsShareAPage = pageSamples > 1 && sizeC % pageSamples === 0
+		&& !channelAttrs.some(attrs => attrs.SamplesPerPixel);
+	const planeSizeC = bandsShareAPage ? sizeC / pageSamples
+		: summedSamples === sizeC ? storedChannelCount : sizeC;
 
-	const objectiveSettings = firstStartTag(imageBody, 'ObjectiveSettings');
+	const objectiveSettings = xmlStartTags(imageBody, 'ObjectiveSettings')[0];
 	const objectiveSettingsId = objectiveSettings?.ID;
-	const objectives = startTags(source, 'Objective');
+	const objectives = xmlStartTags(source, 'Objective');
 	const objectiveAttrs = objectives.find(candidate => objectiveSettingsId && candidate.ID === objectiveSettingsId)
 		|| objectives[0];
 	const objective: OmeObjective | undefined = objectiveAttrs ? {
@@ -316,9 +271,9 @@ function parseOmeImage(source: string, ome: Attributes, image: Attributes, image
 		coordinateToPlane: {},
 	};
 
-	metadata.tiffData = elements(pixelsBody, 'TiffData').map(element => {
+	metadata.tiffData = xmlElements(pixelsBody, 'TiffData').map(element => {
 		const attrs = element.attributes;
-		const uuidElement = elements(element.body, 'UUID')[0];
+		const uuidElement = xmlElements(element.body, 'UUID')[0];
 		const uuid = uuidElement?.attributes || {};
 		return {
 			ifd: nonNegativeInt(attrs.IFD, 0),
@@ -340,6 +295,7 @@ function parseOmeImage(source: string, ome: Attributes, image: Attributes, image
 		// holds that many pages, so planes past the budget keep the positional
 		// mapping `omeCoordinatesToIfd` falls back to.
 		let budget = MAX_MAPPED_PLANES;
+		const namedFiles = new Set(metadata.tiffData.map(mapping => mapping.fileName).filter(Boolean));
 		for (const mapping of metadata.tiffData) {
 			const firstCoordinates = { c: mapping.firstC, z: mapping.firstZ, t: mapping.firstT };
 			const firstLinear = linearIndex(metadata, firstCoordinates);
@@ -356,8 +312,11 @@ function parseOmeImage(source: string, ome: Attributes, image: Attributes, image
 			// emptied the local map, so a file that does contain its own pages
 			// had to fall back to a positional guess. A reference is local when
 			// it names no file, or when the UUID it names is this document's.
+			// A document without a UUID leaves the file name, and planes that
+			// all lie in one file lie in the one that holds the description.
 			const isLocal = !mapping.fileName
-				|| (!!metadata.uuid && mapping.uuid === metadata.uuid);
+				|| (metadata.uuid ? mapping.uuid === metadata.uuid
+					: mapping.fileName === file.fileName || namedFiles.size === 1);
 			const planes = Math.min(mapping.planeCount, budget);
 			budget -= planes;
 			for (let offset = 0; offset < planes; offset++) {
@@ -375,17 +334,17 @@ function parseOmeImage(source: string, ome: Attributes, image: Attributes, image
 	return metadata;
 }
 
-export function parseOmeXmlImages(xml: string | undefined | null): OmeMetadata[] {
-	const source = String(xml || '').replace(/^\uFEFF/, '').trim();
+export function parseOmeXmlImages(xml: string | undefined | null, file: OmeFileFacts = {}): OmeMetadata[] {
+	const source = stripXmlComments(String(xml || '')).replace(/^\uFEFF/, '').trim();
 	if (!/<(?:(?:[\w.-]+):)?OME\b/i.test(source)) { return []; }
-	const ome = firstStartTag(source, 'OME') || {};
-	return elements(source, 'Image')
-		.map(image => parseOmeImage(source, ome, image.attributes, image.body))
+	const ome = xmlStartTags(source, 'OME')[0] || {};
+	return xmlElements(source, 'Image')
+		.map(image => parseOmeImage(source, ome, image.attributes, image.body, file))
 		.filter((image): image is OmeMetadata => !!image);
 }
 
-export function parseOmeXml(xml: string | undefined | null): OmeMetadata | null {
-	const images = parseOmeXmlImages(xml);
+export function parseOmeXml(xml: string | undefined | null, file: OmeFileFacts = {}): OmeMetadata | null {
+	const images = parseOmeXmlImages(xml, file);
 	if (images.length === 0) { return null; }
 	images[0].images = images.map(image => {
 		const copy: OmeMetadata = { ...image };
@@ -474,7 +433,7 @@ export function parseImageJMetadata(description: string, width: number, height: 
 export function parseOmeBinaryOnly(xml: string | undefined | null): OmeBinaryOnly | null {
 	const source = String(xml || '').replace(/^\uFEFF/, '').trim();
 	if (!/<(?:(?:[\w.-]+):)?OME\b/i.test(source)) { return null; }
-	const binaryOnly = elements(source, 'BinaryOnly')[0]?.attributes;
+	const binaryOnly = xmlElements(stripXmlComments(source), 'BinaryOnly')[0]?.attributes;
 	if (!binaryOnly?.MetadataFile) { return null; }
 	return { metadataFile: binaryOnly.MetadataFile, uuid: binaryOnly.UUID };
 }
