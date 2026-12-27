@@ -137,12 +137,24 @@ be read. A notice and the Metadata panel say how much that is; the rest is NaN
 in float images and 0 in integer ones, and does not count for the display range.
 This needs the page directory, which some writers put at the end of the file.
 
+Pixels that a mask page declares to be outside the scene, as GDAL writes them
+for aerial images, are hidden: they have the no-value colour, read `nodata` and
+do not count in the automatic range, the histogram and measurements. **Show
+Masked Pixels** in the right-click menu shows them as they are stored, until the
+next file is opened. A picture of more than 300 million samples (100 megapixels in
+RGB) without smaller levels opens without its mask.
+
 Multi-page files are navigable with `[` and `]`. OME-TIFF adds semantic
 dimensions and multi-file datasets — see [datasets](./datasets.md).
 A plane that the file set does not hold is marked as not available, and the
 channel composite leaves it out and says so.
 ImageJ TIFF hyperstacks also expose separate channel (C), slice (Z), and time
 (T) controls when their declared dimensions match the stored pages.
+A TIFF from ImageJ opens with the display range it was saved with, for each
+channel of a composite. In the range menu it is called **Saved in ImageJ**, and
+**Full range** beside it uses the minimum and maximum of the image. An 8-bit
+image has a saved range only when its contrast was changed in ImageJ. Minimum
+and maximum values that GDAL notes in a file are not used for display.
 
 Scientific TIFFs with multiple data bands show a **Band** selector alongside
 the page controls and automatic resolution readout. GDAL band names appear when available, and

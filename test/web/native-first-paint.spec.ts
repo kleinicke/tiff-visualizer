@@ -296,7 +296,9 @@ test('settings change the picture behind a native first paint', async ({ browser
     await page.locator('#web-file-input').setInputFiles({ name, mimeType: '', buffer });
     await expect(page.locator('body')).toHaveClass(/ready/);
     const native = page.locator('img#native-fast-preview');
-    await expect(native, name).toBeVisible();
+    // Icons and bitmaps are decoded here, so their own canvas has replaced it.
+    if (/\.(ico|bmp)$/.test(name)) await expect(native, name).toHaveCount(0);
+    else await expect(native, name).toBeVisible();
     const before = (await request(page, 'capture')).result.png;
     const pixel = (await request(page, 'pixel', { x: 2, y: 1 })).result.values;
     expect((await request(page, 'display', { settings: { gamma: { in: 1, out: 2.2 } } })).error, name).toBeUndefined();

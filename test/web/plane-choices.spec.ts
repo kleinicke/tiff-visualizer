@@ -100,6 +100,9 @@ test('a map stored longitude by latitude lies upright with north up, and as stor
   // The right-click menu offers the way back.
   await page.locator('body > canvas:not(.measure-overlay)').first().click({ button: 'right' });
   await page.getByRole('menuitem', { name: 'North Up' }).click();
+  await expect.poll(() => values(page, 100, 29)).toEqual(value);
+  // The canvas was replaced under the pointer, so enter and leave the new one.
+  await page.locator('body > canvas:not(.measure-overlay)').first().hover({ position: { x: 40, y: 40 } });
   await page.mouse.move(1, 1);
   await expect(size(page)).toHaveText('180x90');
   await expect.poll(() => picture(page)).toBe(upright);

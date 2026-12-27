@@ -24,6 +24,8 @@
 - Open HDR screenshots from Windows (`.jxr`) with a white desktop instead of almost black. The pixel readout still shows the stored values.
 - Use the regions and binary layers that NIS-Elements stores in ND2 files: the **ROIs** tab of the Measure panel draws a layer over the image and adds stored regions and objects as ROIs, ready to count and measure.
 - Open Leica LAS X projects (`.xlef`) with all their images from LOF and TIFF files.
+- Hide the pixels that a GeoTIFF's mask page declares to be outside the scene. They no longer count in the range, the histogram and measurements; **Show Masked Pixels** in the right-click menu brings them back.
+- Open TIFFs from ImageJ with the brightness range they were saved with, for each channel of a composite. **Full range** in the range menu goes back to the image's minimum and maximum.
 - Offer the brightness range last set in ZEN for CZI files, as **Saved in ZEN** in the range menu.
 - Name the CZI sliders Scene, Phase, Illumination, View, Rotation and Block instead of single letters.
 - Plot the decay curve of lifetime images (`.sdt`): the pixel under the pointer beside the selected ROIs or the whole image. Choose **Show Decay Curve** in the right-click menu.

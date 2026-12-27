@@ -6059,6 +6059,14 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				}
 			}
 
+			const maskedPixels = currentLoadFormat === 'TIFF' ? tiffProcessor.maskedPixels : null;
+			if (maskedPixels) {
+				displayItems.push(createMenuItem(maskedPixels === 'hidden' ? 'Show Masked Pixels' : 'Hide Masked Pixels', () => {
+					tiffProcessor.showMaskedPixels(maskedPixels === 'hidden');
+					void navigateTiffToPage(tiffProcessor.pageIndex, true);
+				}));
+			}
+
 			const notes = currentImageNotes();
 			if (notes) {
 				const names = noteNames(notes);
