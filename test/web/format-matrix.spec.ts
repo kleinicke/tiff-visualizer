@@ -62,6 +62,8 @@ const FORMAT_CASES: Case[] = [
   { file: 'test-samples/e2e/pattern_rgba.tga' },
   { file: 'test-samples/e2e/pattern.sgi' },
   // Codecs with their own modules.
+  { file: 'test-samples/jpegfamily/near2-12bit.jls', note: 'JPEG-LS' },
+  { file: 'test-samples/jpegfamily/lossless-rgb8.jpg', note: 'lossless JPEG' },
   { file: 'test-samples/standalone_rgb8.jxl' },
   { file: 'test-samples/standalone_f32.jxl' },
   { file: 'test-samples/standalone_rgb8.jxr' },

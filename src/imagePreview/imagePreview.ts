@@ -47,7 +47,7 @@ interface WebviewImageSettings extends ImageSettings {
 
 function nativeFormatForPath(path: string): ImageFormatType | undefined {
 	if (/\.a?png$/i.test(path)) { return 'png'; }
-	if (/\.jpe?g$/i.test(path)) { return 'jpg'; }
+	if (/\.(?:jpe?g|jpe|jfif|jif|jps|mpo|thm|jls)$/i.test(path)) { return 'jpg'; }
 	if (/\.webp$/i.test(path)) { return 'webp'; }
 	if (/\.avif$/i.test(path)) { return 'avif'; }
 	if (/\.(?:bmp|dib)$/i.test(path)) { return 'bmp'; }
@@ -2015,7 +2015,7 @@ export class ImagePreview extends MediaPreview {
 		// plane needs (czi-source.ts, ranged-source.ts), never the whole file.
 		return /\.(?:ppm|pgm|pbm|pam|pfm|npy|npz|nii\.gz|exr|hdr|tga)$/.test(lower)
 			|| /\.(?:rgb|rgba|sgi|bw|fits|fit|fts|fits\.gz|fit\.gz|fts\.gz|fz|ftz|dcm|dicom|nc|nc4|cdf|sdt)$/.test(lower)
-			|| /\.(?:jxl|jxr|wdp|hdp|jp2|jpf|jpx|j2k|j2c|jpc|jph|jhc)$/.test(lower)
+			|| /\.(?:jxl|jxr|wdp|hdp|jp2|jpf|jpx|j2k|j2c|jpc|jph|jhc|jls)$/.test(lower)
 			|| /\.(?:ora|kra|psd|psb|xcf|afphoto|af)$/.test(lower);
 	}
 

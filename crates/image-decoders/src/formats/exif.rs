@@ -145,9 +145,10 @@ fn read_value(reader: &Reader<'_>, entry: usize) -> Option<Value> {
         ),
         12 => Value::Numbers(
             bytes
-                .chunks_exact(8)
-                .map(|chunk| {
-                    let bytes: [u8; 8] = chunk.try_into().unwrap_or_default();
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .map(|&bytes| {
                     if reader.big_endian {
                         f64::from_be_bytes(bytes)
                     } else {
@@ -554,7 +555,9 @@ fn flash(code: u32) -> String {
 
 fn utf16(bytes: &[u8], big_endian: bool) -> String {
     let units: Vec<u16> = bytes
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| {
             if big_endian {
                 u16::from_be_bytes([pair[0], pair[1]])
@@ -872,8 +875,10 @@ const GPS_NAMES: &[(u16, &str)] = &[
 mod tests {
     use super::*;
 
-    /// One directory: (tag, type, count, value bytes), big-endian.
-    fn blob(directories: &[&[(u16, u16, u32, Vec<u8>)]]) -> Vec<u8> {
+    /// Tag, type, count and value bytes, big-endian.
+    type Entry = (u16, u16, u32, Vec<u8>);
+
+    fn blob(directories: &[&[Entry]]) -> Vec<u8> {
         let mut out = b"MM\0*\0\0\0\x08".to_vec();
         for directory in directories {
             let mut extra: Vec<u8> = Vec::new();

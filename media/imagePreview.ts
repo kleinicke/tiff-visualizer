@@ -366,6 +366,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	const layerGpuCompositor = new WebGL2LayerCompositor();
 	const layerWebGpuCompositor = new WebGPULayerCompositor();
 	pngProcessor.decodeWorker = pngDecodeWorkerClient;
+	pngProcessor.codecWorker = decodeWorkerClient;
 	layeredPreviewProcessor.decodeWorker = layeredDecodeWorkerClient;
 	const histogramOverlay = new HistogramOverlay(settingsManager, vscode);
 	const metadataPanel = new MetadataPanel(settingsManager, vscode);
@@ -3065,6 +3066,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			processor.decodeWorker = format.kind === 'png' ? pngDecodeWorkerClient
 				: format.kind === 'layered' ? layeredDecodeWorkerClient
 				: format.kind === 'pfm' || format.kind === 'netpbm' ? fastRawWorkerClient : decodeWorkerClient;
+			if (format.kind === 'png') { (processor as unknown as PngProcessor).codecWorker = decodeWorkerClient; }
 			await processor.load(src, format.layeredFormat);
 			return imageLayer(processor.activeImage, name, resourceUri) || decodeViaImage(src, name, resourceUri);
 		} catch (error) {
@@ -4924,7 +4926,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			if (!r) return null;
 			formatLabel = currentFormatInfo?.formatType === 'jpg' ? 'JPEG' : 'PNG';
 			width = r.width; height = r.height; channels = r.channels || 4;
-			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(r.sourceChannels ?? channels), 'Bit Depth': String(r.bitDepth || 8) };
+			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(r.sourceChannels ?? channels), 'Bit Depth': String(r.precision ?? (r.bitDepth || 8)), ...(r.coding ? { 'Coding': r.coding } : {}) };
 			data = r.data;
 			tags = pngProcessor._lastAllTags || [];
 		} else {

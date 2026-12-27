@@ -109,9 +109,6 @@ npm run web:dev             # local standalone viewer
 Rust lint/format commands cover the three project-owned crates. The vendored
 `jpegxr-wasm` crate is excluded from linting and formatting to preserve the
 upstream implementation and its small local patch; see `crates/jpegxr/VENDORING.md`.
-The vendored lossless JPEG and JPEG-LS codecs in `crates/pure-jpegli` and
-`crates/pure-jpegls` are excluded from Clippy for the same reason; see their
-`VENDORING.md`.
 These commands are explicit checks, separate from the JavaScript lint command.
 
 `npm run compile` also rebuilds all WASM modules. Rebuild them after Rust changes.

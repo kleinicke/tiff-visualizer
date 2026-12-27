@@ -7,7 +7,7 @@ import { WebGL2FloatRenderer, noteCanvas2d } from './webgl2-float-renderer.js';
 import { PerfTrace } from './perf-trace.js';
 import { findJpegExifBlob, parsePngChunks, TagEntry } from './tiff-tag-utils.js';
 import { DeferredRenderOptions } from './types.js';
-import { decodePng16Into, decodePng8Into, decodePngSamples } from './wasm-decoders.js';
+import { decodeCodedJpegWithWasm, decodePng16Into, decodePng8Into, decodePngSamples } from './wasm-decoders.js';
 import { exifOrientation, orientSamples } from './exif-orientation.js';
 import { decodeStraightAlpha } from './straight-alpha-decode.js';
 import { JPEG_HEAD_BYTES, jpegProcess, readResourceHead, type JpegProcess } from './jpeg-process.js';
@@ -26,6 +26,10 @@ interface RawImageData {
     isRgbaFormat: boolean;
     /** Whether the image actually has a meaningful alpha channel (native API path only) */
     hasAlpha?: boolean;
+    /** Bits per sample the file states, where `bitDepth` is the carrier's. */
+    precision?: number;
+    /** How a JPEG the browser cannot draw is coded, for the Metadata panel. */
+    coding?: string;
     /** Original ImageData from getImageData for zero-copy fast path */
     originalImageData?: ImageData;
 }
@@ -165,6 +169,8 @@ export class PngProcessor {
     loadSignal: AbortSignal | undefined;
     /** Off-thread decoder, set by imagePreview.js; null falls back to local decoding */
     decodeWorker: DecodeWorkerClient | null;
+    /** The general decode worker, for the JPEGs of the codec module. */
+    codecWorker: DecodeWorkerClient | null;
     /** Embedded Exif/text tags, for the Metadata panel */
     _lastAllTags: TagEntry[];
     /** Set by imagePreview.js; called when an async embedded-metadata fetch (JPEG Exif) resolves after the image is already displayed */
@@ -184,6 +190,7 @@ export class PngProcessor {
         this._lazyNativeReadback = null;
         this.loadSignal = undefined;
         this.decodeWorker = null;
+        this.codecWorker = null;
         this._lastAllTags = [];
         this.onMetadataTagsReady = null;
     }
@@ -197,7 +204,7 @@ export class PngProcessor {
         const loadSignal = this.loadSignal;
         loadSignal?.throwIfAborted();
         // JPEG files always use native browser Image API (they don't support 16-bit)
-        const isJpeg = /\.jpe?g$/i.test(src.split(/[?#]/, 1)[0]);
+        const isJpeg = /\.(?:jpe?g|jpe|jfif|jif|jps|mpo|thm)$/i.test(src.split(/[?#]/, 1)[0]);
 
         this._lastAllTags = [];
         if (isJpeg) {
@@ -353,8 +360,8 @@ export class PngProcessor {
 
     /**
      * A JPEG coding process browsers cannot decode. Lossless JPEG (process
-     * 14, as scientific cameras and DICOM use) and 12-bit sequential JPEG
-     * decode in the Rust heavy-codec module with their true precision, so a
+     * 14, as scientific cameras and DICOM use), JPEG-LS and 12-bit sequential
+     * JPEG decode in the Rust heavy-codec module with their true precision, so a
      * 12-bit image keeps 4095 as its type maximum; the other processes fail
      * by name.
      */
@@ -371,32 +378,37 @@ export class PngProcessor {
         this._cachedStatsRgb24Mode = false;
         const arrayBuffer = encoded ?? await DecodeWorkerClient.fetchArrayBuffer(src, loadSignal, 'jpeg-lossless');
         loadSignal?.throwIfAborted();
-        const { initCodecDecoder } = await import('./codec-wasm-wrapper.js');
-        const wasm = await initCodecDecoder();
+        // The worker takes the bytes over; keep the small Exif block.
+        const exif = findJpegExifBlob(new Uint8Array(arrayBuffer))?.slice();
+        await this.codecWorker?.start();
+        if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
+        const decoded = await DecodeWorkerClient.decodeWithFallback(
+            this.codecWorker, 'jpeg-lossless', arrayBuffer, src, loadSignal,
+            async (buffer: ArrayBuffer) => {
+                const { initCodecDecoder } = await import('./codec-wasm-wrapper.js');
+                const wasm = await initCodecDecoder();
+                loadSignal?.throwIfAborted();
+                return decodeCodedJpegWithWasm(wasm.decode_jpeg_lossless_fast, buffer, 'main');
+            }, { codec: true }) as ReturnType<typeof decodeCodedJpegWithWasm>;
         loadSignal?.throwIfAborted();
-        const startedAt = performance.now();
-        const result = wasm.decode_jpeg_lossless_fast(new Uint8Array(arrayBuffer));
-        let samples: Uint16Array;
-        let width: number, height: number, bits: number, typeMax: number, channels: number;
-        try {
-            width = result.width;
-            height = result.height;
-            // Greyscale, or the components of a colour frame interleaved.
-            channels = result.channels;
-            bits = result.bits_per_sample;
-            typeMax = result.type_max;
-            samples = result.take_data_as_u16();
-        } finally {
-            result.free?.();
-        }
-        PerfTrace.detail('jpeg-lossless-decode', performance.now() - startedAt);
+        // Greyscale, or the components of a colour frame interleaved.
+        const { width, height, channels, data, metadata } = decoded;
+        const { bitsPerSample: bits, typeMax } = decoded.numericDomain;
+        const label = process.kind === 'extended' ? 'JPEG' : process.kind === 'jpeg-ls' ? 'JPEG-LS' : 'Lossless JPEG';
+        const coding = metadata.maxError > 0 ? `${label}, near-lossless with a maximum error of ${metadata.maxError}` : label;
         this._lastRaw = {
-            width, height, data: samples, channels, bitDepth: 16, maxValue: typeMax, isRgbaFormat: false,
+            width, height, data, channels, bitDepth: data instanceof Uint8Array ? 8 : 16, precision: bits, coding,
+            // No JPEG process has opacity: further components are plain samples.
+            maxValue: typeMax, isRgbaFormat: false, hasAlpha: false,
         };
+        if (exif) { this._scheduleEmbeddedExifTags(exif, loadSignal, false); }
+        if (metadata.decodeWarning) {
+            this.vscode.postMessage({ type: 'showMessage', level: 'warning', message: metadata.decodeWarning });
+        }
         const canvas = document.createElement('canvas');
         canvas.width = width;
         canvas.height = height;
-        this._postFormatInfo(width, height, channels, bits, process.kind === 'lossless' ? 'Lossless JPEG' : 'JPEG');
+        this._postFormatInfo(width, height, channels, bits, label, coding);
         if (this._isInitialLoad) {
             this._pendingRenderData = true;
             return { canvas, imageData: new ImageData(1, 1) };
@@ -679,7 +691,8 @@ export class PngProcessor {
         // Create options object
         const options = {
             rgbAs24BitGrayscale: settings.rgbAs24BitGrayscale && channels >= 3,
-            typeMax: rgbAs24BitMode ? 16777215 : maxValue
+            typeMax: rgbAs24BitMode ? 16777215 : maxValue,
+            ...(this._lastRaw.hasAlpha === false ? { extraSamplesAreAlpha: false } : {})
         };
         const typeMax = rgbAs24BitMode ? 16777215 : maxValue;
         const alphaMax = channels === 4 && this._lastRaw.hasAlpha !== false ? maxValue : undefined;
@@ -840,6 +853,11 @@ export class PngProcessor {
         const settings = this.settingsManager.settings;
 
         if (dataIdx >= 0 && dataIdx < data.length) {
+            // Two or four components without opacity: every stored value.
+            if (hasAlpha === false && !isRgbaFormat && channels !== 3 && channels !== 1 && !settings.rgbAs24BitGrayscale) {
+                return Array.from(data.subarray(dataIdx, dataIdx + channels), value =>
+                    settings.normalizedFloatMode ? (value / maxValue).toPrecision(4) : String(value)).join(' ');
+            }
             const grayscale = channels === 1 || (isRgbaFormat && sourceChannels === 1);
             if (grayscale && !hasAlpha) {
                 // Grayscale
@@ -910,12 +928,12 @@ export class PngProcessor {
     /**
      * Post format information to VS Code
      */
-    _postFormatInfo(width: number, height: number, channels: number, bitDepth: number, formatLabel: string): void {
+    _postFormatInfo(width: number, height: number, channels: number, bitDepth: number, formatLabel: string, coding = formatLabel): void {
         if (!this.vscode) return;
 
         // Per-format settings key: a lossless JPEG is still a JPEG file and
         // shares the JPEG settings, not the PNG ones.
-        const isJpeg = formatLabel === 'JPEG' || formatLabel === 'Lossless JPEG';
+        const isJpeg = formatLabel !== 'PNG';
         const formatType = isJpeg ? 'jpg' : 'png';
 
         this.vscode.postMessage({
@@ -923,7 +941,7 @@ export class PngProcessor {
             value: {
                 width,
                 height,
-                compression: isJpeg ? formatLabel : 'Deflate',
+                compression: isJpeg ? coding : 'Deflate',
                 predictor: 1,
                 photometricInterpretation: channels >= 3 ? 2 : 1,
                 planarConfig: 1,

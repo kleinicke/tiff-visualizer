@@ -64,6 +64,8 @@ pub(crate) mod jxl;
 pub(crate) mod lif;
 #[cfg(any(feature = "png", feature = "dicom"))]
 pub(crate) mod ljpeg;
+#[cfg(feature = "codec-jpegls")]
+pub(crate) mod ljpeg_fast;
 #[cfg(any(
     feature = "tiff",
     feature = "exr",
