@@ -1,0 +1,140 @@
+import type { ActiveImage } from './active-image.js';
+import { DecodeWorkerClient, type DecodeWorkerLike } from './decode-worker-client.js';
+import { FastRawWorkerClient } from './fast-raw-worker-client.js';
+
+/** What the viewer needs of `NpyProcessor` to decode an array file as a layer. */
+export interface VolumeProcessor {
+	readonly activeImage: ActiveImage;
+	readonly metadata: Record<string, any>;
+	decodeWorker: DecodeWorkerLike | null;
+	load(src: string, options: Record<string, any>): Promise<unknown>;
+	resetForNewFile(): void;
+}
+
+/** The base image's plane controls: its decoder metadata. */
+export type PlaneGuide = Record<string, any> | null | undefined;
+
+interface Workers { raw: DecodeWorkerLike, volume: DecodeWorkerLike, dispose(): void }
+
+interface VolumeLayer {
+	processor: VolumeProcessor;
+	src: string;
+	options: Record<string, any>;
+	/** The plane indices the layer shows, limited to the axes it can share. */
+	shown: Record<string, number>;
+}
+
+/** Axes that count planes. The Array, Layout and Component choices of an NPZ are each file's own. */
+const PLANE_AXIS = /^(?:[ZTUVW]|Axis \d+)$/;
+
+function planeAxes(metadata: PlaneGuide): Map<string, { size: number, value: number }> {
+	const selectors: any[] = Array.isArray(metadata?.selectors) ? metadata.selectors : [];
+	return new Map(selectors.filter(selector => PLANE_AXIS.test(String(selector?.name)))
+		.map(selector => [String(selector.name), { size: Number(selector.size), value: Number(selector.value) || 0 }]));
+}
+
+/** The base's position on every axis both files have at the same length. */
+export function sharedPlaneIndices(base: PlaneGuide, own: PlaneGuide): Record<string, number> {
+	const axes = planeAxes(own);
+	return Object.fromEntries([...planeAxes(base)]
+		.filter(([name, axis]) => axes.get(name)?.size === axis.size)
+		.map(([name, axis]) => [name, axis.value]));
+}
+
+const sameIndices = (a: Record<string, number>, b: Record<string, number>): boolean =>
+	Object.keys({ ...a, ...b }).every(name => (a[name] ?? 0) === (b[name] ?? 0));
+
+/** How the viewer opens an array file, by its name: the NIfTI reader or the NumPy one. */
+export function arrayDecodeOptions(resourceUri: string): { niftiDataset: boolean, rawNifti: boolean } {
+	return {
+		niftiDataset: /\.nii(?:\.gz)?(?:[?#]|$)/i.test(resourceUri),
+		rawNifti: /\.nii(?:[?#]|$)/i.test(resourceUri),
+	};
+}
+
+/**
+ * NIfTI volumes and NumPy stacks in the layer stack: a mask over its scan.
+ *
+ * Every volume keeps a processor, so following the base image to another slice
+ * reads and inflates nothing again. They share a decode worker of their own,
+ * because a decode worker holds one volume and the base image's must not lose
+ * its volume to a layer.
+ */
+export class VolumeLayers {
+	private readonly layers = new Map<string, VolumeLayer>();
+	private workers: Workers | null = null;
+	private guide: PlaneGuide = null;
+	private following: Promise<void> | null = null;
+
+	constructor(
+		private readonly createProcessor: () => VolumeProcessor,
+		private readonly createWorkers: () => Workers = () => {
+			const volume = new DecodeWorkerClient();
+			const raw = new FastRawWorkerClient(volume);
+			return { raw, volume, dispose: () => { raw.dispose(); volume._teardown(); } };
+		},
+	) {}
+
+	/** Decode `resourceUri` at the plane the base image shows. */
+	async load(src: string, resourceUri: string, guide: PlaneGuide): Promise<ActiveImage> {
+		const processor = this.createProcessor();
+		const options = arrayDecodeOptions(resourceUri);
+		this.workers ??= this.createWorkers();
+		processor.decodeWorker = options.niftiDataset ? this.workers.volume : this.workers.raw;
+		// The base's indices are a guess until this file's axes are known; the
+		// decoder ignores axes it lacks and clamps the others.
+		const guess = Object.fromEntries([...planeAxes(guide)].map(([name, axis]) => [name, axis.value]));
+		const layer: VolumeLayer = { processor, src, options, shown: guess };
+		await this.show(layer, guess);
+		const shared = sharedPlaneIndices(guide, processor.metadata);
+		const mismatched = [...planeAxes(processor.metadata)].some(([name, axis]) => axis.value !== (shared[name] ?? 0));
+		if (mismatched) { await this.show(layer, shared); }
+		layer.shown = shared;
+		if (planeAxes(processor.metadata).size > 0) { this.layers.set(resourceUri, layer); }
+		else if (this.layers.size === 0) { this.release(); }
+		return processor.activeImage;
+	}
+
+	/**
+	 * Bring the volumes among `resourceUris` to the base's plane, reporting each
+	 * one that moved, and let go of the others. While a step is decoding only
+	 * the newest position is kept.
+	 */
+	follow(guide: PlaneGuide, resourceUris: ReadonlySet<string>, moved: (resourceUri: string, image: ActiveImage) => void): Promise<void> {
+		for (const uri of this.layers.keys()) { if (!resourceUris.has(uri)) { this.layers.delete(uri); } }
+		if (this.layers.size === 0) { this.release(); return Promise.resolve(); }
+		this.guide = guide;
+		this.following ??= this.catchUp(moved).finally(() => { this.following = null; });
+		return this.following;
+	}
+
+	private async catchUp(moved: (resourceUri: string, image: ActiveImage) => void): Promise<void> {
+		for (let settled = false; !settled;) {
+			settled = true;
+			for (const [uri, layer] of [...this.layers]) {
+				const indices = sharedPlaneIndices(this.guide, layer.processor.metadata);
+				if (sameIndices(indices, layer.shown)) { continue; }
+				settled = false;
+				layer.shown = indices;
+				try {
+					await this.show(layer, indices);
+					if (this.layers.get(uri) === layer) { moved(uri, layer.processor.activeImage); }
+				} catch (error) {
+					console.error('Failed to move layer to the shown plane', uri, error);
+					this.layers.delete(uri);
+				}
+			}
+		}
+	}
+
+	private async show(layer: VolumeLayer, indices: Record<string, number>): Promise<void> {
+		// An initial load is deferred, so nothing is rendered for the layer.
+		(layer.processor as { _isInitialLoad?: boolean })._isInitialLoad = true;
+		await layer.processor.load(layer.src, { ...layer.options, indices });
+	}
+
+	private release(): void {
+		this.workers?.dispose();
+		this.workers = null;
+	}
+}
