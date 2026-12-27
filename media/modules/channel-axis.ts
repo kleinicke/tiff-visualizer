@@ -8,6 +8,7 @@
  * it (Channels panel, composite, solo) is the same for all of them.
  */
 import type { ChannelPlane } from './channel-composite.js';
+import { fetchSource } from './selected-file.js';
 import { levelsForPage, pageOwningIfd, type TiffPageEntry } from './tiff-pages.js';
 import { omeCoordinatesToIfd, omeIfdToCoordinates, omeMissingPlaneMessage, type OmeMetadata } from './ome-tiff.js';
 
@@ -141,7 +142,7 @@ export function omeChannelAxis(
 			// no second read of the file and no copy of it for the worker.
 			const stored = await tiff.decodeStoredPage(page);
 			if (stored) { return stored; }
-			if (!fileBytes) { fileBytes = await (await fetch(src)).arrayBuffer(); }
+			if (!fileBytes) { fileBytes = await (await fetchSource(src)).arrayBuffer(); }
 			// The visible page may have been decoded without the worker.
 			if (!worker.canDecode('tiff')) { await worker.start(); }
 			const pending = worker.decode('tiff', fileBytes, { pageIndex: page, returnSource: true });

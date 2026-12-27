@@ -6,6 +6,7 @@
 import type { DecodeWorkerLike } from '../decode-worker-client.js';
 import { DecoderVerdict, RangedFile } from '../ranged-source.js';
 import { gunzipNative } from '../gunzip.js';
+import { fetchSource } from '../selected-file.js';
 import type { ContentsList, MarkPlace, TableRows } from './contents-types.js';
 
 /** Largest file read whole when its host answers no range requests. */
@@ -14,7 +15,7 @@ const WHOLE_FILE_MAX_BYTES = 512 * 1024 * 1024;
 interface Answer { contents: unknown, numbers: Float64Array, bytes: Uint8Array }
 
 async function wholeFile(src: string, signal: AbortSignal): Promise<ArrayBuffer> {
-	const response = await fetch(src, { signal });
+	const response = await fetchSource(src, signal);
 	const length = Number(response.headers.get('content-length'));
 	if (!response.ok || length > WHOLE_FILE_MAX_BYTES) {
 		void response.body?.cancel().catch((): void => undefined);

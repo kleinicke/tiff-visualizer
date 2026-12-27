@@ -263,7 +263,7 @@ export class ExrProcessor {
 				} else {
 					buffer = parallel?.source instanceof ArrayBuffer && parallel.source.byteLength
 						? parallel.source
-						: buffer.byteLength ? buffer : await (await fetch(src, { signal: loadSignal })).arrayBuffer();
+						: buffer.byteLength ? buffer : await DecodeWorkerClient.fetchArrayBuffer(src, loadSignal, 'exr');
 					// Planning a large file the block path cannot take (PIZ, B44,
 					// tiles...) retires the worker to release the source it copied,
 					// and its restart is only scheduled. Start it now, or the decode

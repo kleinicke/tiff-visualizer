@@ -1,6 +1,7 @@
 "use strict";
 
 import { parsePageDirectory } from '../tiff-pages.js';
+import { fetchSource } from '../selected-file.js';
 import { sceneLevels, type Rect, type SceneLevel } from './pyramid.js';
 
 /**
@@ -78,7 +79,7 @@ export class TiffChannelSource {
 
 	/** Fetch `src`, hand it to a new worker and read its level directory. */
 	static async open(src: string, codecModule: WebAssembly.Module, signal?: AbortSignal): Promise<TiffChannelSource> {
-		const response = await fetch(src, { signal });
+		const response = await fetchSource(src, signal);
 		if (!response.ok) { throw new Error(`Could not read ${src.split('/').pop()} (HTTP ${response.status}).`); }
 		return TiffChannelSource.fromBytes(await response.arrayBuffer(), codecModule);
 	}

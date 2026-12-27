@@ -1,6 +1,6 @@
 "use strict";
 
-import { readParallel, selectedFile, takeSelectedSource } from './selected-file.js';
+import { fetchSource, readParallel, selectedFile, takeSelectedSource } from './selected-file.js';
 import { sharedTiffModule } from './shared-tiff-module.js';
 
 /**
@@ -688,7 +688,7 @@ export class DecodeWorkerClient {
 			return bytes;
 		}
 		const responseStart = performance.now();
-		const response = await fetch(src, { signal });
+		const response = await fetchSource(src, signal);
 		if (!response.ok) { throw new Error(`Could not read ${format} (HTTP ${response.status})`); }
 		PerfTrace.detail(`fetch-${format}-response`, performance.now() - responseStart);
 		const readStart = performance.now();
@@ -788,8 +788,7 @@ export class DecodeWorkerClient {
 		}
 		let localBuffer = response ? response.buffer : buffer;
 		if (!localBuffer || localBuffer.byteLength === 0) {
-			const refetched = await fetch(src, { signal });
-			localBuffer = await refetched.arrayBuffer();
+			localBuffer = await this.fetchArrayBuffer(src, signal, format);
 		}
 		// A processor whose local path can reach the codec module learns that
 		// the worker only lacked a codec, rather than falling back blindly.

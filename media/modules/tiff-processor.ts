@@ -10,7 +10,7 @@ import { resolveNanColor } from './nan-color.js';
 import { decodeFaxDisplay, takeTiffRegion } from './wasm-decoders.js';
 import { TiffWasmProcessor, getWasmModule, getWasmModuleSync } from './tiff-wasm-wrapper.js';
 import { announceCfaDetection, isDeclaredCfa } from './debayer.js';
-import { largeTiffSource, readParallel, selectedFile, selectedTiffReadStarted, smallTiffSource, takeRemoteHeader, takeSelectedTiff, STREAMED_TIFF_MIN_BYTES } from './selected-file.js';
+import { fetchSource, largeTiffSource, readParallel, selectedFile, selectedTiffReadStarted, smallTiffSource, takeRemoteHeader, takeSelectedTiff, STREAMED_TIFF_MIN_BYTES } from './selected-file.js';
 import { tryFilePreview, readFileRegion, type ScalarFileLayout } from './file-tiff-preview.js';
 import { readResponseAsStream, decodeTiffStream, tiffMetadataBytes, tiffDirectoriesImageFromSource } from './tiff-stream-prefix.js';
 import { prewarmStripPool, decodeCompleteTiffStrips, decodeTiffPageStrips, tryParallelTiffDetail, tryParallelTiffPreview, tryStreamingStripParallelDecode, type StripParallelResult } from './strip-parallel-decode.js';
@@ -1111,7 +1111,7 @@ export class TiffProcessor {
 						}
 						let read = await takeSelectedTiff(src, loadSignal) ?? readParallel(selectedFile(src)?.source, loadSignal);
 						if (!read) {
-							const response = await fetch(src, { signal: loadSignal });
+							const response = await fetchSource(src, loadSignal);
 							if (!response.ok) { throw new Error(`Could not read TIFF (HTTP ${response.status})`); }
 							const total = Number(response.headers.get('Content-Length') || 0);
 							if (response.body && total >= STREAMED_TIFF_MIN_BYTES) {
@@ -1496,8 +1496,7 @@ export class TiffProcessor {
 				if (this._sourceBufferSrc === src && this._sourceBuffer) {
 					localBuffer = this._sourceBuffer.slice(0);
 				} else {
-					const refetched = await fetch(src, { signal: loadSignal });
-					localBuffer = await refetched.arrayBuffer();
+					localBuffer = await DecodeWorkerClient.fetchArrayBuffer(src, loadSignal, 'tiff');
 				}
 			}
 			const decodeStart = performance.now();

@@ -12,7 +12,7 @@
 
 import { chromium } from '@playwright/test';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -52,6 +52,10 @@ for (const file of files) {
 		cases.push({ label: `${file} cut to ${fraction * 100}%`, name: path.basename(file),
 			bytes: bytes.subarray(0, Math.max(16, Math.floor(bytes.length * fraction))) });
 	}
+	if (['test-samples/house.tif', 'test-samples/pfm_gray.pfm', 'test-samples/png_u16_gray.png'].includes(file)) {
+		cases.push({ label: `${file} changed after identification`, name: path.basename(file),
+			bytes, changeAfterProbe: true, mustFail: true });
+	}
 }
 for (const [name, bytes] of damaged) cases.push({ label: `damaged header ${name}`, name, bytes, mustFail: true });
 
@@ -70,7 +74,7 @@ async function startHost(file) {
 const browser = await chromium.launch();
 const failures = [];
 try {
-	for (const [index, { label, name, bytes, mustFail }] of cases.entries()) {
+	for (const [index, { label, name, bytes, mustFail, changeAfterProbe }] of cases.entries()) {
 		{
 			// Keep the name: the host and the viewer route by extension.
 			const directory = path.join(scratch, `${index}`);
@@ -80,22 +84,43 @@ try {
 			const host = await startHost(short);
 			const page = await browser.newPage({ viewport: { width: 856, height: 900 } });
 			const problems = [];
+			let revision, refused = false;
 			page.on('pageerror', error => problems.push(`pageerror: ${error.message}`));
 			page.on('crash', () => problems.push('page crashed'));
 			page.on('response', response => {
+				if (changeAfterProbe && response.status() === 412 && response.url() === new URL('../source', host.url).href) {
+					refused = true;
+					return;
+				}
 				// A ranged read past the end of a short file may be refused; the
 				// viewer then reports the file as damaged.
 				if (response.status() >= 400 && response.status() !== 416) problems.push(`${response.status()} ${response.url()}`);
 			});
 			let state = '';
 			try {
+				if (changeAfterProbe) {
+					// Change only the scratch file after the server has sent its
+					// identification bytes. All subsequent reads must still name
+					// that revision, even if a speculative request was rejected.
+					await page.route(new URL('../source', host.url).href, async route => {
+						if (revision) {
+							if (route.request().headers()['if-match'] !== revision) problems.push('unversioned retry');
+							return route.continue();
+						}
+						const header = await route.fetch();
+						revision = header.headers().etag;
+						utimesSync(short, 1000, 1000);
+						await route.fulfill({ response: header });
+					});
+				}
 				await page.goto(host.url);
 				await page.waitForFunction(() => document.body.classList.contains('ready') || document.body.classList.contains('error'),
 					null, { timeout: 45000 });
 				state = await page.evaluate(() => document.body.classList.contains('ready') ? 'ready'
 					: `error: ${document.querySelector('.image-load-error')?.textContent?.trim() ?? ''}`);
 				if (state === 'error: ') problems.push('error state without a message');
-				if (mustFail && state === 'ready') problems.push('a damaged header opened as an image');
+				if (changeAfterProbe && !refused) problems.push('no revision check reached the server');
+				if (mustFail && state === 'ready') problems.push('an invalid input opened as an image');
 			} catch (error) {
 				problems.push(error instanceof Error ? error.message.split('\n')[0] : String(error));
 			} finally {

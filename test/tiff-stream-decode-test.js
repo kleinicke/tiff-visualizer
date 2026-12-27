@@ -595,6 +595,51 @@ async function main() {
 			await assert.rejects(takeSelectedTiff(url), /changed/);
 		} finally { selectFile(); global.fetch = savedFetch; }
 	}
+	// A rejected prefetch must not turn into a successful read of a
+	// different file revision when the viewer retries the same URL.
+	{
+		const { startSelectedSource, selectFile, fetchSource } = await import('../out/media/modules/selected-file.js');
+		const { DecodeWorkerClient } = await import('../out/media/modules/decode-worker-client.js');
+		const { PngProcessor } = await import('../out/media/modules/png-processor.js');
+		const savedFetch = global.fetch, location = global.location;
+		global.location = new URL('http://127.0.0.1/selected/image/index.html?host=jetbrains');
+		const url = new URL('../source', global.location).href;
+		const tag = '"original"';
+		try {
+			const calls = [];
+			global.fetch = async (uri, opts) => {
+				assert.equal(uri, url);
+				const match = new Headers(opts.headers).get('If-Match');
+				calls.push(match);
+				return match === tag ? new Response(null, { status: 412 })
+					: new Response(Uint8Array.of(9, 8), { headers: { ETag: '"changed"', 'Content-Length': '2' } });
+			};
+			startSelectedSource(url, 2, 'pfm', tag);
+			selectFile(url, undefined, 2, tag);
+			await assert.rejects(DecodeWorkerClient.fetchArrayBuffer(url, undefined, 'pfm'), /changed/);
+			assert.deepEqual(calls, [tag, tag]);
+			const png = new PngProcessor({ settings: {} }, { postMessage() {} });
+			png._processWithNativeAPI = async () => assert.fail('unversioned native retry');
+			await assert.rejects(png.load(url), /changed/);
+			assert.deepEqual(calls, [tag, tag, tag]);
+			global.fetch = async () => new Response(Uint8Array.of(9, 8),
+				{ headers: { ETag: '"changed"', 'Content-Length': '2' } });
+			await assert.rejects(fetchSource(url), /changed/);
+			selectFile(url, undefined, 2, '"changed"');
+			assert.deepEqual(new Uint8Array(await (await fetchSource(url)).arrayBuffer()), Uint8Array.of(9, 8));
+			selectFile();
+			global.fetch = async (uri, opts) => {
+				assert.equal(opts.headers, undefined, 'ordinary sources have no IDE headers');
+				return new Response('ordinary');
+			};
+			assert.equal(await (await fetchSource(url)).text(), 'ordinary');
+		} finally {
+			selectFile();
+			global.fetch = savedFetch;
+			if (location === undefined) delete global.location;
+			else global.location = location;
+		}
+	}
 	// Early whole-file reads belong to one selection. Once adopted,
 	// neither the expiry callback nor the load signal may retain its bytes.
 	{
