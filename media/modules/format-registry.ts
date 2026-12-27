@@ -79,7 +79,7 @@ export const FORMATS: readonly FormatEntry[] = [
 	// Both spellings: the boxed JP2/JPX container and the bare codestream.
 	// `.jp2` is how every Sentinel-2 band ships inside a .SAFE product.
 	{ kind: 'jp2', label: 'JPEG 2000', extensions: ['jp2', 'jpf', 'jpx', 'j2k', 'j2c', 'jpc'] },
-	{ kind: 'fits', label: 'FITS', extensions: ['fits', 'fit', 'fts', 'fz'] },
+	{ kind: 'fits', label: 'FITS', extensions: ['fits', 'fit', 'fts', 'fz', 'ftz'] },
 	{ kind: 'dicom', label: 'DICOM', extensions: ['dcm', 'dicom'] },
 	{ kind: 'netcdf', label: 'NetCDF', extensions: ['nc', 'nc4', 'cdf'] },
 	{ kind: 'czi', label: 'Zeiss CZI', extensions: ['czi'] },
@@ -110,6 +110,18 @@ const BY_EXTENSION: ReadonlyMap<string, FormatEntry> = (() => {
 	return map;
 })();
 
+/** Gzip-compressed files that open like the format inside, by its extension. */
+const GZIPPED = ['nii', 'fits', 'fit', 'fts'];
+
+/** Two-part suffixes the viewer opens besides `allExtensions()`, such as `nii.gz`. */
+export const COMPOUND_EXTENSIONS: readonly string[] = GZIPPED.map(extension => `${extension}.gz`);
+
+/** The format a `name.<extension>.gz` file holds, if it is one that opens compressed. */
+function gzippedFormat(path: string): FormatEntry | undefined {
+	const inner = /\.([a-z]+)\.gz$/i.exec(path)?.[1].toLowerCase();
+	return inner && GZIPPED.includes(inner) ? BY_EXTENSION.get(inner) : undefined;
+}
+
 /** Every extension the viewer claims, sorted — used to check package.json. */
 export function allExtensions(): string[] {
 	return [...BY_EXTENSION.keys()].sort();
@@ -117,7 +129,7 @@ export function allExtensions(): string[] {
 
 /** True for a file name some decoder claims. Extensionless names are not: they could be anything. */
 export function isImageFileName(name: string): boolean {
-	return name.toLowerCase().endsWith('.nii.gz') || BY_EXTENSION.has(extensionOf(name));
+	return !!gzippedFormat(name) || BY_EXTENSION.has(extensionOf(name));
 }
 
 /** Extension of `path` without the dot, lower-cased; '' when there is none. */
@@ -156,7 +168,8 @@ export function resolveFormat(path: string, formatHint?: string): FormatEntry | 
 		if (hinted) { return hinted; }
 	}
 	const pathname = path.split(/[?#]/, 1)[0].toLowerCase();
-	if (pathname.endsWith('.nii.gz')) { return BY_EXTENSION.get('nii') || null; }
+	const gzipped = gzippedFormat(pathname);
+	if (gzipped) { return gzipped; }
 	const extension = extensionOf(path);
 	if (!extension) {
 		return FORMATS.find(entry => entry.kind === 'dicom') || null;

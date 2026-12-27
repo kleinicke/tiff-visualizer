@@ -328,6 +328,22 @@ export class LayerManager {
 		}
 	}
 
+	/**
+	 * Give every layer of the file `uri` other pixels: the next slice of its
+	 * volume. Not an edit, so undo keeps the new pixels.
+	 */
+	replacePixels(uri: string, input: LayerInput, exceptId?: string): void {
+		const { data, width, height, channels, isFloat, typeMax, sourceNumericType } = input;
+		for (const stack of [this.layers, ...[...this._undoStack, ...this._redoStack].map(snapshot => snapshot.layers)]) {
+			for (const layer of stack) {
+				if (layer.uri === uri && layer.id !== exceptId && layer.data) {
+					Object.assign(layer, { data, width, height, channels, isFloat, typeMax, sourceNumericType });
+				}
+			}
+		}
+		this._lastComposite = null;
+	}
+
 	/** Toggle a layer between solo and an all-visible stack. */
 	showOnlyLayer(id: string): void {
 		const target = this.layers.find(layer => layer.id === id);

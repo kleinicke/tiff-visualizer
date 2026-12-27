@@ -2409,6 +2409,19 @@ pub fn decode_fits_plane_fast(
     Ok(formats::fits::decode_fits_with(data, options_json)?.into())
 }
 
+/// `decode_fits_plane_fast` on a partially read file; see `decode_nd2_ranged`.
+#[cfg(feature = "fits")]
+pub fn decode_fits_ranged(
+    blob: &[u8],
+    offsets: &[f64],
+    lengths: &[u32],
+    file_size: f64,
+    options_json: &str,
+) -> Result<DecodedArray, DecodeError> {
+    let file = sparse_pieces_wide(blob, offsets, lengths, file_size)?;
+    Ok(formats::fits::decode_fits_sparse(&file, options_json)?.into())
+}
+
 /// Decode a classic NetCDF (CDF-1/CDF-2) file as either a regular raster or
 /// an MPAS `nCells` polygon mesh. `options_json` is the JSON-serialized
 /// `NetCdfDecodeOptions` (`{ variableName?, indices? }`).
@@ -2624,18 +2637,24 @@ pub fn decode_lif_fast(data: &[u8], options_json: &str) -> Result<DecodedArray, 
 
 /// The pieces of a partially read file as a `SparseFile`: `blob` holds them
 /// back to back, `lengths[i]` bytes each, read from file offset `offsets[i]`.
-#[cfg(any(feature = "nd2", feature = "lif", feature = "npy"))]
-fn sparse_pieces<'a>(
+#[cfg(any(
+    feature = "nd2",
+    feature = "lif",
+    feature = "npy",
+    feature = "fits",
+    feature = "netcdf"
+))]
+fn sparse_pieces_wide<'a>(
     blob: &'a [u8],
     offsets: &[f64],
     lengths: &[u32],
     file_size: f64,
 ) -> Result<formats::scientific_common::SparseFile<'a>, DecodeError> {
-    let as_usize = |value: f64, what: &str| -> Result<usize, DecodeError> {
-        if value.is_finite() && value >= 0.0 && value <= usize::MAX as f64 && value.fract() == 0.0 {
-            // Checked just above: a non-negative integer within usize.
+    let as_offset = |value: f64, what: &str| -> Result<u64, DecodeError> {
+        if (0.0..=9_007_199_254_740_991.0).contains(&value) && value.fract() == 0.0 {
+            // Checked just above: a non-negative integer f64 holds exactly.
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            Ok(value as usize)
+            Ok(value as u64)
         } else {
             Err(DecodeError::new(format!(
                 "Ranged read: invalid {what} {value}"
@@ -2656,13 +2675,30 @@ fn sparse_pieces<'a>(
             .checked_add(length)
             .filter(|&end| end <= blob.len())
             .ok_or_else(|| DecodeError::new("Ranged read: pieces exceed the buffer"))?;
-        pieces.push((as_usize(offset, "offset")?, &blob[at..end]));
+        pieces.push((as_offset(offset, "offset")?, &blob[at..end]));
         at = end;
     }
-    Ok(formats::scientific_common::SparseFile::new(
-        as_usize(file_size, "file size")?,
+    Ok(formats::scientific_common::SparseFile::new_wide(
+        as_offset(file_size, "file size")?,
         pieces,
     ))
+}
+
+/// [`sparse_pieces_wide`] for the decoders that address a file with `usize`.
+#[cfg(any(feature = "nd2", feature = "lif", feature = "npy"))]
+fn sparse_pieces<'a>(
+    blob: &'a [u8],
+    offsets: &[f64],
+    lengths: &[u32],
+    file_size: f64,
+) -> Result<formats::scientific_common::SparseFile<'a>, DecodeError> {
+    let file = sparse_pieces_wide(blob, offsets, lengths, file_size)?;
+    if usize::try_from(file.size()).is_err() {
+        return Err(DecodeError::new(format!(
+            "Ranged read: invalid file size {file_size}"
+        )));
+    }
+    Ok(file)
 }
 
 /// Decode one C-order NPY plane with only its header and sample range.

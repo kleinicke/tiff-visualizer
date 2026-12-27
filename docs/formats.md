@@ -28,7 +28,7 @@
 
 File extensions registered by the extension:
 `tif tiff tf2 tf8 btf geotiff exr pfm npy npz nii nii.gz ppm pgm pbm pam hdr tga icb vda rgb rgba sgi bw jxl jxr wdp hdp
-jp2 jpf jpx j2k j2c jpc fits fit fts fz dcm dicom nc cdf czi nd2 lif sdt ora
+jp2 jpf jpx j2k j2c jpc fits fit fts fz ftz fits.gz fit.gz fts.gz dcm dicom nc nc4 cdf czi nd2 lif sdt ora
 kra psd psb xcf afphoto af` open automatically, as do
 `png apng jpeg jpg bmp dib ico cur webp avif heic heif hif`. If another extension or an earlier choice
 already owns one of these types, use **Open With… → Configure default editor →
@@ -350,12 +350,21 @@ exactly carry no second copy.
   or scaled, with or without smoothing), PLIO or no compression and dithered
   or plain float quantization. Data cubes (NAXIS3 and beyond, such as
   spectral or time axes), tile-compressed ones too, step through their planes
-  with the plane control.
+  with the plane control. Files with several images (`SCI`, `ERR`, `DQ`, …)
+  open on the first one and list the others, with their names and sizes, under
+  **HDU**. Whole files compressed with gzip (`.fits.gz`, `.fit.gz`, `.fts.gz`,
+  `.ftz`) open directly. From 32 MB on, cubes and files with several images are
+  read in parts: only the plane on screen is loaded, which also opens files
+  larger than memory.
 - **DICOM** — series, slices, frames, echoes and time points. Use
   **Open Folder as DICOM Dataset** for extensionless studies; the viewer reads
-  headers rather than filenames, groups by series, drops duplicate SOP
-  instances, and orders slices spatially. The website offers the same as
-  **More → Open DICOM folder…** or drop the folder on the page.
+  headers rather than filenames, searches subfolders (up to 10,000 files),
+  groups by series, drops duplicate SOP instances, and orders slices
+  spatially. Series list their description. Images that share a slice
+  position, such as fMRI volumes, diffusion weightings or cardiac phases, get
+  a control of their own. Every compression the viewer decodes works in
+  folders too. The website offers the same as **More → Open DICOM folder…**
+  or drop the folder on the page.
   `MONOCHROME1` images are painted inverted, while the pixel picker,
   histogram and measurements report the stored (rescaled) values.
   `PALETTE COLOR` images expand through their lookup tables (plain or
