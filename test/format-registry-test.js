@@ -76,9 +76,9 @@ async function main() {
 		const registered = new Set(allExtensions());
 
 		// NRRD is left to the 3D viewer, which opens it by default; two defaults would make
-		// VS Code ask. `.pt` and `.pth` are also text files, of Zope and of Python.
+		// VS Code ask. `.pt`, `.pth` and `.mat` are also text files, of Zope, Python and Unity.
 		// The browser viewer and the Explorer entries still take them.
-		const NOT_BY_DEFAULT = ['nrrd', 'pt', 'pth'];
+		const NOT_BY_DEFAULT = ['nrrd', 'pt', 'pth', 'mat'];
 		const missingFromPackage = [...registered].filter(e => !declared.has(e) && !NOT_BY_DEFAULT.includes(e)).sort();
 		assert.ok(NOT_BY_DEFAULT.every(e => !declared.has(e)));
 		assert.deepStrictEqual(missingFromPackage, [],

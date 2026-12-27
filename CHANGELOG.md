@@ -24,6 +24,7 @@
 - Open NRRD (`.nrrd`), MetaImage (`.mha`) and MRC (`.mrc`, `.mrcs`, `.ccp4`) volumes, compressed ones too, with sliders for slices, time points and vector components. The voxel size reaches the scale bar and Measure, and the Metadata panel lists orientation and header fields.
 - Look at NIfTI, NRRD, MetaImage and MRC volumes in coronal and sagittal slices with the new **View** control. Slices far apart are drawn with their real proportions.
 - Play slices, frames and time points as a film with the play button beside their slider, in every format that has one. DICOM films start at their recorded speed.
+- Open the numeric variables of MATLAB `.mat` files, versions 5 to 7.
 - Open the tensors of safetensors and PyTorch (`.pt`, `.pth`) files, without executing anything in them.
 - Show all channels of a NumPy tensor together: argmax, largest, mean, norm, side by side, and optical flow as colors, magnitude or angle.
 - Show standardised uptake values (SUV) beside the stored values of PET images in DICOM files.

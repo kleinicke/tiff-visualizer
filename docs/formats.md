@@ -11,6 +11,7 @@
 | NPY / NPZ | Yes | Yes | Yes | Yes | Also float64 and signed/unsigned integers up to 64 bit |
 | NIfTI-1/2 | Yes | Yes | No | Yes | Scalar and RGB(A) `.nii` and `.nii.gz`; Z and time navigation |
 | safetensors / PyTorch (`.pt`, `.pth`) | Yes | Yes | Yes | Yes | Also bfloat16 and integers up to 64 bit; see [tensor files](#safetensors-and-pytorch) |
+| MATLAB (`.mat`) | Yes | Yes | No | Yes | Every numeric variable, also float64 and integers up to 64 bit; see [MATLAB files](#matlab) |
 | NRRD / MetaImage / MRC | Yes | Yes | No | Yes | Scalar, vector and RGB(A) `.nrrd`, `.mha`, `.mrc`, `.mrcs`, `.ccp4`; see [volumes](#nrrd-metaimage-and-mrc) |
 | FITS / DICOM / NetCDF | Yes | Yes | No | Yes | Numeric HDUs, DICOM series/frames, classic and NetCDF-4 variables, MPAS meshes |
 | CZI | Yes | Yes | No | Yes | Zeiss microscopy; uncompressed/JPEG/LZW/JPEG XR/Zstd/CHUNKED subblocks, Z/C/T plane selection, mosaic tiles |
@@ -430,6 +431,20 @@ PyTorch 1.6 (2020), which need to be saved again.
 VS Code opens `.safetensors` by itself. `.pt` and `.pth` are also used by other tools, so
 open them through the Explorer's **Visualizer** menu, or in the
 browser version.
+
+### MATLAB
+
+`.mat` files of versions 5 to 7 open like an NPZ archive: **Array** lists every numeric
+and logical variable, including those inside structures and cell arrays, such as
+`camera.K` or `cells{2}`. An `H × W × 3` array opens in color. Every other dimension
+after the first two gets a slider, numbered as in MATLAB (**Axis 3** is the third
+dimension). Complex variables are listed twice, as real and imaginary part. Sparse
+matrices, text and objects are named in the Metadata panel but not shown. Version 7.3
+files are HDF5 and open with the [HDF5 reader](#fits-dicom-netcdf-czi-nd2-lif-and-sdt);
+files from before MATLAB 5 (1996) are not supported.
+
+VS Code leaves `.mat` to other tools, such as Unity's materials: open these files through
+the Explorer's **Visualizer** menu, or in the browser version.
 
 ### FITS, DICOM, NetCDF, CZI, ND2, LIF and SDT
 
