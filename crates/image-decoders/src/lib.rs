@@ -3335,8 +3335,10 @@ fn raw_range_f32_le(raster: &[u8]) -> (f64, f64) {
 
 #[cfg(feature = "tiff")]
 pub use formats::tiff::remote::{
-    header_json as remote_tiff_header, ifd_json as remote_tiff_ifd,
-    index_values as remote_tiff_index_values,
+    directory_json as remote_tiff_page_directory, header_json as remote_tiff_header,
+    ifd_json as remote_tiff_ifd, index_values as remote_tiff_index_values,
+    metadata_file as remote_tiff_metadata_file, page_head as remote_tiff_page_head,
+    BlockWindow as RemoteTiffWindow,
 };
 
 /// Decode a Truevision TGA to a top-down RGBA8 raster.

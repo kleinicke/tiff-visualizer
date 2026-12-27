@@ -1076,6 +1076,9 @@ async function openUrl(rawUrl: string): Promise<void> {
   const visibleInput = document.getElementById('web-url-input') as HTMLInputElement | null;
   if (visibleInput) { visibleInput.value = canonicalUrl; }
 
+  // A link in the address bar can answer before the viewer has started; an
+  // image posted to it earlier would be lost and leave the page empty.
+  const ready = viewerListening;
   let detected: Awaited<ReturnType<typeof probeRemoteImage>>['format'] = null;
   let supportsRanges: boolean | undefined;
   const probeController = new AbortController();
@@ -1099,6 +1102,7 @@ async function openUrl(rawUrl: string): Promise<void> {
   const suffixSaysTiff = /\.(?:tif|tiff|tf2|tf8|btf|geotiff)$/i.test(parsed.pathname);
   if (supportsRanges !== false && (detected?.hint === 'tiff' || (!detected && suffixSaysTiff))) {
     showToast(`Opening ${name}…`);
+    await ready;
     openEntries([{
       name,
       size: null,

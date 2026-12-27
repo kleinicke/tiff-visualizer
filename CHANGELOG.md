@@ -44,6 +44,10 @@
 - Zoom about the cursor with modifier-wheel and trackpad pinch
 - Improve Fit for small images and window resizing.
 - Add SGI RGB image support.
+- Open TIFFs from a URL with the same decoder as local files. Remote JPEG, ZSTD, WebP, LERC, JPEG 2000, JPEG XL, LZMA, palette, CMYK, sparse and rotated TIFFs used to fail or show wrong colours or values, and placement in the metadata now matches too. A busy server is asked again instead of leaving the image or a tile empty.
+- Recognize the levels of slide scans that do not mark them as reduced (Aperio SVS and similar layouts), so the thumbnail, label and overview photo stay separate pages.
+- Open TIFFs that name JPEG XL by its newer compression number (52546).
+- Fix a browser viewer page that stayed blank after a reload when a measurement region had been drawn, and a shared link that sometimes opened to an empty page.
 - Open CCITT fax TIFFs (Group 3, Group 4 and Modified Huffman) stored as tiles, not only as strips.
 - Fix Group 3 fax TIFFs with fill bits, which failed to open or showed wrong pixels.
 - Fix 1-bit `WhiteIsZero` TIFFs without fax compression showing inverted.
