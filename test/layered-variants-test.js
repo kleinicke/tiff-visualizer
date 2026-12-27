@@ -173,7 +173,7 @@ async function main() {
 	assert.deepStrictEqual(['light', 'ratio'].map(id => asset(open('xcf', picked.data), id).blendMode), ['gimp-45', 'normal']);
 	assert.ok(picked.warnings.includes('“ratio” blend mode divide was exported as normal'), 'the raw ratio is no document mode');
 	const hsv = open('xcf', writeLayerDocument('xcf', [moded('hsv', 'gimp-11')], 2, 1, rendered).data);
-	assert.deepStrictEqual([asset(hsv, 'hsv').blendMode, asset(hsv, 'hsv').support, shown('gimp-11')], ['gimp-11', 'approximate', 'hue'], 'a GIMP mode keeps its variant');
+	assert.deepStrictEqual([asset(hsv, 'hsv').blendMode, asset(hsv, 'hsv').support, shown('gimp-11')], ['gimp-11', 'native', 'gimp hue'], 'a GIMP mode keeps its variant');
 
 	// Group masks reach the formats that have them.
 	const maskedGroup = [group('folder', { rasterMask: { data: bytesOf([255, 40]), width: 2, height: 1, channels: 1, typeMax: 255, offsetX: 0, offsetY: 0 } }), raster('inner', [red, red], { parentId: 'folder' })];

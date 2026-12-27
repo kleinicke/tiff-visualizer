@@ -2082,6 +2082,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				sourceNodeId: l.sourceNodeId,
 				sourceSupport: l.sourceSupport,
 				sourceBlendMode: l.sourceBlendMode,
+				compositing: l.compositing,
 				sourceNumericType: l.sourceNumericType,
 				isBase: l.id === _layerBaseId,
 			})),
@@ -3260,6 +3261,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			sourceNodeId: asset.nodeId,
 			sourceSupport: asset.support,
 			sourceBlendMode: asset.blendMode,
+			compositing: asset.compositing,
 		}, {
 			offsetX: asset.x, offsetY: asset.y, opacity: asset.opacity,
 			visible: asset.visible,
@@ -3846,6 +3848,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				sourceNodeId: meta.sourceNodeId ?? layer.sourceNodeId,
 				sourceSupport: meta.sourceSupport ?? layer.sourceSupport,
 				sourceBlendMode: meta.sourceBlendMode ?? layer.sourceBlendMode,
+				compositing: meta.compositing,
 				sourceNumericType: meta.sourceNumericType ?? layer.sourceNumericType,
 			});
 			if (meta.id && layer.id) { restoredIds.set(meta.id, layer.id); }

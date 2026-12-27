@@ -32,6 +32,7 @@ pub(crate) fn composite_rgba(
         source.map(f64::from),
         mode,
         f64::from(type_max),
+        false,
     );
     std::array::from_fn(|channel| {
         composite_blended(
