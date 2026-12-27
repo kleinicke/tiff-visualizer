@@ -59,6 +59,8 @@
 - Fix layers in the Layers view: later GIMP groups lost their children, moved Krita layers and masks were drawn at the wrong place, and masks on Photoshop groups were ignored.
 - Leave an OME-TIFF channel out of the composite when the open file does not hold it, instead of drawing another plane under its name.
 - Show small float values such as `1.61e-17` in the pixel readout, which used to read `0`.
+- Report a damaged or unsupported file once instead of decoding it a second time on the viewer's own thread, which could freeze the tab, and let a slow decode of a large file finish instead of stopping it after 30 seconds and starting over.
+- Show an error when a decoder returns too few or too many samples for the image size, instead of a black or shifted picture.
 
 ## 1.11.0 (2026-09-06)
 

@@ -160,7 +160,7 @@ export async function decodeJp2Local(buffer: ArrayBuffer, options: Record<string
 	// when there is one.
 	const response = await options.decodeInWorker?.(buffer);
 	if (response?.ok) { return response.result as ReturnType<typeof decodeJpeg2000WithWasm>; }
-	if (response && !response.buffer?.byteLength) { throw new Error(response.error); }
+	if (response && (response.reason || !response.buffer?.byteLength)) { throw new Error(response.error); }
 	const wasm = await initCodecDecoder();
 	return decodeJpeg2000WithWasm(wasm.decode_jpeg2000_fast, response?.buffer ?? buffer, 'main');
 }

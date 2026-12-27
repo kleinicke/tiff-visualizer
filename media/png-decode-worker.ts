@@ -10,6 +10,7 @@
  * returned to the webview, which loads UPNG only if Rust rejects the file.
  */
 import { decodePng16Into, decodePngSamples } from './modules/wasm-decoders.js';
+import { decodeFailure, failureMessage } from './modules/decode-failure.js';
 import initTiffWasm, { decode_png16_fast, decode_png16_into, decode_png_low, decode_png_samples_fast } from './wasm/tiff-wasm.js';
 
 let wasmReady = false;
@@ -51,7 +52,8 @@ let wasmMemory: WebAssembly.Memory | null = null;
 		(self as any).postMessage({ id, ok: true, result, retireWorker }, transferables);
 	} catch (error) {
 		// A corrupt file can grow the heap before failing; retire it then too.
-		const retireWorker = (wasmMemory?.buffer.byteLength ?? 0) - memoryBefore >= 64 * 1024 * 1024;
-		(self as any).postMessage({ id, ok: false, error: String((error as Error)?.message || error), buffer, retireWorker }, [buffer]);
+		const reason = decodeFailure(error);
+		const retireWorker = reason === 'crashed' || (wasmMemory?.buffer.byteLength ?? 0) - memoryBefore >= 64 * 1024 * 1024;
+		(self as any).postMessage({ id, ok: false, error: failureMessage(error), reason, buffer, retireWorker }, [buffer]);
 	}
 };
