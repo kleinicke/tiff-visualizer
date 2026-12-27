@@ -281,7 +281,8 @@ pub struct DecodedArray {
     data_u16: Vec<u16>,
     /// Each sample at full precision, for readouts, when the float32
     /// carrier would round some of them (float64, 64-bit and large 32-bit
-    /// integers); empty otherwise. Same layout as `data_f32`.
+    /// integers); empty otherwise. Same layout as `data_f32`, except for a
+    /// DICOM label map: its label numbers, beside the colours in `data_f32`.
     data_exact: Vec<f64>,
     /// After `narrow_integers`: how many u8 or u16 samples (`sample_kind`)
     /// are packed at the start of `data_f32`'s memory.
@@ -2641,10 +2642,17 @@ pub fn dicom_tag_value(data: &[u8], index: usize) -> String {
 
 #[cfg(feature = "dicom")]
 pub fn decode_dicom_fast(data: &[u8], frame_index: u32) -> Result<DecodedArray, DecodeError> {
-    let formats::dicom::DicomImage { image, padding } = decode_dicom_impl(data, frame_index)?;
+    let formats::dicom::DicomImage {
+        image,
+        padding,
+        labels,
+    } = decode_dicom_impl(data, frame_index)?;
     let mut decoded = DecodedArray::from(image);
     if let Some((low, high)) = padding {
         decoded.leave_out_of_range(low, high);
+    }
+    if !labels.is_empty() {
+        decoded.data_exact = labels;
     }
     Ok(decoded)
 }
