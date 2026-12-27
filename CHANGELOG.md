@@ -38,6 +38,8 @@
 - Open NIfTI files that say they hold labels (intent code 1002) with the **Labels** colormap.
 - Open a DICOM folder on the series with the most slices instead of the first one, which is often an overview scan.
 - Show the notes, marks and regions stored in DICOM files over the image with **Show Notes and Marks** in the right-click menu. They are off until you turn them on.
+- See which side is which on medical slices: letters at the edges name the patient's left (L), right (R), front (A), back (P), head and feet, in DICOM, NIfTI, NRRD and MetaImage files that say how the patient lies. **Hide Orientation Letters** in the right-click menu turns them off.
+- Show color DICOM pictures, such as endoscopy, ultrasound and tissue slides, as they were recorded, instead of stretching their brightness. CT, MRI and other gray images keep the automatic range.
 - Play slices, frames and time points as a film with the play button beside their slider, in every format that has one. DICOM films start at their recorded speed.
 - Open the numeric variables of MATLAB `.mat` files, versions 5 to 7.
 - Open files without a header (`.raw` and others) by entering their width, height and number type. The form suggests sizes that fit the file and remembers your answers, so the next file of the same size opens at once. In VS Code, run **Open Raw Data File…**.

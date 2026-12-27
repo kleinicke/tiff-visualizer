@@ -494,8 +494,8 @@ export class ScientificArrayProcessor extends PfmProcessor {
 	}
 
 	_postScientificFormatInfo(decoded: Pick<ScientificDecodedImage, 'width' | 'height' | 'channels'> & { metadata?: Record<string, any> }) {
-		// The attributes, Exif tags and XML are only for the metadata panel, overlays for the image.
-		const { overlays: _overlays, attributes: _attributes, tags: _tags, xml: _xml, ...metadata } = decoded.metadata || this.metadata;
+		// The attributes, Exif tags and XML are only for the metadata panel, overlays and sides for the image.
+		const { overlays: _overlays, sides: _sides, attributes: _attributes, tags: _tags, xml: _xml, ...metadata } = decoded.metadata || this.metadata;
 		this.vscode.postMessage({
 			type: 'formatInfo',
 			value: {
@@ -514,7 +514,7 @@ export class ScientificArrayProcessor extends PfmProcessor {
 				floatCarrier: true,
 				formatLabel: this.config.formatLabel,
 				formatType: this.config.formatTypeFor?.(this.numericDomain) ?? pictureFormat(this.config.formatType, {
-					...this.numericDomain, channels: metadata.extraSamplesAreAlpha === false ? 1 : decoded.channels, hdrWhite: metadata.hdrWhite,
+					...this.numericDomain, channels: metadata.extraSamplesAreAlpha === false ? 1 : decoded.channels, hdrWhite: metadata.hdrWhite, palette: metadata.paletteEntries,
 				}),
 				isInitialLoad: this._isInitialLoad,
 				...metadata,

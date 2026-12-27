@@ -37,7 +37,7 @@ pub(super) struct FrameSequences {
     pub segments: Option<Nested>,
 }
 
-fn numbers<const N: usize>(text: Option<String>) -> Option<[f64; N]> {
+pub(super) fn numbers<const N: usize>(text: Option<String>) -> Option<[f64; N]> {
     let values: Vec<f64> = text?
         .split('\\')
         .map(|v| v.trim().parse().ok())
@@ -120,7 +120,8 @@ fn read_frames(data: &[u8], sequences: &FrameSequences, little: bool, count: usi
         .collect()
 }
 
-fn orientation(groups: &ItemFields) -> Option<[f64; 6]> {
+/// The directions of a frame's rows and columns.
+pub(super) fn orientation(groups: &ItemFields) -> Option<[f64; 6]> {
     numbers(groups.first_item(0x0020_9116)?.text(0x0020_0037))
 }
 

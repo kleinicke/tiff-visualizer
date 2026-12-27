@@ -669,7 +669,7 @@ export class NpyProcessor {
                 samplesPerPixel: channels,
                 bitsPerSample,
                 sampleFormat,
-                ...this.metadata,
+                ...this.metadata, sides: undefined,
                 typeMin: numericDomain?.typeMin, typeMax: numericDomain?.typeMax,
                 floatCarrier: this._lastRaw?.data instanceof Float32Array,
                 formatLabel,

@@ -45,12 +45,13 @@ const GAMMA_MODE = [
 	// Colour EXR: 1.0 is white, linear samples.
 	'exr-color',
 	// Pictures of 8 bits per colour, and HDR screenshots, in scientific containers.
-	'jxr-color', 'jxr-hdr', 'czi-color', 'nd2-color', 'lif-color',
+	'jxr-color', 'jxr-hdr', 'dicom-color', 'czi-color', 'nd2-color', 'lif-color',
 ];
 
 async function main() {
 	const { pictureFormat } = loadSource('shared/display-settings.ts');
 	for (const [format, channels, bitsPerSample, sampleFormat, hdrWhite, expected] of [
+		['dicom', 3, 8, 1, undefined, 'dicom-color'], ['dicom', 1, 8, 1, undefined, 'dicom'], ['dicom', 3, 16, 1, undefined, 'dicom'],
 		['czi', 3, 8, 1, undefined, 'czi-color'], ['czi', 1, 8, 1, undefined, 'czi'], ['czi', 3, 16, 1, undefined, 'czi'],
 		['jxr', 4, 8, 1, undefined, 'jxr-color'], ['jxr', 4, 16, 3, 2.5, 'jxr-hdr'], ['jxr', 1, 32, 3, undefined, 'jxr'], ['fits', 3, 8, 1, undefined, 'fits'],
 	]) { assert.strictEqual(pictureFormat(format, { channels, bitsPerSample, sampleFormat, hdrWhite }), expected); }

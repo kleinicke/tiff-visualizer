@@ -1499,6 +1499,18 @@ export function registerImagePreviewCommands(
 		logCommand('toggleColorBar', 'success');
 	}));
 
+	disposables.push(vscode.commands.registerCommand('tiffVisualizer.toggleOrientationLetters', () => {
+		logCommand('toggleOrientationLetters', 'start');
+		const preview = previewManager.activePreview;
+		if (!preview) {
+			vscode.window.showErrorMessage(NO_ACTIVE_PREVIEW);
+			logCommand('toggleOrientationLetters', 'error', 'No active preview');
+			return;
+		}
+		preview.toggleOrientationLetters();
+		logCommand('toggleOrientationLetters', 'success');
+	}));
+
 	disposables.push(vscode.commands.registerCommand('tiffVisualizer.toggleMeasure', () => {
 		logCommand('toggleMeasure', 'start');
 		try {
