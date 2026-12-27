@@ -1,4 +1,5 @@
 "use strict";
+import { COLORMAPS } from './colormap-choices.js';
 
 /**
  * Shared colormap definitions and lookup tables.
@@ -13,9 +14,7 @@
  * the inverse-lookup cube are cached so they are only built once per colormap.
  */
 
-export const COLORMAP_NAMES: string[] = [
-	'viridis', 'plasma', 'inferno', 'magma', 'jet', 'hot', 'cool', 'turbo', 'gray'
-];
+export const COLORMAP_NAMES: string[] = COLORMAPS.map(colormap => colormap.value);
 
 /** Perceptually-uniform colormap control points (matplotlib), interpolated to 256. */
 const CONTROL_POINTS: Record<string, number[][]> = {

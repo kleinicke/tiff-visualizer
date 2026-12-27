@@ -36,7 +36,8 @@ fixed as you step through a collection.
 
 **Gamma mode (type range)** maps the type's nominal range: 0–255 for uint8,
 0–65535 for uint16, 0–1 for floats. This is the "show me what a normal viewer
-would show" mode, and the default for integer formats.
+would show" mode, and the default for ordinary pictures; see
+[per-format defaults](#per-format-defaults-and-session-scope).
 
 For integer images there is also **RGB as 24-bit grayscale**
 (`toggleRgb24Mode`), which reinterprets an RGB triple as one 24-bit integer.
@@ -100,6 +101,22 @@ are perceptually uniform, so equal steps in value look like equal steps in
 colour. Jet is available because reviewers ask for it, but it invents contrast
 that is not in your data.
 
+### The color bar
+
+**Toggle Color Bar**, also in the right-click menu, shows which value each colour stands
+for, beside the image. It is off by default and stays on for the session once you turn it on.
+It works for any single-channel image, with or without a colormap: without one it runs from
+black to white. It also covers one displayed band of a multi-band TIFF and RGB interpreted as
+24-bit grayscale. Ordinary colour images, channel composites and layer stacks have no single
+value behind each colour, so no bar is drawn for them.
+
+The bar spans the current display range, with both ends labelled in the units of the pixel
+readout. Its axis is linear in value: gamma and exposure change where the colours fall, not
+the labels. Drag it to move it, and double-click it to put it back beside the image. Exports can
+[include it](./export.md#exporting-with-the-color-bar).
+
+### Decoding a colormapped image
+
 **Decode Colormap Image to Float** runs the inverse: given an RGB image that
 someone already colormapped, it recovers approximate scalar values by matching
 each pixel back through the colormap. Useful for recovering data from a figure
@@ -128,10 +145,17 @@ same.
 
 ## Per-format defaults and session scope
 
-Each format starts from defaults that suit it: float TIFF and EXR open in gamma
-mode with a 0–1 range, integer formats open mapped to their type range. After
-that, your changes stick for every image in the window until you run **Reset All
-Settings to Defaults**.
+Each format starts from defaults that suit it:
+
+- **Gamma mode**: ordinary pictures (PNG, JPEG, WebP, BMP, 8-bit TIFF and
+  similar), layered documents, float TIFF, PFM and Radiance HDR. Integer samples
+  map their type range, float samples map 0–1.
+- **Auto-normalize**: EXR, TIFF with signed or 16-bit and wider integers, NumPy, FITS,
+  DICOM, NetCDF, microscopy formats, JPEG 2000, JPEG XR and float JPEG XL. These
+  open on the image's own minimum and maximum.
+
+After that, your changes stick for every image in the window until you run
+**Reset All Settings to Defaults**.
 
 That session-wide scope is deliberate. Stepping through a collection with a
 fixed manual range is the only way brightness comparisons between frames mean

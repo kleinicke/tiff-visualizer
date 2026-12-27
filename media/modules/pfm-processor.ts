@@ -1,3 +1,4 @@
+import { sampleText } from './number-text.js';
 import { imageRaster, retainedBytes, type ActiveImage, type DecodedSnapshot } from './active-image.js';
 "use strict";
 import { NormalizationHelper, ImageRenderer, ImageStatsCalculator } from './normalization-helper.js';
@@ -12,17 +13,20 @@ import { mirrorWhiteIsZero } from './white-is-zero.js';
 
 type VsCodeApi = { postMessage: (msg: any) => any };
 
+type DisplaySamples = Float32Array | Uint8Array | Uint16Array;
+
 interface RawImageData {
     width: number;
     height: number;
-    data: Float32Array;
+    /** Samples of an unsigned 8- or 16-bit source may keep that type; they display as the f32 values do. */
+    data: DisplaySamples;
     /** `data` at full precision when float32 rounds some sample; readouts and measurements use it. */
     exactData?: Float64Array;
     channels: number;
 }
 
 interface PendingRenderData {
-    displayData: Float32Array;
+    displayData: DisplaySamples;
     width: number;
     height: number;
     channels: number;
@@ -137,7 +141,7 @@ export class PfmProcessor {
         return { canvas, imageData };
     }
 
-    _toImageDataFloat(data: Float32Array, width: number, height: number, channels: number = 1, renderOptions: DeferredRenderOptions = {}): ImageData {
+    _toImageDataFloat(data: DisplaySamples, width: number, height: number, channels: number = 1, renderOptions: DeferredRenderOptions = {}): ImageData {
         this._lastRenderHistogram = null;
         this._lastRenderUsedWebGL = false;
         let settings: ImageSettings = this.settingsManager.settings;
@@ -165,7 +169,7 @@ export class PfmProcessor {
                 data, channels, isFloat: mirror.isFloat, pivot: mirror.pivot,
                 settings, stats: stats ?? null, nodata: undefined,
             });
-            data = mirrored.data as Float32Array;
+            data = mirrored.data;
             settings = mirrored.settings;
             stats = mirrored.stats ?? undefined;
         }
@@ -237,15 +241,7 @@ export class PfmProcessor {
 
         const idx = y * width + x;
 
-        // Helper to format individual values (avoid scientific notation)
-        const formatValue = (v: number) => {
-            if (Number.isNaN(v)) return 'NaN';
-            if (v === Infinity) return 'Inf';
-            if (v === -Infinity) return '-Inf';
-            // Use fixed decimal notation to avoid scientific notation
-            // Show up to 6 decimal places, but remove trailing zeros
-            return parseFloat(v.toFixed(6)).toString();
-        };
+        const formatValue = sampleText;
 
         if (channels === 3) {
             // RGB data - return space-separated values
@@ -320,22 +316,6 @@ export class PfmProcessor {
         if (!this._lastRaw) return null;
         const { width, height, data, channels } = this._lastRaw;
         return this._toImageDataFloat(data, width, height, channels, renderOptions);
-    }
-
-    /**
-     * Update settings and trigger re-render
-     * @param settings - New settings
-     */
-    updateSettings(settings: ImageSettings): void {
-        this.settingsManager.updateSettings(settings);
-        // Invalidate cached stats when settings change (especially for auto-normalize)
-        if (settings.normalization?.autoNormalize !== this.settingsManager.settings.normalization?.autoNormalize) {
-            this._cachedStats = undefined;
-        }
-        // Post message to trigger re-render in main code
-        if (this.vscode) {
-            this.vscode.postMessage({ type: 'settings-updated' });
-        }
     }
 
     _flipImageVertically(data: Float32Array, width: number, height: number, channels: number = 1): Float32Array {

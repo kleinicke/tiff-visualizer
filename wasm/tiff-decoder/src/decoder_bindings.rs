@@ -132,37 +132,53 @@ impl DecodedArray {
     }
 
     pub fn copy_data_as_u8_into(&mut self, target: &js_sys::Uint8Array) -> Result<(), JsValue> {
-        let data = self.inner.take_data_as_u8().map_err(js_error)?;
-        if target.length() < data.len() as u32 {
-            return Err(JsValue::from_str(
-                "Uint8 target is smaller than decoded data",
-            ));
-        }
-        target.subarray(0, data.len() as u32).copy_from(&data);
-        Ok(())
+        self.inner
+            .with_data_as_u8(|data| {
+                if target.length() < data.len() as u32 {
+                    return Err(JsValue::from_str(
+                        "Uint8 target is smaller than decoded data",
+                    ));
+                }
+                target.subarray(0, data.len() as u32).copy_from(data);
+                Ok(())
+            })
+            .map_err(js_error)?
     }
 
     pub fn copy_data_as_u16_into(&mut self, target: &js_sys::Uint16Array) -> Result<(), JsValue> {
-        let data = self.inner.take_data_as_u16().map_err(js_error)?;
-        if target.length() < data.len() as u32 {
-            return Err(JsValue::from_str(
-                "Uint16 target is smaller than decoded data",
-            ));
-        }
-        target.subarray(0, data.len() as u32).copy_from(&data);
-        Ok(())
+        self.inner
+            .with_data_as_u16(|data| {
+                if target.length() < data.len() as u32 {
+                    return Err(JsValue::from_str(
+                        "Uint16 target is smaller than decoded data",
+                    ));
+                }
+                target.subarray(0, data.len() as u32).copy_from(data);
+                Ok(())
+            })
+            .map_err(js_error)?
     }
 
     pub fn take_data_as_f32(&mut self) -> Result<Vec<f32>, JsValue> {
         self.inner.take_data_as_f32().map_err(js_error)
     }
 
-    pub fn take_data_as_u8(&mut self) -> Result<Vec<u8>, JsValue> {
-        self.inner.take_data_as_u8().map_err(js_error)
+    pub fn take_data_as_u8(&mut self) -> Result<js_sys::Uint8Array, JsValue> {
+        self.inner
+            .with_data_as_u8(|data| js_sys::Uint8Array::from(data))
+            .map_err(js_error)
     }
 
-    pub fn take_data_as_u16(&mut self) -> Result<Vec<u16>, JsValue> {
-        self.inner.take_data_as_u16().map_err(js_error)
+    pub fn take_data_as_u16(&mut self) -> Result<js_sys::Uint16Array, JsValue> {
+        self.inner
+            .with_data_as_u16(|data| js_sys::Uint16Array::from(data))
+            .map_err(js_error)
+    }
+
+    /// Hands f32 samples over as the u8 or u16 the file stores when every
+    /// value allows it; changes `sample_kind`, so call it before reading that.
+    pub fn narrow_integers(&mut self) -> bool {
+        self.inner.narrow_integers()
     }
 }
 
@@ -1746,9 +1762,9 @@ pub fn decode_fits_plane(data: &[u8], options_json: &str) -> Result<DecodedArray
 }
 
 #[wasm_bindgen]
-pub fn decode_netcdf_fast(data: &[u8], options_json: &str) -> Result<DecodedArray, JsValue> {
+pub fn decode_netcdf_fast(data: Vec<u8>, options_json: &str) -> Result<DecodedArray, JsValue> {
     prepare();
-    core::decode_netcdf_fast(data, options_json)
+    core::decode_netcdf_owned(data, options_json)
         .map(Into::into)
         .map_err(js_error)
 }
@@ -1759,6 +1775,19 @@ pub fn decode_dicom_fast(data: &[u8], frame_index: u32) -> Result<DecodedArray, 
     core::decode_dicom_fast(data, frame_index)
         .map(Into::into)
         .map_err(js_error)
+}
+
+/// Every data element of a DICOM file as JSON, for the Metadata panel. Runs
+/// only when the panel asks; see `formats/dicom_tags.rs` for the shape.
+#[wasm_bindgen]
+pub fn dicom_tags(data: &[u8]) -> String {
+    core::dicom_tags_json(data)
+}
+
+/// One value of the `dicom_tags` listing in full, by row index.
+#[wasm_bindgen]
+pub fn dicom_tag_value(data: &[u8], index: u32) -> String {
+    core::dicom_tag_value(data, index as usize)
 }
 
 #[wasm_bindgen]
@@ -1823,6 +1852,12 @@ pub fn decode_lif_ranged(
     core::decode_lif_ranged(blob, offsets, lengths, file_size, options_json)
         .map(Into::into)
         .map_err(js_error)
+}
+
+#[wasm_bindgen]
+pub fn heic_plan(data: &[u8]) -> Result<String, JsValue> {
+    prepare();
+    core::heic_plan(data).map_err(js_error)
 }
 
 #[wasm_bindgen]

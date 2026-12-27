@@ -30,6 +30,7 @@ export type DecoderKind =
 	| 'tga'
 	| 'sgi'
 	| 'web-image'
+	| 'heic'
 	| 'jxl'
 	| 'jxr'
 	| 'jp2'
@@ -71,6 +72,8 @@ export const FORMATS: readonly FormatEntry[] = [
 	{ kind: 'sgi', label: 'SGI RGB', extensions: ['rgb', 'rgba', 'sgi', 'bw'] },
 	{ kind: 'tga', label: 'TGA', extensions: ['tga'] },
 	{ kind: 'web-image', label: 'Browser image', extensions: ['webp', 'avif', 'bmp', 'ico'] },
+	// Decoded by the computer's own HEVC decoder; the viewer ships none.
+	{ kind: 'heic', label: 'HEIC', extensions: ['heic', 'heif', 'hif'] },
 	{ kind: 'jxl', label: 'JPEG XL', extensions: ['jxl'] },
 	{ kind: 'jxr', label: 'JPEG XR', extensions: ['jxr', 'wdp', 'hdp'] },
 	// Both spellings: the boxed JP2/JPX container and the bare codestream.
@@ -110,6 +113,11 @@ const BY_EXTENSION: ReadonlyMap<string, FormatEntry> = (() => {
 /** Every extension the viewer claims, sorted — used to check package.json. */
 export function allExtensions(): string[] {
 	return [...BY_EXTENSION.keys()].sort();
+}
+
+/** True for a file name some decoder claims. Extensionless names are not: they could be anything. */
+export function isImageFileName(name: string): boolean {
+	return name.toLowerCase().endsWith('.nii.gz') || BY_EXTENSION.has(extensionOf(name));
 }
 
 /** Extension of `path` without the dot, lower-cased; '' when there is none. */
@@ -155,6 +163,12 @@ export function resolveFormat(path: string, formatHint?: string): FormatEntry | 
 	}
 	return BY_EXTENSION.get(extension) || null;
 }
+
+/** Formats whose decoded data can be opened as a point cloud, by settings key. */
+export const POINT_CLOUD_FORMATS: readonly string[] = [
+	'tiff-float', 'tiff-int', 'tiff-int-signed', 'tiff-int-wide', 'tiff-uint16',
+	'pfm', 'npy', 'npy-float', 'npy-uint', 'png',
+];
 
 /**
  * What to tell the user when a file reached the browser's own image decoder

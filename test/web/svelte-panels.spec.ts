@@ -208,13 +208,13 @@ test('image actions are grouped by task and stay reachable in a narrow view', as
   const menu = page.locator('.custom-context-menu');
   await expect(menu).toBeVisible();
   await expect(menu.locator('.context-menu-heading')).toHaveText(['Display', 'Inspect', 'File']);
-  await expect(menu.getByRole('menuitem', { name: 'Toggle Histogram', exact: true })).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: 'Show Histogram', exact: true })).toBeVisible();
   const bounds = await menu.boundingBox();
   expect(bounds!.x).toBeGreaterThanOrEqual(0);
   expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(390);
   expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(740);
   await page.screenshot({ path: testInfo.outputPath('actions.png') });
-  await menu.getByRole('menuitem', { name: 'Toggle Histogram', exact: true }).click();
+  await menu.getByRole('menuitem', { name: 'Show Histogram', exact: true }).click();
   await expect(page.locator('.histogram-overlay')).toBeVisible();
 });
 

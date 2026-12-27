@@ -19,14 +19,14 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
-const ts = require('typescript');
+const { buildSync } = require('esbuild');
 
 /** Load a `vscode`-dependent source file with a minimal stub for that module. */
 function loadWithVscodeStub(relativePath) {
 	const file = path.join(__dirname, '..', relativePath);
-	const output = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
-		compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
-	}).outputText;
+	const output = buildSync({
+		entryPoints: [file], bundle: true, external: ['vscode'], platform: 'node', format: 'cjs', write: false,
+	}).outputFiles[0].text;
 
 	// Only the pieces these classes actually touch. `EventEmitter` is recorded
 	// rather than ignored: "every open preview is told" is the mechanism that

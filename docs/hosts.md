@@ -19,7 +19,7 @@ remembered between sessions.
 | Measurement, channels, layers, histogram | Yes | Yes | Yes | Yes |
 | Display settings between images | Per format, for the session | Per format, for the session | Per format, for the page | Per format, for the IDE session |
 | View state when reopening a file | Restored | Restored | n/a | Restored for the IDE session |
-| Scroll to zoom preference | Setting | Setting | **More → Toggle scroll to zoom**, kept in the browser | Per editor |
+| Scroll to zoom preference | Setting | Setting | **More → Scroll to zoom**, kept in the browser | Per editor |
 | Status bar | Native | Native | Web status strip | IDE status widgets |
 
 The website keeps files on the device: it reads them in the page and never

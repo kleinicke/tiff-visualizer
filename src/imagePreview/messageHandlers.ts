@@ -3,6 +3,7 @@ import { Utils } from 'vscode-uri';
 import { answerCellRequest, configuredSources, imageSampleName, specFor } from '../cells/cellFiles';
 import { ImagePreview } from './imagePreview';
 import { PreviewState } from '../mediaPreview';
+import type { ViewerToHostMessage } from '../../shared/viewer-protocol';
 import { SizeStatusBarEntry } from './sizeStatusBarEntry';
 
 export interface MessageHandler {
@@ -10,7 +11,7 @@ export interface MessageHandler {
 }
 
 export class MessageRouter {
-	private readonly handlers = new Map<string, MessageHandler>();
+	private readonly handlers = new Map<ViewerToHostMessage['type'], MessageHandler>();
 
 	constructor(
 		private readonly sizeStatusBarEntry: SizeStatusBarEntry,
@@ -26,7 +27,6 @@ export class MessageRouter {
 		this.handlers.set('pixelBlur', new PixelBlurMessageHandler(this.sizeStatusBarEntry));
 		this.handlers.set('stats', new StatsMessageHandler());
 		this.handlers.set('formatInfo', new FormatInfoMessageHandler());
-		this.handlers.set('ready', new ReadyMessageHandler());
 		this.handlers.set('didGetLayerExportCompatibility', new LayerExportCompatibilityMessageHandler());
 		this.handlers.set('didExportLayerDocument', new ExportLayerDocumentMessageHandler());
 		this.handlers.set('get-initial-data', new InitialDataMessageHandler());
@@ -42,6 +42,7 @@ export class MessageRouter {
 		this.handlers.set('registerDicomFrames', new RegisterDicomFramesMessageHandler());
 		this.handlers.set('restorePeerImage', new RestorePeerImageMessageHandler());
 		this.handlers.set('histogramVisibilityChanged', new HistogramVisibilityChangedMessageHandler());
+		this.handlers.set('metadataVisibilityChanged', new MetadataVisibilityChangedMessageHandler());
 		this.handlers.set('histogramPositionChanged', new HistogramPositionChangedMessageHandler());
 		this.handlers.set('histogramScaleModeChanged', new HistogramScaleModeChangedMessageHandler());
 		this.handlers.set('executeCommand', new ExecuteCommandMessageHandler());
@@ -195,20 +196,6 @@ class FormatInfoMessageHandler implements MessageHandler {
 	}
 }
 
-class ReadyMessageHandler implements MessageHandler {
-	handle(message: any, preview: ImagePreview): void {
-		if (!preview.isPreviewActive()) {
-			return;
-		}
-		preview.getWebview().postMessage({
-			type: 'update',
-			body: {
-				isTiff: preview.isTiff
-			}
-		});
-	}
-}
-
 class LayerExportCompatibilityMessageHandler implements MessageHandler {
 	handle(message: any, preview: ImagePreview): void {
 		preview.fireLayerExportCompatibilityEvent(Array.isArray(message.options) ? message.options : []);
@@ -228,13 +215,6 @@ class ExportLayerDocumentMessageHandler implements MessageHandler {
 
 class InitialDataMessageHandler implements MessageHandler {
 	handle(message: any, preview: ImagePreview): void {
-		preview.getWebview().postMessage({
-			type: 'update',
-			body: {
-				isTiff: preview.isTiff
-			}
-		});
-		
 		// Send global histogram state to new webview
 		const histogramState = preview.getManager().appStateManager.histogramState;
 		preview.getWebview().postMessage({
@@ -242,6 +222,10 @@ class InitialDataMessageHandler implements MessageHandler {
 			isVisible: histogramState.isVisible,
 			position: histogramState.position,
 			scaleMode: histogramState.scaleMode
+		});
+		preview.getWebview().postMessage({
+			type: 'restoreMetadataState',
+			isVisible: preview.getManager().appStateManager.metadataVisible,
 		});
 		// Sync status bar to reflect current global histogram visibility
 		preview.syncHistogramStatusBar(histogramState.isVisible);
@@ -340,6 +324,12 @@ class HistogramVisibilityChangedMessageHandler implements MessageHandler {
 	handle(message: any, preview: ImagePreview): void {
 		const isVisible = message.isVisible;
 		preview.updateHistogramVisibility(isVisible);
+	}
+}
+
+class MetadataVisibilityChangedMessageHandler implements MessageHandler {
+	handle(message: any, preview: ImagePreview): void {
+		preview.getManager().appStateManager.setMetadataVisible(!!message.isVisible);
 	}
 }
 

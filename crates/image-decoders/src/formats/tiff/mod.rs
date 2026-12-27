@@ -571,6 +571,17 @@ pub(crate) fn decode_tiff_impl(
         direct_decode = true;
         result
     } else {
+        // The crate drops samples beyond the colour type's own before it undoes
+        // a predictor and before it crops an edge tile, which scrambles the
+        // samples it keeps. An error is better than such a picture.
+        if channels > u32::from(color_type.num_samples())
+            && (predictor != 1 || (tile_width > 0 && !width.is_multiple_of(tile_width)))
+        {
+            return Err(DecodeError::new(format!(
+                "TIFF with {} samples per pixel, compression {} and predictor {} is not supported",
+                channels, compression, predictor
+            )));
+        }
         decoder.read_image().map_err(|e| {
             // SampleFormat 5 (complex integer) and 6 (complex float) hold two
             // components per sample — real and imaginary — and are what SAR

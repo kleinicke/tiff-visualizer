@@ -71,12 +71,15 @@ export interface ScientificDecodedImage {
 	width: number;
 	height: number;
 	channels: number;
-	data: Float32Array;
+	/** f32, or the source's own unsigned 8/16-bit type where it holds every value. */
+	data: Float32Array | Uint8Array | Uint16Array;
 	/**
 	 * `data` at full precision, for readouts, when the float32 carrier rounds
 	 * some sample (float64, 64-bit and large 32-bit integers, scaled values).
 	 */
 	exactData?: Float64Array;
+	/** False when the decode worker did not keep the file for another plane. */
+	sourceRetained?: boolean;
 	metadata: Record<string, any>;
 	numericDomain: {
 		bitsPerSample: number;

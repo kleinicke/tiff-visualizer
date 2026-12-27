@@ -74,7 +74,7 @@ test('downloads the microscopy example when its host ignores byte ranges', async
     await expect(page.locator('.nav-overlay [data-axis="C"] input')).toHaveAttribute('max', '1');
     await expect(page.locator('.nav-overlay [data-axis="Z"] input')).toHaveAttribute('max', '59');
     await page.locator('body > canvas:not(.measure-overlay)').click({ button: 'right' });
-    await page.getByText('Toggle Metadata Panel', { exact: true }).click();
+    await page.getByText('Show Metadata Panel', { exact: true }).click();
     await expect(page.locator('.metadata-panel')).toBeVisible();
     await expect(page.locator('.metadata-panel-row').filter({ hasText: 'Metadata Convention' })).toContainText('ImageJ');
     await page.locator('.metadata-panel-close').click();

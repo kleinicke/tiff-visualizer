@@ -1,3 +1,4 @@
+import { sampleText } from './number-text.js';
 import { imageRaster, retainedBytes, type ActiveImage, type DecodedSnapshot } from './active-image.js';
 "use strict";
 import { NormalizationHelper, ImageRenderer, ImageStatsCalculator } from './normalization-helper.js';
@@ -308,12 +309,7 @@ export class HdrProcessor {
             ? Math.fround(rgbe[pixel * 4 + channel] * scales[rgbe[pixel * 4 + 3]])
             : this._lastRaw!.data[pixel * channels + channel];
 
-        const fmt = (v: number) => {
-            if (Number.isNaN(v)) return 'NaN';
-            if (v === Infinity) return 'Inf';
-            if (v === -Infinity) return '-Inf';
-            return parseFloat(v.toFixed(6)).toString();
-        };
+        const fmt = sampleText;
 
         return `${fmt(value(0))} ${fmt(value(1))} ${fmt(value(2))}`;
     }

@@ -217,8 +217,8 @@ pub(super) struct Source {
 
 /// Read the structure of a NetCDF-4/HDF5 file: dimensions, then variables.
 #[allow(clippy::too_many_lines)]
-pub(super) fn open(data: &[u8]) -> Result<(Vec<Dimension>, Vec<Variable>, Source), DecodeError> {
-    let file = File::from_bytes(data.to_vec()).map_err(h5_error)?;
+pub(super) fn open(data: Vec<u8>) -> Result<(Vec<Dimension>, Vec<Variable>, Source), DecodeError> {
+    let file = File::from_bytes(data).map_err(h5_error)?;
     let mut entries = Vec::new();
     walk(&file, "", &mut entries, 0)?;
 
@@ -413,42 +413,58 @@ impl Source {
     /// Decompress the `needed` variables into one buffer laid out like a
     /// classic file without records, and point each variable's `begin` at
     /// its samples. Dimensions lose their record flag, because the buffer
-    /// stores every variable contiguously.
+    /// stores every variable contiguously. Of the first variable, only the
+    /// entry `pinned` names is read along each axis it pins, so the buffer
+    /// holds it with that axis one long; chunks outside are not decompressed.
     pub(super) fn load(
         &self,
         variables: &mut [Variable],
         dimensions: &mut [Dimension],
         needed: &[usize],
+        pinned: &[Option<usize>],
     ) -> Result<Vec<u8>, DecodeError> {
         for d in dimensions.iter_mut() {
             d.unlimited = false;
         }
         let mut out: Vec<u8> = Vec::new();
         let mut done = HashSet::new();
-        for &i in needed {
+        for (order, &i) in needed.iter().enumerate() {
             if !done.insert(i) {
                 continue;
             }
             let variable = &mut variables[i];
             let dataset = self.file.dataset(&self.paths[i]).map_err(h5_error)?;
+            // The region to read. An entry past the end of a variable shorter
+            // than its unlimited dimension is empty here and filled below.
+            let pin = |axis: usize| pinned.get(axis).copied().flatten().filter(|_| order == 0);
+            let lengths = &self.shapes[i];
+            let start: Vec<u64> = (0..lengths.len())
+                .map(|axis| pin(axis).filter(|&p| p < lengths[axis]).unwrap_or(0) as u64)
+                .collect();
+            let shape: Vec<usize> = lengths
+                .iter()
+                .enumerate()
+                .map(|(axis, &len)| pin(axis).map_or(len, |p| usize::from(p < len)))
+                .collect();
+            let count: Vec<u64> = shape.iter().map(|&n| n as u64).collect();
             let bytes = match variable.var_type {
-                1 => be_bytes!(dataset.read_i8()),
-                3 => be_bytes!(dataset.read_i16()),
-                4 => be_bytes!(dataset.read_i32()),
-                5 => be_bytes!(dataset.read_f32()),
-                6 => be_bytes!(dataset.read_f64()),
-                7 => dataset.read_u8().map_err(h5_error)?,
-                8 => be_bytes!(dataset.read_u16()),
-                9 => be_bytes!(dataset.read_u32()),
-                10 => be_bytes!(dataset.read_i64()),
-                _ => be_bytes!(dataset.read_u64()),
+                1 => be_bytes!(dataset.read_i8_region(&start, &count)),
+                3 => be_bytes!(dataset.read_i16_region(&start, &count)),
+                4 => be_bytes!(dataset.read_i32_region(&start, &count)),
+                5 => be_bytes!(dataset.read_f32_region(&start, &count)),
+                6 => be_bytes!(dataset.read_f64_region(&start, &count)),
+                7 => dataset.read_u8_region(&start, &count).map_err(h5_error)?,
+                8 => be_bytes!(dataset.read_u16_region(&start, &count)),
+                9 => be_bytes!(dataset.read_u32_region(&start, &count)),
+                10 => be_bytes!(dataset.read_i64_region(&start, &count)),
+                _ => be_bytes!(dataset.read_u64_region(&start, &count)),
             };
             let size = type_size(variable.var_type).unwrap_or(1);
-            let shape = &self.shapes[i];
             let full: Vec<usize> = variable
                 .dim_ids
                 .iter()
-                .map(|&d| dimensions[d].size)
+                .enumerate()
+                .map(|(axis, &d)| pin(axis).map_or(dimensions[d].size, |_| 1))
                 .collect();
             let total = full
                 .iter()
@@ -465,7 +481,7 @@ impl Source {
                 DecodeError::new("NetCDF-4/HDF5: not enough memory for the variable")
             })?;
             variable.begin = out.len() as f64;
-            if *shape == full {
+            if shape == full {
                 out.extend_from_slice(&bytes);
             } else {
                 // A variable shorter than its unlimited dimension: the rest
@@ -489,11 +505,11 @@ impl Source {
                     let count = total / size;
                     let mut coords = vec![0usize; full.len()];
                     for _ in 0..count {
-                        let inside = coords.iter().zip(shape).all(|(c, l)| c < l);
+                        let inside = coords.iter().zip(&shape).all(|(c, l)| c < l);
                         if inside {
                             let src = coords
                                 .iter()
-                                .zip(shape)
+                                .zip(&shape)
                                 .fold(0usize, |acc, (c, l)| acc * l + c);
                             out.extend_from_slice(&bytes[src * size..(src + 1) * size]);
                         } else {

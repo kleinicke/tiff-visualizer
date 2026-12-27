@@ -145,7 +145,7 @@ test('the light theme keeps panel text readable', async ({ page }) => {
   await expect(page.locator('html')).toHaveClass(/web-light/);
   expect(await contrast(page, '.web-actions button:first-child'), 'Open files button').toBeGreaterThan(4.5);
   await canvas(page).click({ button: 'right' });
-  await page.getByRole('menuitem', { name: 'Toggle Histogram', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Show Histogram', exact: true }).click();
   await expect(page.locator('.histogram-overlay')).toBeVisible();
   await canvas(page).click({ button: 'right', position: { x: 5, y: 5 } });
   await page.getByRole('menuitem', { name: 'Measure…', exact: true }).click();
@@ -184,7 +184,7 @@ test('the scale bar and wheel zoom can be switched without a command palette', a
   await expect(zoom).toHaveText('Whole Image');
   // The menu scrolls on a short window, so its last entries stay reachable.
   await page.getByRole('button', { name: 'More', exact: true }).click();
-  const toggle = page.getByRole('button', { name: 'Toggle scroll to zoom', exact: true });
+  const toggle = page.getByRole('button', { name: 'Scroll to zoom', exact: true });
   await toggle.scrollIntoViewIfNeeded();
   await toggle.click();
   await expect(page.locator('.web-toast-region')).toContainText('Scroll to zoom on');
@@ -202,15 +202,15 @@ test('the scale bar and wheel zoom can be switched without a command palette', a
     for (let i = 3; i < data.length; i += 4) if (data[i] > 0) drawn++;
     return drawn;
   });
-  const toggleScaleBar = async () => {
+  const scaleBar = async (entry: string) => {
     // The zoomed image extends past the window, so click a point rather than the element.
     await page.mouse.click(450, 200, { button: 'right' });
-    await page.getByRole('menuitem', { name: 'Toggle Scale Bar', exact: true }).click();
+    await page.getByRole('menuitem', { name: entry, exact: true }).click();
   };
   await expect.poll(overlayPixels).toBeGreaterThan(0);
-  await toggleScaleBar();
+  await scaleBar('Hide Scale Bar');
   await expect.poll(overlayPixels).toBe(0);
-  await toggleScaleBar();
+  await scaleBar('Show Scale Bar');
   await expect.poll(overlayPixels).toBeGreaterThan(0);
 });
 
@@ -218,7 +218,7 @@ test('the legal links do not print across an open panel', async ({ page }) => {
   await open(page, SCALAR);
   await expect(page.locator('body')).toHaveClass(/(^|\s)ready(\s|$)/, { timeout: 30_000 });
   await canvas(page).click({ button: 'right' });
-  await page.getByRole('menuitem', { name: 'Toggle Histogram', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Show Histogram', exact: true }).click();
   const histogram = page.locator('.histogram-overlay');
   await expect(histogram).toBeVisible();
   // Wherever a link overlaps the histogram, the histogram is what is on top.
@@ -362,9 +362,9 @@ test('panels are named regions and their unlabeled controls have names', async (
   // The brand link is named by the text it shows, and that text is the page heading.
   await expect(page.locator('.web-brand')).not.toHaveAttribute('aria-label');
   await expect(page.getByRole('heading', { level: 1, name: 'Scientific Image Visualizer' })).toBeVisible();
-  await imageMenu(page, 'Toggle Histogram');
+  await imageMenu(page, 'Show Histogram');
   await expect(page.getByRole('region', { name: 'Histogram', exact: true })).toBeVisible();
-  await imageMenu(page, 'Toggle Metadata Panel');
+  await imageMenu(page, 'Show Metadata Panel');
   await expect(page.getByRole('region', { name: 'Metadata', exact: true })).toBeVisible();
   await imageMenu(page, 'Channels…');
   const channels = page.getByRole('region', { name: 'Channels', exact: true });
@@ -399,7 +399,7 @@ test('the light theme keeps the per-channel histogram statistics readable', asyn
   await page.addInitScript(() => localStorage.setItem('scientific-image-visualizer.theme', 'light'));
   await open(page, RGB);
   await ready(page);
-  await imageMenu(page, 'Toggle Histogram');
+  await imageMenu(page, 'Show Histogram');
   const items = page.locator('.histogram-stat-line:not(.histogram-stat-nan) .histogram-stat-item');
   await expect(items).toHaveCount(3);
   for (let index = 1; index <= 3; index++) {
@@ -413,11 +413,11 @@ test('a keyboard user keeps their place when menus, popovers and panels close', 
   await ready(page);
   const options = page.locator('#web-status-options');
 
-  // Options → Toggle Histogram, with the keyboard only.
+  // Options → Show Histogram, with the keyboard only.
   await options.focus();
   await page.keyboard.press('Enter');
   await expect(page.getByRole('menu')).toBeVisible();
-  for (let step = 0; step < 30 && !(await page.getByRole('menuitem', { name: 'Toggle Histogram', exact: true }).evaluate(item => item === document.activeElement)); step++) {
+  for (let step = 0; step < 30 && !(await page.getByRole('menuitem', { name: 'Show Histogram', exact: true }).evaluate(item => item === document.activeElement)); step++) {
     await page.keyboard.press('ArrowDown');
   }
   await page.keyboard.press('Enter');
@@ -517,4 +517,44 @@ test('on a short window the image menu opens over the toolbar with every entry r
   expect(onTop, 'the first entry is not hidden behind the toolbar').toBe(true);
   await first.click();
   await expect(page.getByRole('region', { name: 'Channels', exact: true })).toBeVisible();
+});
+
+test('menu entries name what they do next', async ({ page }) => {
+  await open(page, SCALAR);
+  await ready(page);
+  const entries = async () => {
+    await page.locator('#web-status-options').click();
+    await expect(page.getByRole('menu')).toBeVisible();
+    const names = await page.getByRole('menuitem').allTextContents();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('menu')).toHaveCount(0);
+    return names;
+  };
+  expect(await entries()).toEqual(expect.arrayContaining(['Show Histogram', 'Show Metadata Panel', 'Show Color Bar']));
+  await imageMenu(page, 'Show Histogram');
+  await imageMenu(page, 'Show Metadata Panel');
+  expect(await entries()).toEqual(expect.arrayContaining(['Hide Histogram', 'Hide Metadata Panel']));
+  // Closed with its own button, a panel is offered again.
+  await page.locator('.metadata-panel-close').click();
+  await imageMenu(page, 'Hide Histogram');
+  await expect(page.locator('.histogram-overlay')).toBeHidden();
+  expect(await entries()).toEqual(expect.arrayContaining(['Show Histogram', 'Show Metadata Panel']));
+
+  // Without a pixel size no bar is drawn, so the entry offers one and says why there is none.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await imageMenu(page, 'Show Scale Bar');
+    await expect(page.locator('.web-toast').filter({ hasText: 'no physical pixel size' })).toHaveCount(attempt + 1);
+  }
+
+  // Modes show or hide nothing; a check mark says they are on.
+  const more = page.getByRole('button', { name: 'More', exact: true });
+  for (const mode of ['Scroll to zoom', 'Light theme']) {
+    for (const [before, after] of [[mode, `✓ ${mode}`], [`✓ ${mode}`, mode]]) {
+      await more.click();
+      await page.getByRole('button', { name: before, exact: true }).click();
+      await more.click();
+      await expect(page.getByRole('button', { name: after, exact: true })).toBeVisible();
+      await more.click();
+    }
+  }
 });

@@ -76,7 +76,7 @@ enum Lv {
     Int(i64),
     Float(f64),
     Str(String),
-    Bytes,
+    Bytes(Vec<u8>),
     Map(Vec<(String, Lv)>),
 }
 
@@ -143,6 +143,9 @@ fn utf16_at(data: &[u8], offset: usize, units: usize) -> Result<String, DecodeEr
 /// of `11` opens a nested level whose declared byte length covers the header
 /// that introduced it, which is why the child range is computed by subtracting
 /// the already-consumed header bytes rather than by trusting a separate size.
+/// After those bytes follows a table of one u64 per child, outside the declared
+/// length: the children's offsets from the level's header, sorted by name.
+/// The items of a list, such as the loops of `ppNextLevelEx`, have empty names.
 ///
 /// `depth` guards against a malformed file describing unbounded nesting.
 fn parse_lv(data: &[u8], mut offset: usize, end: usize, depth: u32) -> (Vec<(String, Lv)>, usize) {
@@ -153,7 +156,7 @@ fn parse_lv(data: &[u8], mut offset: usize, end: usize, depth: u32) -> (Vec<(Str
     while offset + 2 <= end {
         let value_type = data[offset];
         let name_units = data[offset + 1] as usize;
-        if value_type == 0 || name_units == 0 {
+        if value_type == 0 {
             break;
         }
         let header_start = offset;
@@ -221,8 +224,9 @@ fn parse_lv(data: &[u8], mut offset: usize, end: usize, depth: u32) -> (Vec<(Str
                 Ok(len) => {
                     offset += 8;
                     let len = u64_to_usize(len, "byte array").unwrap_or(0);
+                    let start = offset.min(end);
                     offset = offset.saturating_add(len).min(end);
-                    Lv::Bytes
+                    Lv::Bytes(data.get(start..offset).unwrap_or_default().to_vec())
                 }
                 Err(_) => break,
             },
@@ -232,13 +236,32 @@ fn parse_lv(data: &[u8], mut offset: usize, end: usize, depth: u32) -> (Vec<(Str
                 let Ok(total) = u64_le(data, add(offset, 4).unwrap_or(usize::MAX)) else {
                     break;
                 };
+                let child_count = u32_le(data, offset).unwrap_or(0) as usize;
                 offset += 12;
                 let header_bytes = offset - header_start;
                 let total = u64_to_usize(total, "metadata level length").unwrap_or(0);
                 let child_end = header_start.saturating_add(total).min(end).max(offset);
                 let (children, _) = parse_lv(data, offset, child_end, depth + 1);
                 offset = child_end;
-                let _ = header_bytes;
+                // Skip the offset table. Reading it as the next field lost every
+                // sibling after a level, such as the remaining channels. It is
+                // sorted by name, so its smallest entry is the first child.
+                let table = child_count
+                    .checked_mul(8)
+                    .and_then(|bytes| child_end.checked_add(bytes))
+                    .filter(|&table_end| table_end <= end)
+                    .and_then(|table_end| data.get(child_end..table_end));
+                if let Some(table) = table {
+                    let first = table
+                        .as_chunks::<8>()
+                        .0
+                        .iter()
+                        .map(|entry| u64::from_le_bytes(*entry))
+                        .min();
+                    if first == Some(header_bytes as u64) {
+                        offset += table.len();
+                    }
+                }
                 Lv::Map(children)
             }
             // An unknown type carries an unknown width, so the rest of this
@@ -838,63 +861,99 @@ fn loop_axis_name(loop_type: i64) -> &'static str {
     }
 }
 
+/// How many steps of a loop were acquired. `uiCount` also counts the stage
+/// positions that were switched off for the run; `pItemValid` names those.
+fn loop_count(node: &Lv) -> usize {
+    let count = node
+        .path(&["uLoopPars", "uiCount"])
+        .and_then(Lv::as_i64)
+        .and_then(|count| usize::try_from(count).ok())
+        .unwrap_or(0);
+    match node.get("pItemValid") {
+        Some(Lv::Bytes(valid)) => match valid.iter().take(count).filter(|&&v| v != 0).count() {
+            0 => count,
+            valid => valid,
+        },
+        _ => count,
+    }
+}
+
+/// Collect the loops of one experiment level and of the levels inside it.
+///
+/// NIS-Elements stores the inner loops as a list, `ppNextLevelEx`. Several
+/// entries describe alternatives at the same level (a Z stack taken only at
+/// some time points, say); the longest one spans the axis.
+fn collect_loops(node: &Lv, level: usize, loops: &mut Vec<(usize, i64, usize)>) {
+    if level > 8 {
+        return;
+    }
+    let loop_type = node.get("eType").and_then(Lv::as_i64).unwrap_or(-1);
+    let count = loop_count(node);
+    let mut next_level = level + 1;
+    if loop_type == 6 {
+        // The steps of a spectral loop are stored as channels, not frames.
+        next_level = level;
+    } else {
+        match loops.last_mut() {
+            Some((last, kind, size)) if *last >= level => {
+                if *last == level && *kind == loop_type {
+                    *size = (*size).max(count);
+                }
+            }
+            _ => loops.push((level, loop_type, count)),
+        }
+    }
+    match node.get("ppNextLevelEx").or(node.get("pNextLevelEx")) {
+        // The XML reader merges an unnamed list item into its list.
+        Some(level) if level.get("eType").is_some() => collect_loops(level, next_level, loops),
+        Some(Lv::Map(children)) => {
+            for (_, child) in children {
+                collect_loops(unwrap_root(child, "SLxExperiment"), next_level, loops);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Reconstruct the dimension order from the experiment loop descriptors.
 ///
 /// The loops are stored outermost-first, and the frame index is their mixed
-/// radix. Nikon does not always record every loop: this file, for instance,
-/// declares only its 31-point time loop even though the 1426 frames are 31
-/// timepoints across 46 stage positions. When the declared loops leave an
-/// exact integer factor unaccounted for, one synthetic innermost axis absorbs
-/// it — that recovers the stage-position axis rather than presenting 1426
-/// undifferentiated frames.
+/// radix. When the declared loops leave an exact integer factor unaccounted
+/// for, one synthetic innermost axis absorbs it. Nothing says what that axis
+/// is, so it is called `Frame` rather than guessed.
 ///
 /// If the declared loops do not divide the frame count at all, the whole model
 /// collapses to a single flat `Frame` axis. That is always addressable, so a
 /// file with a loop structure this code does not understand still opens.
 fn axis_model(experiment: &Lv, frame_count: usize) -> Vec<Axis> {
-    let mut declared: Vec<(String, usize)> = Vec::new();
-    let mut level = Some(unwrap_root(experiment, "SLxExperiment"));
-    let mut depth = 0;
-    while let Some(node) = level {
-        if depth > 8 {
-            break;
-        }
-        let loop_type = node.get("eType").and_then(Lv::as_i64).unwrap_or(-1);
-        let count = node
-            .path(&["uLoopPars", "uiCount"])
-            .and_then(Lv::as_i64)
-            .unwrap_or(0);
-        if count > 1 {
-            declared.push((loop_axis_name(loop_type).to_string(), count as usize));
-        }
-        level = node.get("pNextLevelEx");
-        depth += 1;
-    }
-
-    let declared_product: usize = declared
-        .iter()
-        .map(|(_, size)| *size)
-        .product::<usize>()
-        .max(1);
+    let mut loops = Vec::new();
+    collect_loops(unwrap_root(experiment, "SLxExperiment"), 0, &mut loops);
     let mut axes: Vec<(String, usize)> = Vec::new();
-    if declared_product == 0 || frame_count == 0 {
+    for (_, loop_type, count) in loops {
+        if count > 1 {
+            // Two time loops inside each other are two controls.
+            let base = loop_axis_name(loop_type);
+            let taken = axes.iter().filter(|(n, _)| n.starts_with(base)).count();
+            axes.push(match taken {
+                0 => (base.to_string(), count),
+                _ => (format!("{base}{}", taken + 1), count),
+            });
+        }
+    }
+    if frame_count == 0 {
         return Vec::new();
     }
-    if frame_count.is_multiple_of(declared_product) {
-        axes.extend(declared.iter().cloned());
-        let remainder = frame_count / declared_product;
-        if remainder > 1 {
-            // An undeclared innermost loop. Stage position is overwhelmingly
-            // the common case; name it neutrally when a P loop was declared.
-            let name = if axes.iter().any(|(n, _)| n == "P") {
-                "S"
-            } else {
-                "P"
-            };
-            axes.push((name.to_string(), remainder));
+    let declared_product = axes
+        .iter()
+        .try_fold(1usize, |product, (_, size)| product.checked_mul(*size));
+    match declared_product {
+        Some(product) if frame_count.is_multiple_of(product) => {
+            let remainder = frame_count / product;
+            if remainder > 1 {
+                axes.push(("Frame".to_string(), remainder));
+            }
         }
-    } else {
-        axes.push(("Frame".to_string(), frame_count));
+        _ => axes = vec![("Frame".to_string(), frame_count)],
     }
 
     // Strides run innermost-fastest: the last axis steps one frame at a time.
@@ -1337,7 +1396,10 @@ fn channel_names(
         if let Some(payload) = optional_payload(file, find_chunk(chunks, "ImageMetadataSeq"))? {
             let tree = metadata_tree(payload);
             let root = unwrap_root(&tree, "SLxPictureMetadata");
-            if let Some(Lv::Map(planes)) = root.path(&["sPicturePlanes", "sPlaneNew"]) {
+            let planes = root
+                .path(&["sPicturePlanes", "sPlaneNew"])
+                .or_else(|| root.path(&["sPicturePlanes", "sPlane"]));
+            if let Some(Lv::Map(planes)) = planes {
                 for (_, plane) in planes {
                     let name = plane
                         .get("sDescription")
@@ -1373,6 +1435,153 @@ mod tests {
     )]
     use super::*;
     use std::path::{Path, PathBuf};
+
+    /// One LV field; `kind` and `value` as NIS-Elements encodes them.
+    fn field(kind: u8, name: &str, value: &[u8]) -> Vec<u8> {
+        let units: Vec<u16> = match name {
+            "" => Vec::new(),
+            _ => name.encode_utf16().chain([0]).collect(),
+        };
+        let mut out = vec![kind, units.len() as u8];
+        out.extend(units.iter().flat_map(|unit| unit.to_le_bytes()));
+        out.extend_from_slice(value);
+        out
+    }
+
+    fn int(name: &str, value: u32) -> Vec<u8> {
+        field(3, name, &value.to_le_bytes())
+    }
+
+    /// A level with its children and the offset table after them, which
+    /// NIS-Elements sorts by the children's names.
+    fn level(name: &str, children: &[(&str, Vec<u8>)]) -> Vec<u8> {
+        let header = field(11, name, &[]).len() + 12;
+        let mut at = header;
+        let mut table = Vec::new();
+        for (child, bytes) in children {
+            table.push((*child, at as u64));
+            at += bytes.len();
+        }
+        table.sort_unstable();
+        let mut value = (children.len() as u32).to_le_bytes().to_vec();
+        value.extend((at as u64).to_le_bytes());
+        value.extend(children.iter().flat_map(|(_, bytes)| bytes.clone()));
+        value.extend(table.iter().flat_map(|(_, offset)| offset.to_le_bytes()));
+        field(11, name, &value)
+    }
+
+    fn experiment(name: &str, kind: u32, count: u32, valid: &[u8], next: Vec<Vec<u8>>) -> Vec<u8> {
+        let mut item_valid = (valid.len() as u64).to_le_bytes().to_vec();
+        item_valid.extend_from_slice(valid);
+        let mut fields = vec![
+            ("eType", int("eType", kind)),
+            (
+                "uLoopPars",
+                level(
+                    "uLoopPars",
+                    &[
+                        ("uiCount", int("uiCount", count)),
+                        ("Points", level("Points", &[])),
+                    ],
+                ),
+            ),
+        ];
+        if !valid.is_empty() {
+            fields.push(("pItemValid", field(9, "pItemValid", &item_valid)));
+        }
+        if !next.is_empty() {
+            let next: Vec<(&str, Vec<u8>)> = next.into_iter().map(|child| ("", child)).collect();
+            fields.push(("ppNextLevelEx", level("ppNextLevelEx", &next)));
+        }
+        level(name, &fields)
+    }
+
+    fn axes(tree: &Lv, frames: usize) -> Vec<(String, usize, usize)> {
+        axis_model(tree, frames)
+            .into_iter()
+            .map(|axis| (axis.name, axis.size, axis.stride))
+            .collect()
+    }
+
+    #[test]
+    fn nested_loops_become_their_own_axes() {
+        let named = |list: &[(&str, usize, usize)]| {
+            list.iter()
+                .map(|(name, size, stride)| ((*name).to_string(), *size, *stride))
+                .collect::<Vec<_>>()
+        };
+        let z = experiment("", 4, 5, &[], vec![]);
+        let positions = experiment("", 2, 4, &[], vec![z.clone()]);
+        let tree = parse_lv_root(&experiment("SLxExperiment", 1, 3, &[], vec![positions]));
+        assert_eq!(
+            axes(&tree, 60),
+            named(&[("T", 3, 20), ("P", 4, 5), ("Z", 5, 1)])
+        );
+        // Two of three stage positions were acquired.
+        let positions = experiment("SLxExperiment", 2, 3, &[1, 0, 1], vec![z.clone()]);
+        assert_eq!(
+            axes(&parse_lv_root(&positions), 10),
+            named(&[("P", 2, 5), ("Z", 5, 1)])
+        );
+        // A spectral loop is stored as channels, and the same level listed
+        // twice (a Z stack only at some times) spans its longest entry.
+        let short = experiment("", 4, 1, &[], vec![]);
+        let time = experiment("", 1, 3, &[], vec![short, z]);
+        let tree = parse_lv_root(&experiment("SLxExperiment", 6, 2, &[], vec![time]));
+        assert_eq!(axes(&tree, 15), named(&[("T", 3, 5), ("Z", 5, 1)]));
+        // A loop the file does not declare is not guessed.
+        let tree = parse_lv_root(&experiment("SLxExperiment", 1, 2, &[], vec![]));
+        assert_eq!(axes(&tree, 6), named(&[("T", 2, 3), ("Frame", 3, 1)]));
+        assert_eq!(axes(&tree, 5), named(&[("Frame", 5, 1)]));
+    }
+
+    #[test]
+    fn xml_lists_of_inner_loops_are_followed() {
+        let tree = parse_xml_variant(
+            r#"<?xml version="1.0"?><variant version="1.0"><no_name runtype="RLxExperiment">
+            <eType runtype="lx_uint32" value="1"/><uLoopPars runtype="CLxListVariant">
+            <no_name runtype="RLxExpTimeLoop"><uiCount runtype="lx_uint32" value="9"/></no_name>
+            </uLoopPars><ppNextLevelEx runtype="CLxListVariant"><no_name runtype="RLxExperiment">
+            <eType runtype="lx_uint32" value="4"/><uLoopPars runtype="CLxListVariant">
+            <no_name runtype="RLxExpZStackLoop"><uiCount runtype="lx_uint32" value="16"/></no_name>
+            </uLoopPars></no_name></ppNextLevelEx></no_name></variant>"#,
+        );
+        assert_eq!(
+            axes(&tree, 144),
+            [("T".to_string(), 9, 16), ("Z".to_string(), 16, 1)]
+        );
+    }
+
+    #[test]
+    fn fields_after_a_nested_level_survive() {
+        // The offset table after `a` hid every later plane, and with it the
+        // names of all channels.
+        let plane = |name: &str, dye: &str| {
+            let text: Vec<u8> = dye
+                .encode_utf16()
+                .chain([0])
+                .flat_map(u16::to_le_bytes)
+                .collect();
+            level(
+                name,
+                &[
+                    ("zProbe", level("zProbe", &[("uiCount", int("uiCount", 1))])),
+                    ("sDescription", field(8, "sDescription", &text)),
+                ],
+            )
+        };
+        let tree = parse_lv_root(&level(
+            "sPlaneNew",
+            &[("a0", plane("a0", "DAPI")), ("a1", plane("a1", "GFP"))],
+        ));
+        for (key, dye) in [("a0", "DAPI"), ("a1", "GFP")] {
+            assert_eq!(
+                tree.path(&["sPlaneNew", key, "sDescription"])
+                    .and_then(Lv::as_str),
+                Some(dye)
+            );
+        }
+    }
 
     fn kind(bits: u32, float: bool) -> PixelType {
         pixel_type(bits, if float { 2 } else { 1 }).unwrap()

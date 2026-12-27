@@ -141,12 +141,11 @@ export async function decodeJxrLocal(buffer: ArrayBuffer) {
  * heavy-codec module — a `.jp2` is a JPEG 2000 codestream and nothing else —
  * so there is no core attempt to make first.
  */
-export async function decodeJp2Local(buffer: ArrayBuffer) {
+export async function decodeJp2Local(buffer: ArrayBuffer, options: Record<string, any> = {}) {
 	const { initCodecDecoder } = await import('./codec-wasm-wrapper.js');
 	const { decodeJpeg2000BlocksParallel } = await import('./strip-parallel-decode.js');
 	const startedAt = performance.now();
-	// The module instantiates for the single-call fallback while the pool decodes.
-	const [wasm, parallel] = await Promise.all([initCodecDecoder(), decodeJpeg2000BlocksParallel(buffer)]);
+	const parallel = await decodeJpeg2000BlocksParallel(buffer);
 	if (parallel) {
 		const { decoded } = parallel;
 		decoded.decodeTimings = [
@@ -157,7 +156,13 @@ export async function decodeJp2Local(buffer: ArrayBuffer) {
 		];
 		return decoded as ReturnType<typeof decodeJpeg2000WithWasm>;
 	}
-	return decodeJpeg2000WithWasm(wasm.decode_jpeg2000_fast, buffer, 'main');
+	// Too small to split, or the pool failed: one call, in the decode worker
+	// when there is one.
+	const response = await options.decodeInWorker?.(buffer);
+	if (response?.ok) { return response.result as ReturnType<typeof decodeJpeg2000WithWasm>; }
+	if (response && !response.buffer?.byteLength) { throw new Error(response.error); }
+	const wasm = await initCodecDecoder();
+	return decodeJpeg2000WithWasm(wasm.decode_jpeg2000_fast, response?.buffer ?? buffer, 'main');
 }
 
 export async function decodeFitsLocal(buffer: ArrayBuffer, options: Record<string, any> = {}) {
@@ -175,6 +180,18 @@ export async function decodeNetcdfLocal(buffer: ArrayBuffer, options: Record<str
 
 export async function decodeDicomLocal(buffer: ArrayBuffer, options: Record<string, any> = {}) {
 	return withCodecFallback('dicom', buffer, options, () => decodeDicomCore(buffer, options));
+}
+
+/** Every DICOM data element as JSON (`formats/dicom_tags.rs`). */
+export async function dicomTagsLocal(bytes: Uint8Array): Promise<string> {
+	const wasm = await requireWasm('DICOM');
+	return wasm.dicom_tags(bytes);
+}
+
+/** One row of `dicomTagsLocal`'s listing with its value in full. */
+export async function dicomTagValueLocal(bytes: Uint8Array, index: number): Promise<string> {
+	const wasm = await requireWasm('DICOM');
+	return wasm.dicom_tag_value(bytes, index);
 }
 
 async function decodeDicomCore(buffer: ArrayBuffer, options: Record<string, any> = {}) {
