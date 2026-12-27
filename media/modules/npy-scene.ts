@@ -14,7 +14,7 @@ import type { NpyPlane } from './npy-header.js';
 
 const MAX_CANVAS_SIDE = 32_767;
 /** The overview: the finest halving whose plane stays within this many pixels. */
-const OVERVIEW_MAX_PIXELS = 8_000_000;
+export const OVERVIEW_MAX_PIXELS = 8_000_000;
 /** Rows apart by less than this are read as one band rather than one by one. */
 const BAND_MAX_BYTES = 8 * 1024 * 1024;
 const ROW_READS = 8;
@@ -28,10 +28,10 @@ export interface NpyReader {
 export type NpyRect = { x: number, y: number, width: number, height: number };
 
 /** Reductions of the scene's levels: 1, then halvings down to the overview. */
-export function npySceneFactors(width: number, height: number): number[] {
+export function npySceneFactors(width: number, height: number, maxPixels = OVERVIEW_MAX_PIXELS): number[] {
 	const factors = [1];
 	let factor = 1;
-	while (Math.ceil(width / factor) * Math.ceil(height / factor) > OVERVIEW_MAX_PIXELS
+	while (Math.ceil(width / factor) * Math.ceil(height / factor) > maxPixels
 		|| Math.ceil(width / factor) > MAX_CANVAS_SIDE || Math.ceil(height / factor) > MAX_CANVAS_SIDE) {
 		factor *= 2;
 		factors.push(factor);

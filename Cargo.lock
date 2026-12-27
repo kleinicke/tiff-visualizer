@@ -656,6 +656,7 @@ dependencies = [
  "jxl",
  "lerc-core",
  "lerc-reader",
+ "miniz_oxide 0.9.1",
  "png",
  "pure_jpegli",
  "pure_jpegls",

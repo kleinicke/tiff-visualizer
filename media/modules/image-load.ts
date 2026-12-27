@@ -1,3 +1,4 @@
+import type { OversizedImage } from './native-scene-processor.js';
 /** Results shared by resident, native-image and deferred decoders. */
 export interface ImageLoadResult {
   canvas: HTMLCanvasElement;
@@ -7,6 +8,8 @@ export interface ImageLoadResult {
   displayElement?: HTMLElement;
   canvasAlreadyRendered?: boolean;
   lazyPixelData?: boolean;
+  /** More pixels than a canvas holds: shown region by region instead. */
+  oversized?: OversizedImage;
 }
 
 export interface LoadProcessor {

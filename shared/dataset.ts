@@ -54,6 +54,8 @@ export interface DicomFrameLayout {
   /** What tells repeated slices apart, such as time or b-value. */
   repeat?: string;
   repeatValues?: string[];
+  /** Name of the slice axis, when it is none. */
+  slice?: string;
 }
 
 function isFrameLayout(value: any, frames: number): value is DicomFrameLayout {
@@ -71,7 +73,7 @@ function frameLayoutSeries(resourceUri: string, layout: DicomFrameLayout): Datas
     const size = (key: string) => 1 + planes.reduce((most, plane) => Math.max(most, plane.coordinates[key]), 0);
     const [slices, repeats] = [size('z'), size('t')];
     const axes: DatasetAxis[] = [];
-    if (slices > 1 || repeats === 1) axes.push({ key: 'z', label: 'Slice', size: slices });
+    if (slices > 1 || repeats === 1) axes.push({ key: 'z', label: layout.slice || 'Slice', size: slices });
     if (repeats > 1) {
       const valueLabels = layout.repeatValues?.length === repeats ? layout.repeatValues : undefined;
       axes.push({ key: 't', label: layout.repeat || 'Repetition', size: repeats, valueLabels });

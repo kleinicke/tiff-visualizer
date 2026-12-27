@@ -10,6 +10,7 @@ import { formatNumber, formatRange } from '../shared/number-format';
 import { startSelectedSource, startSelectedTiff, STREAMED_TIFF_MIN_BYTES } from '../media/modules/selected-file.js';
 import { sharedTiffModule } from '../media/modules/shared-tiff-module.js';
 import { countTiffImages } from '../media/modules/ranged-datasets.js';
+import { autoRanges } from '../media/modules/auto-ranges.js';
 import { installPythonHost } from './python-host';
 import { flushSync, hydrate, mount } from 'svelte';
 import App from './App.svelte';
@@ -161,7 +162,7 @@ let currentSize = '';
 let currentPixel = '';
 let currentZoom: number | 'fit' = 'fit';
 let currentFormatInfo: any = null;
-let currentStats: { min: number; max: number } | null = null;
+let currentStats: { min: number; max: number; label?: string } | null = null;
 /** Set while Auto mode measures the image for a range centered on zero. */
 let centerWhenMeasured = false;
 let currentDataset: BrowserDatasetManifest | null = null;
@@ -315,7 +316,7 @@ function formatLogBytes(size: number): string {
 function normalizationLabel(): string {
   const normalization = currentSettings.normalization;
   if (normalization.autoNormalize) {
-    return currentStats ? `Auto-Norm: ${formatRange(currentStats.min, currentStats.max)}` : 'Auto-Norm';
+    return currentStats ? `${currentStats.label || 'Auto-Norm'}: ${formatRange(currentStats.min, currentStats.max)}` : 'Auto-Norm';
   }
   if (normalization.gammaMode) return 'Gamma-Norm';
   return `Norm: ${formatRange(normalization.min, normalization.max)}`;
@@ -343,7 +344,8 @@ function syncStatusBar(): void {
   if (zoom) zoom.textContent = currentZoom === 'fit' ? 'Whole Image' : `${Math.round(currentZoom * 100)}%`;
   if (normalization) {
     normalization.textContent = normalizationLabel();
-    const mode = currentSettings.normalization.autoNormalize ? 'Auto-normalize: the image minimum and maximum fill the display range'
+    const mode = currentSettings.normalization.autoNormalize ? currentStats?.label && currentStats.label !== 'Full range'
+        ? `Auto-normalize: the range "${currentStats.label}" fills the display range` : 'Auto-normalize: the image minimum and maximum fill the display range'
       : currentSettings.normalization.gammaMode ? 'Gamma and exposure mode: the complete sample range is displayed'
       : 'Manual display range';
     normalization.title = `${mode}. Click to change normalization settings.`;
@@ -521,6 +523,8 @@ function openControlPopover(kind: ControlPopoverKind): void {
         gammaMode: selectedMode === 'gamma',
       };
       if (isSingleChannelInteger) currentSettings.normalizedFloatMode = data.get('normalizedFloat') === 'on';
+      const range = data.get('autoRange');
+      if (selectedMode === 'auto' && range) sendToViewer({ type: 'setAutoRange', label: String(range) });
       sendCurrentSettings('browser-normalization');
       closeControlPopover(true);
     };
@@ -558,6 +562,7 @@ function openControlPopover(kind: ControlPopoverKind): void {
     };
   }
   controlForm = flushSync(() => mount(DisplayForm, { target: content, props: { kind, settings: structuredClone(currentSettings), zoom: currentZoom, isSingleChannelInteger, imageRange, canCenterOnZero, canSkipOutliers: !convertedValues, submit,
+    autoRanges: autoRanges(currentFormatInfo), autoRange: currentStats?.label,
     step: (direction: 'zoomIn' | 'zoomOut') => sendToViewer({ type: direction }) } }));
   popover.hidden = false;
   (content.querySelector('input, select') as HTMLElement | null)?.focus();
@@ -950,7 +955,7 @@ async function copyImageInfo(): Promise<void> {
     info.formatType ? `Format: ${info.formatType}` : '',
     info.samplesPerPixel ? `Channels: ${info.samplesPerPixel}` : '',
     info.bitsPerSample ? `Bits per sample: ${info.bitsPerSample}` : '',
-    currentStats ? `Value range: ${formatNumber(currentStats.min)} to ${formatNumber(currentStats.max)}` : '',
+    currentStats ? `${currentStats.label && currentStats.label !== 'Full range' ? `Display range (${currentStats.label})` : 'Value range'}: ${formatNumber(currentStats.min)} to ${formatNumber(currentStats.max)}` : '',
     entry.size !== null ? `File size: ${formatBytes(entry.size)}` : '',
   ].filter(Boolean);
   try {
@@ -1276,7 +1281,8 @@ function navigateDataset(seriesIndexValue: unknown, coordinatesValue: unknown): 
 
 function handleFormatInfo(message: Extract<ViewerToHostMessage, { type: 'formatInfo' }>): void {
   const format = String(message.value?.formatType || 'unknown');
-  if (currentFormat && currentFormat !== format) {
+  const formatChanged = !!currentFormat && currentFormat !== format;
+  if (formatChanged) {
     formatSettings.set(currentFormat, structuredClone(currentSettings));
   }
   currentFormat = format;
@@ -1300,6 +1306,9 @@ function handleFormatInfo(message: Extract<ViewerToHostMessage, { type: 'formatI
       reason: 'browser-format-settings',
       isInitialRender: true,
     });
+  } else if (formatChanged) {
+    // Another layer of an open EXR may have settings of its own (color or data).
+    sendCurrentSettings('browser-format-settings');
   }
   syncStatusBar();
 }
@@ -1482,7 +1491,7 @@ function handleViewerMessage(message: ViewerToHostMessage): void {
       break;
     case 'stats':
       currentStats = message.value && Number.isFinite(Number(message.value.min)) && Number.isFinite(Number(message.value.max))
-        ? { min: Number(message.value.min), max: Number(message.value.max) }
+        ? { min: Number(message.value.min), max: Number(message.value.max), label: message.value.label }
         : null;
       if (centerWhenMeasured) {
         centerWhenMeasured = false;

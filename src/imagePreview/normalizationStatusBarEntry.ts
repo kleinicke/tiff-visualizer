@@ -27,6 +27,9 @@ export class NormalizationStatusBarEntry extends PreviewStatusBarEntry {
 	private _imageRealMin: number | undefined;
 	private _imageRealMax: number | undefined;
 
+	/** Names a displayed range that is not the image's minimum and maximum. */
+	private _rangeLabel: string | undefined;
+
 	private _normMin: number | undefined;
 	private _normMax: number | undefined;
 	private _rgbAs24BitMode: boolean = false;
@@ -81,10 +84,12 @@ export class NormalizationStatusBarEntry extends PreviewStatusBarEntry {
 			}
 		}
 
+		if (autoNormalize && this._rangeLabel) { text = text.replace('Auto-Norm', this._rangeLabel); }
+
 		// Build tooltip with image range and normalization information
 		let tooltip = '';
 		if (this._imageRealMin !== undefined && this._imageRealMax !== undefined) {
-			tooltip = `Image Range: ${formatRange(this._imageRealMin, this._imageRealMax)}\n`;
+			tooltip = `${this._rangeLabel ? `Display range (${this._rangeLabel})` : 'Image Range'}: ${formatRange(this._imageRealMin, this._imageRealMax)}\n`;
 		}
 
 		// Add normalization range to tooltip
@@ -117,7 +122,11 @@ export class NormalizationStatusBarEntry extends PreviewStatusBarEntry {
 		this.entry.tooltip = tooltip;
 	}
 
-	public updateImageStats(min: number, max: number) {
+	/** The label of the range Auto mode shows, when it is not the minimum and maximum. */
+	public get rangeLabel(): string | undefined { return this._rangeLabel; }
+
+	public updateImageStats(min: number, max: number, label?: string) {
+		this._rangeLabel = label;
 		this._imageRealMin = min;
 		this._imageRealMax = max;
 	}
