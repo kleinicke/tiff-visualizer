@@ -36,7 +36,8 @@ const patterns = Object.entries(known).map(([pattern, reason]) => ({ pattern, re
 const worker = new DecodeWorker();
 const results = [];
 for (const entry of entries) {
-	const bytes = fs.readFileSync(path.join(corpus, entry.file));
+	const file = path.join(corpus, entry.file);
+	const bytes = entry.decoder === 'zarr' ? null : fs.readFileSync(file);
 	const expected = { ...entry, bytes: fs.readFileSync(path.join(corpus, entry.samples)) };
 	const check = async (id, decode) => {
 		let status, detail = '';
@@ -52,7 +53,7 @@ for (const entry of entries) {
 		if (match) { match[status === 'equal' || status === 'rounded' ? 'equal' : 'used']++; }
 		results.push({ id, format: id.split('/')[0], status, detail, known: status !== 'equal' && status !== 'rounded' ? match?.reason : undefined });
 	};
-	await check(entry.id, () => worker.decode(entry.decoder, bytes, entry.options));
+	await check(entry.id, () => bytes ? worker.decode(entry.decoder, bytes, entry.options) : worker.zarr(file, entry.options));
 	if (entry.decoder === 'tiff' && !entry.options) { await check(entry.id + ' [strip pool]', () => stripPoolRasters(bytes)); }
 }
 await worker.stop();

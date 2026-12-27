@@ -41,6 +41,7 @@ export type DecoderKind =
 	| 'nd2'
 	| 'lif'
 	| 'sdt'
+	| 'zarr'
 	| 'layered';
 
 export interface FormatEntry {
@@ -81,7 +82,7 @@ export const FORMATS: readonly FormatEntry[] = [
 	{ kind: 'npy', label: 'MATLAB', extensions: ['mat'], volume: true },
 	// Samples without a header: the user says how they are laid out (raw-files.ts).
 	{ kind: 'npy', label: 'Raw data', extensions: ['raw'], volume: true },
-	{ kind: 'hdr', label: 'Radiance HDR', extensions: ['hdr'] },
+	{ kind: 'hdr', label: 'Radiance HDR', extensions: ['hdr', 'rgbe', 'xyze'] },
 	{ kind: 'sgi', label: 'SGI RGB', extensions: ['rgb', 'rgba', 'sgi', 'bw'] },
 	{ kind: 'tga', label: 'TGA', extensions: ['tga', 'icb', 'vda'] },
 	{ kind: 'web-image', label: 'Browser image', extensions: ['webp', 'avif', 'bmp', 'dib', 'ico', 'cur'] },
@@ -99,6 +100,8 @@ export const FORMATS: readonly FormatEntry[] = [
 	{ kind: 'nd2', label: 'Nikon ND2', extensions: ['nd2'] },
 	{ kind: 'lif', label: 'Leica LIF', extensions: ['lif', 'lof', 'xlef', 'xlcf', 'xlif'] },
 	{ kind: 'sdt', label: 'Becker & Hickl SDT', extensions: ['sdt'] },
+	// A folder, which opens through its own command (zarr-source.ts).
+	{ kind: 'zarr', label: 'Zarr', extensions: ['zarr'] },
 	{ kind: 'layered', label: 'OpenRaster', extensions: ['ora'], layeredFormat: 'ora' },
 	{ kind: 'layered', label: 'Krita', extensions: ['kra', 'krz'], layeredFormat: 'kra' },
 	{ kind: 'layered', label: 'Photoshop', extensions: ['psd', 'pdd', 'psdt'], layeredFormat: 'psd' },
@@ -281,6 +284,7 @@ export function processorModulesFor(kind: DecoderKind): readonly string[] {
 		case 'pfm': return ['pfm-processor'];
 		case 'netpbm': return ['ppm-processor'];
 		case 'hdr': return ['hdr-processor'];
+		case 'zarr': return ['zarr-processor'];
 		case 'sgi': case 'fits': case 'dicom': case 'netcdf': case 'czi': case 'nd2':
 		case 'lif': case 'sdt': case 'jxr': case 'jp2': case 'jxl':
 			return ['scientific-array-processor', 'czi-processor', 'main-thread-decode'];

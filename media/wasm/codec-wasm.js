@@ -6442,6 +6442,108 @@ export class VolumeDataset {
 }
 if (Symbol.dispose) VolumeDataset.prototype[Symbol.dispose] = VolumeDataset.prototype.free;
 
+/**
+ * A Zarr folder, whose files the page reads (`media/modules/zarr-source.ts`).
+ */
+export class ZarrDataset {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        ZarrDatasetFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        __wbg_call_guard();
+        if (this.__wbg_inst === __wbg_instance_id) wasm.__wbg_zarrdataset_free(ptr, 0);
+
+    }
+    /**
+     * The metadata of the selected plane and the size of its resolutions.
+     * @param {string} options_json
+     * @returns {string}
+     */
+    describe(options_json) {
+        let deferred3_0;
+        let deferred3_1;
+        try {
+            if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+                throw new Error('Invalid stale object from previous Wasm instance');
+            }
+            const ptr0 = passStringToWasm0(options_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            let ret;
+            __wbg_call_guard();
+            ret = wasm.zarrdataset_describe(this.__wbg_ptr, ptr0, len0);
+            var ptr2 = ret[0];
+            var len2 = ret[1];
+            if (ret[3]) {
+                ptr2 = 0; len2 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred3_0 = ptr2;
+            deferred3_1 = len2;
+            return getStringFromWasm0(ptr2, len2);
+        } finally {
+            __wbg_call_guard();
+            wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+        }
+    }
+    /**
+     * `documents_json` maps the path of each metadata file to its text.
+     * @param {string} documents_json
+     */
+    constructor(documents_json) {
+        const ptr0 = passStringToWasm0(documents_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.zarrdataset_new(ptr0, len0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        this.__wbg_ptr = ret[0];
+        Object.defineProperty(this, '__wbg_inst', { value: __wbg_instance_id, writable: true });
+        ZarrDatasetFinalization.register(this, { ptr: ret[0], instance: __wbg_instance_id }, this);
+        return this;
+    }
+    /**
+     * A rectangle of the selected plane; fails with `[need-chunks]` and a
+     * list of the parts of files to read first.
+     * @param {string} options_json
+     * @param {string} parts_json
+     * @param {Uint8Array | number[]} blob
+     * @returns {DecodedArray}
+     */
+    region(options_json, parts_json, blob) {
+        if (this.__wbg_inst !== undefined && this.__wbg_inst !== __wbg_instance_id) {
+            throw new Error('Invalid stale object from previous Wasm instance');
+        }
+        let ptr0, len0, ptr1, len1, ptr2, len2;
+        try {
+            ptr0 = passStringToWasm0(options_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(parts_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+            ptr2 = passArray8ToWasm0(blob, wasm.__wbindgen_malloc);
+            len2 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        let ret;
+        __wbg_call_guard();
+        ret = wasm.zarrdataset_region(this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return DecodedArray.__wrap(ret[0]);
+    }
+}
+if (Symbol.dispose) ZarrDataset.prototype[Symbol.dispose] = ZarrDataset.prototype.free;
+
 function __wbg_reset_state () {
     __wbg_instance_id++;
     cachedDataViewMemory0 = null;
@@ -9821,6 +9923,68 @@ export function tiff_strip_metadata_page(data, page_index) {
     }
     return TiffStripMetadataJs.__wrap(ret[0]);
 }
+
+/**
+ * Rows `first..end` of a 10 or 12-bit picture given as Y'CbCr planes, as RGB
+ * of the same depth. `y` starts at row `first`, `u` and `v` at `chroma_first`.
+ *
+ * # Errors
+ *
+ * An unsupported matrix, or planes without the rows this needs.
+ * @param {Uint16Array | number[]} y
+ * @param {Uint16Array | number[]} u
+ * @param {Uint16Array | number[]} v
+ * @param {Uint32Array | number[]} strides
+ * @param {number} first
+ * @param {number} end
+ * @param {number} chroma_first
+ * @param {number} width
+ * @param {number} height
+ * @param {boolean} halved_columns
+ * @param {boolean} halved_rows
+ * @param {number} bits
+ * @param {number} matrix
+ * @param {boolean} full_range
+ * @returns {Uint16Array}
+ */
+export function yuv_rows_to_rgb16(y, u, v, strides, first, end, chroma_first, width, height, halved_columns, halved_rows, bits, matrix, full_range) {
+    const val5 = +first;
+    const val6 = +end;
+    const val7 = +chroma_first;
+    const val8 = +width;
+    const val9 = +height;
+    const val10 = +halved_columns;
+    const val11 = +halved_rows;
+    const val12 = +bits;
+    const val13 = +matrix;
+    const val14 = +full_range;
+    let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
+    try {
+        ptr0 = passArray16ToWasm0(y, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArray16ToWasm0(u, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passArray16ToWasm0(v, wasm.__wbindgen_malloc);
+        len2 = WASM_VECTOR_LEN;
+        ptr3 = passArray32ToWasm0(strides, wasm.__wbindgen_malloc);
+        len3 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 4, 4); }
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 2, 2); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 2, 2); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 2, 2); }
+        throw e;
+    }
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.yuv_rows_to_rgb16(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, val5, val6, val7, val8, val9, val10, val11, val12, val13, val14);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v15 = getArrayU16FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 2, 2);
+    return v15;
+}
 function __wbg_get_imports() {
     const import0 = {
         __proto__: null,
@@ -10149,6 +10313,11 @@ const VolumeDatasetFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(({ ptr, instance }) => {
     if (instance === __wbg_instance_id) wasm.__wbg_volumedataset_free(ptr, 1);
+});
+const ZarrDatasetFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(({ ptr, instance }) => {
+    if (instance === __wbg_instance_id) wasm.__wbg_zarrdataset_free(ptr, 1);
 });
 
 function addToExternrefTable0(obj) {

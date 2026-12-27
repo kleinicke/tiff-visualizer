@@ -157,6 +157,8 @@ export class RoiOverlay {
 	private consumeNextClick = false;
 
 	private maskPreview: MaskPreview | null = null;
+	/** Binary layers stored in the file, at image resolution. */
+	private storedMask: HTMLCanvasElement | null = null;
 	/** Rendered form of `maskPreview`, rebuilt only when the preview changes. */
 	private maskPreviewCanvas: HTMLCanvasElement | null = null;
 	private maskPreviewToken: object | null = null;
@@ -321,6 +323,14 @@ export class RoiOverlay {
 		this.wandPreview = null;
 		this.wandPreviewKey = '';
 		this.setMaskPreview(null);
+		this.storedMask = null;
+		this.scheduleRedraw();
+	}
+
+	/** Show (or clear) the binary layers stored in the file. */
+	setStoredMask(canvas: HTMLCanvasElement | null): void {
+		if (this.storedMask === canvas) { return; }
+		this.storedMask = canvas;
 		this.scheduleRedraw();
 	}
 
@@ -508,13 +518,13 @@ export class RoiOverlay {
 		if (this.peeking) { ctx.restore(); return; }
 
 		// Segmentation preview first, so ROI outlines stay legible on top of it.
-		const previewCanvas = this.showMask ? this.ensureMaskPreviewCanvas() : null;
-		if (previewCanvas) {
+		for (const maskCanvas of [this.storedMask, this.showMask ? this.ensureMaskPreviewCanvas() : null]) {
+			if (!maskCanvas) { continue; }
 			// Nearest-neighbour: a smoothed mask edge would suggest a precision
 			// the segmentation does not have, and at high zoom it would no longer
 			// line up with the pixels the user is inspecting.
 			ctx.imageSmoothingEnabled = false;
-			ctx.drawImage(previewCanvas, rect.left, rect.top, rect.width, rect.height);
+			ctx.drawImage(maskCanvas, rect.left, rect.top, rect.width, rect.height);
 			ctx.imageSmoothingEnabled = true;
 		}
 

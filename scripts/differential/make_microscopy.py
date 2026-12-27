@@ -246,17 +246,17 @@ def nd2_loop(kind, parameters, inner=None):
     return items + ([level('ppNextLevelEx', [level('', inner)])] if inner else [])
 
 
-def nd2_file(frames, experiment, significant, *, missing=(), lossless=False, colour=False):
-    """`missing`: frames that were never written; `colour`: one plane of three components."""
+def nd2_file(frames, experiment, significant, *, missing=(), lossless=False, colour=False, extra={}, page=4096):
+    """`missing`: frames that were never written; `colour`: one plane of three components; `extra`: further chunks by name; chunks start on multiples of `page`."""
     count, h, w, n = frames.shape
     bits = frames.itemsize * 8
     out = bytearray(struct.pack('<IIQ', 0x0ABECEDA, 32, 64) + b'ND2 FILE SIGNATURE CHUNK NAME01!' + b'Ver3.0'.ljust(64, b'\0'))
     chunks = []
 
     def add(name, payload, padded=False):
-        out.extend(bytes(-len(out) % 4096))
+        out.extend(bytes(-len(out) % page))
         chunks.append((name, len(out), len(payload)))
-        label = (name.encode() + b'\0').ljust(4096 - 24 if padded else 0, b'\0')
+        label = (name.encode() + b'\0').ljust(page - 24 if padded else 0, b'\0')
         out.extend(struct.pack('<IIQ', 0x0ABECEDA, len(label), len(payload)) + label + payload)
 
     add('ImageAttributesLV!', level('SLxImageAttributes', [
@@ -275,7 +275,9 @@ def nd2_file(frames, experiment, significant, *, missing=(), lossless=False, col
         f64('dTimeMSec', 0), f64('dTimeAbsolute', 2459000.5), lv(1, 'bCalibrated', b'\1'), f64('dCalibration', 0.5), f64('dAspect', 1),
         level('sPicturePlanes', [u32('uiCount', n), u32('uiCompCount', n * components), level('sPlaneNew', planes)])]))
     add('ImageMetadataLV!', level('SLxExperiment', experiment))
-    out.extend(bytes(-len(out) % 4096))
+    for name, payload in extra.items():
+        add(name, payload)
+    out.extend(bytes(-len(out) % page))
     at = len(out)
     table = b''.join(name.encode() + struct.pack('<QQ', where, size) for name, where, size in chunks)
     table += b'ND2 CHUNK MAP SIGNATURE 0000001!' + struct.pack('<QQ', at, 0)

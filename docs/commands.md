@@ -16,6 +16,7 @@ open image.
 | Clear Downloaded Images… | `tiffVisualizer.clearDownloadedImages` |  |
 | Open Raw Data File… | `tiffVisualizer.openRawFile` |  |
 | Open Folder as DICOM Dataset | `tiffVisualizer.openDicomFolder` |  |
+| Open Folder as Zarr Dataset | `tiffVisualizer.openZarrFolder` |  |
 | Toggle Scroll to Zoom | `tiffVisualizer.toggleScrollToZoom` |  |
 | Zoom In | `tiffVisualizer.zoomIn` |  |
 | Zoom Out | `tiffVisualizer.zoomOut` |  |
@@ -155,7 +156,7 @@ closes. See [rendering](./rendering.md).
 
 | Editor | Opens |
 | --- | --- |
-| Scientific Image Visualizer (`tiffVisualizer.previewEditor`) | `*.nii.gz`, `*.fits.gz`, `*.fit.gz`, `*.fts.gz`, `*.tif.gz`, `*.tiff.gz`, `*.exr.gz`, `*.pfm.gz`, `*.ppm.gz`, `*.pgm.gz`, `*.pbm.gz`, `*.pam.gz`, `*.npy.gz`, `*.nc.gz`, `*.dcm.gz`, `*.mrc.gz`, `*.xcf.gz`, `*.{tif,tiff,tf2,tf8,btf,geotiff,svs,qptiff,scn,stk,lsm,exr,pfm,phm,pf4,npy,npz,nii,mha,mrc,mrcs,ccp4,safetensors,ppm,pgm,pbm,pnm,pam,hdr,tga,icb,vda,rgb,rgba,sgi,bw,jxl,jxr,wdp,hdp,jp2,jpf,jpx,j2k,j2c,jpc,jph,jhc,jls,fits,fit,fts,fz,ftz,dcm,dicom,DCM,DICOM,nc,nc4,cdf,czi,nd2,lif,lof,xlef,xlcf,xlif,sdt,ora,kra,krz,psd,pdd,psdt,psb,xcf,afphoto,afdesign,afpub,af}`, `*.{png,apng,jpeg,jpg,jpe,jfif,jif,jps,mpo,thm,bmp,dib,ico,cur,webp,avif,heic,heif,hif}` |
+| Scientific Image Visualizer (`tiffVisualizer.previewEditor`) | `*.nii.gz`, `*.fits.gz`, `*.fit.gz`, `*.fts.gz`, `*.tif.gz`, `*.tiff.gz`, `*.exr.gz`, `*.pfm.gz`, `*.ppm.gz`, `*.pgm.gz`, `*.pbm.gz`, `*.pam.gz`, `*.npy.gz`, `*.nc.gz`, `*.dcm.gz`, `*.mrc.gz`, `*.xcf.gz`, `*.{tif,tiff,tf2,tf8,btf,geotiff,svs,qptiff,scn,stk,lsm,exr,pfm,phm,pf4,npy,npz,nii,mha,mrc,mrcs,ccp4,safetensors,ppm,pgm,pbm,pnm,pam,hdr,rgbe,xyze,tga,icb,vda,rgb,rgba,sgi,bw,jxl,jxr,wdp,hdp,jp2,jpf,jpx,j2k,j2c,jpc,jph,jhc,jls,fits,fit,fts,fz,ftz,dcm,dicom,DCM,DICOM,nc,nc4,cdf,czi,nd2,lif,lof,xlef,xlcf,xlif,sdt,ora,kra,krz,psd,pdd,psdt,psb,xcf,afphoto,afdesign,afpub,af}`, `*.{png,apng,jpeg,jpg,jpe,jfif,jif,jps,mpo,thm,bmp,dib,ico,cur,webp,avif,heic,heif,hif}` |
 | Xenium Viewer (`tiffVisualizer.xeniumViewer`) | `*.xenium` |
 
 All supported formats use Scientific Image Visualizer by default, including

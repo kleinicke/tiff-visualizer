@@ -47,7 +47,7 @@ interface WebviewImageSettings extends ImageSettings {
 
 /** Decoded by the general decode worker, which is worth starting with the page. */
 const SCIENTIFIC_ARRAY_KINDS: ReadonlySet<DecoderKind> = new Set<DecoderKind>([
-	'sgi', 'fits', 'dicom', 'netcdf', 'czi', 'nd2', 'lif', 'sdt', 'jxr', 'jp2']);
+	'sgi', 'fits', 'dicom', 'netcdf', 'czi', 'nd2', 'lif', 'sdt', 'jxr', 'jp2', 'zarr']);
 /** See `sourceIsReadWhole`; raw volumes, though `npy`, are the exception. */
 const READ_WHOLE_KINDS: ReadonlySet<DecoderKind> = new Set<DecoderKind>([
 	'netpbm', 'pfm', 'npy', 'exr', 'hdr', 'tga', 'sgi', 'fits', 'dicom', 'netcdf', 'sdt', 'jxl', 'jxr', 'jp2', 'layered']);
@@ -1352,7 +1352,7 @@ export class ImagePreview extends MediaPreview {
 		// Only the size: a 0-byte file still goes through the normal load, and the
 		// viewer's error view uses it to say the file is empty.
 		const [sourceSize] = await Promise.all([
-			Promise.resolve(vscode.workspace.fs.stat(this.resource)).then(({ size }) => size, (): undefined => undefined),
+			Promise.resolve(vscode.workspace.fs.stat(this.resource)).then(({ size, type }) => type & vscode.FileType.Directory ? undefined : size, (): undefined => undefined),
 			this._manager.identifyResource(this.resource),
 		]);
 		const formatHint = this._manager.getResourceFormatHint(this.resource);

@@ -1,12 +1,13 @@
 import { imageRaster, type ActiveImage } from './active-image.js';
 import { bootstrapImageFor } from './bootstrap-image.js';
 "use strict";
-import { NormalizationHelper, ImageRenderer, ImageStatsCalculator } from './normalization-helper.js';
+import { NormalizationHelper, ImageRenderer, ImageStatsCalculator, packRgb24 } from './normalization-helper.js';
 import type { SettingsManager, ImageSettings } from './settings-manager.js';
 import { DecodeWorkerClient } from './decode-worker-client.js';
 import { decodeBmp24 } from './bmp-fast.js';
 import { decodeBmpLocal, decodeIconLocal } from './main-thread-decode.js';
 import { extensionOf } from './format-registry.js';
+import { extraMetadataFields, reportIncompleteImage } from './incomplete-image.js';
 import { findWebpExifBlob, latin1Decode } from './tiff-tag-utils.js';
 import { exifOrientation } from './exif-orientation.js';
 import type { Stats } from './types.js';
@@ -38,7 +39,7 @@ export class WebImageProcessor {
 
   get activeImage(): ActiveImage {
       const raw = this._lastRaw;
-      return { stats: this._cachedStats, raster: imageRaster(raw, { isFloat: false, typeMax: 255 }),
+      return { stats: this._cachedStats, raster: imageRaster(raw, { isFloat: false, typeMax: raw?.maxValue ?? 255 }),
           // Pixels are RGBA here; an image without transparency stores (and
           // inspects as) three samples, or one when a BMP's palette is grey,
           // as the format info reports.
@@ -51,13 +52,15 @@ export class WebImageProcessor {
     _lastRaw: {
         width: number;
         height: number;
-        data: Uint8ClampedArray;
-        channels: number;
+        /** RGBA, or the RGB samples of an AVIF of more than 8 bits. */
+        data: Uint8ClampedArray | Uint16Array;
+        channels: 3 | 4;
         bitDepth: number;
         maxValue: number;
         hasAlpha: boolean;
         isGrey?: boolean;
-        originalImageData: ImageData;
+        /** The 8-bit samples as they are drawn without any setting. */
+        originalImageData?: ImageData;
     } | null;
     _pendingRenderData: boolean | null;
     _isInitialLoad: boolean;
@@ -77,8 +80,11 @@ export class WebImageProcessor {
         this.loadSignal = undefined; // Set before each load; superseded loads are discarded by the caller's generation check
     }
 
-    /** An icon's pictures, for the navigation controls; empty for other files. */
+    /** An icon's pictures, for the navigation controls, or what a cut BMP misses. */
     metadata: Record<string, any> = {};
+    /** The first row a cut BMP holds; most store the last one first. */
+    private _firstRow = 0;
+    metadataFields(): Record<string, string> { return extraMetadataFields({ incomplete: this.metadata.incomplete }); }
     readonly config = { formatLabel: 'Icon' };
 
     async load(src: string, options: { indices?: Record<string, number> } = {}): Promise<{ canvas: HTMLCanvasElement; imageData: ImageData | null; canvasAlreadyRendered?: boolean; displayElement?: HTMLElement }> {
@@ -94,6 +100,7 @@ export class WebImageProcessor {
 
         this._cachedStats = undefined;
         this.metadata = {};
+        this._firstRow = 0;
 
         if (formatType === 'ico') {
             const icon = await this._loadIcon(src, options.indices?.Picture);
@@ -125,6 +132,16 @@ export class WebImageProcessor {
                 try {
                     const turn = await orientation;
                     const bits = await sourceBits;
+                    const deep = bits > 8 ? await this._deepAvif(src, image) : null;
+                    if (deep) {
+                        this._lastRaw = { ...deep, channels: 3, bitDepth: deep.bits, maxValue: 2 ** deep.bits - 1, hasAlpha: false };
+                        canvas.width = deep.width;
+                        canvas.height = deep.height;
+                        resolve(this._keepsNative(bootstrapImage)
+                            ? this._finishNative(bootstrapImage!, canvas, false, formatName, formatType)
+                            : this._finishDecoded(canvas, false, formatName, formatType));
+                        return;
+                    }
                     if (bits > 8) formatName = `${formatName}, ${bits}-bit source`;
                     if (turn > 1) {
                         resolve(await this._loadOriented(src, turn, canvas, ctx, formatName, formatType));
@@ -161,16 +178,8 @@ export class WebImageProcessor {
                         originalImageData: imageData
                     };
 
-                    const canKeepNative = !!bootstrapImage &&
-                        this.settingsManager.settings.normalization?.gammaMode === true &&
-                        NormalizationHelper.isIdentityTransformation(this.settingsManager.settings) &&
-                        this.settingsManager.settings.rgbAs24BitGrayscale !== true &&
-                        (!this.settingsManager.settings.displayColormap || this.settingsManager.settings.displayColormap === 'none');
-                    if (canKeepNative) {
-                        this._postFormatInfo(canvas.width, canvas.height, hasAlpha ? 4 : 3, 8, formatName, formatType);
-                        this._pendingRenderData = false;
-                        this._isInitialLoad = false;
-                        resolve({ canvas, imageData: null, canvasAlreadyRendered: true, displayElement: image });
+                    if (this._keepsNative(bootstrapImage)) {
+                        resolve(this._finishNative(image, canvas, hasAlpha, formatName, formatType));
                         return;
                     }
 
@@ -197,6 +206,38 @@ export class WebImageProcessor {
                 image.src = src;
             }
         });
+    }
+
+    /** Whether the image the page already shows is what the settings ask for. */
+    private _keepsNative(bootstrapImage: HTMLImageElement | null | undefined): boolean {
+        const { settings } = this.settingsManager;
+        return !!bootstrapImage &&
+            settings.normalization?.gammaMode === true &&
+            NormalizationHelper.isIdentityTransformation(settings) &&
+            settings.rgbAs24BitGrayscale !== true &&
+            (!settings.displayColormap || settings.displayColormap === 'none');
+    }
+
+    private _finishNative(image: HTMLImageElement, canvas: HTMLCanvasElement, hasAlpha: boolean, formatName: string, formatType: string): { canvas: HTMLCanvasElement; imageData: null; canvasAlreadyRendered: true; displayElement: HTMLElement } {
+        this._postFormatInfo(canvas.width, canvas.height, hasAlpha ? 4 : 3, this._lastRaw?.bitDepth ?? 8, formatName, formatType);
+        this._pendingRenderData = false;
+        this._isInitialLoad = false;
+        return { canvas, imageData: null, canvasAlreadyRendered: true, displayElement: image };
+    }
+
+    /** An AVIF's 10 or 12-bit samples, or null to read the 8-bit canvas. */
+    private async _deepAvif(src: string, image: HTMLImageElement) {
+        const { loadSignal } = this;
+        try {
+            const { decodeDeepAvif } = await import('./deep-avif.js');
+            const deep = await decodeDeepAvif(await DecodeWorkerClient.fetchArrayBuffer(src, loadSignal, 'avif'));
+            loadSignal?.throwIfAborted();
+            return deep && deep.width === image.naturalWidth && deep.height === image.naturalHeight ? deep : null;
+        } catch (error) {
+            if (loadSignal?.aborted) throw error;
+            console.warn('[WebImageProcessor] Reading the AVIF through an 8-bit canvas:', error);
+            return null;
+        }
     }
 
     /** Straight-alpha samples of the file, or null to keep the canvas readback. */
@@ -283,8 +324,13 @@ export class WebImageProcessor {
         if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
         const decoded = decodeBmp24(buffer) ?? await this._decodeBmp(buffer, src, loadSignal);
         if (!decoded) return null;
-        const { originalIsGrey: isGrey = false, hasAlpha = false, hasEncoding = false } =
+        const { originalIsGrey: isGrey = false, hasAlpha = false, hasEncoding = false, incomplete, firstRow = 0 } =
             decoded as Partial<Awaited<ReturnType<typeof decodeBmpLocal>>>;
+        if (incomplete) {
+            this.metadata = { incomplete };
+            this._firstRow = firstRow;
+            if (this._isInitialLoad) { reportIncompleteImage(this.vscode, incomplete); }
+        }
         return this._finishRaster(decoded, isGrey, hasAlpha, 'BMP', 'bmp', hasEncoding ? 'RLE' : 'None');
     }
 
@@ -340,14 +386,15 @@ export class WebImageProcessor {
             loadSignal?.throwIfAborted();
             return await DecodeWorkerClient.decodeWithFallback(this.decodeWorker, 'bmp', buffer, src, loadSignal, decodeBmpLocal);
         } catch (error) {
-            if (loadSignal?.aborted) throw error;
+            // Chromium shows a file without pixels as a blank image.
+            if (loadSignal?.aborted || /pixel data is missing/.test(String(error))) throw error;
             return null;
         }
     }
 
     /** Format info, then the deferred placeholder or the rendered image, for `_lastRaw`. */
     _finishDecoded(canvas: HTMLCanvasElement, hasAlpha: boolean, formatName: string, formatType: string, compression?: string): { canvas: HTMLCanvasElement; imageData: ImageData } {
-        this._postFormatInfo(canvas.width, canvas.height, (this._lastRaw?.isGrey ? 1 : 3) + (hasAlpha ? 1 : 0), 8, formatName, formatType, compression);
+        this._postFormatInfo(canvas.width, canvas.height, (this._lastRaw?.isGrey ? 1 : 3) + (hasAlpha ? 1 : 0), this._lastRaw?.bitDepth ?? 8, formatName, formatType, compression);
         if (this._isInitialLoad) {
             this._pendingRenderData = true;
             return { canvas, imageData: new ImageData(1, 1) };
@@ -361,7 +408,7 @@ export class WebImageProcessor {
 
     _renderToImageData(): ImageData {
         if (!this._lastRaw) return new ImageData(1, 1);
-        const { width, height, data, channels, originalImageData } = this._lastRaw;
+        const { width, height, data, channels, maxValue, originalImageData } = this._lastRaw;
         const settings = this.settingsManager.settings;
         const isGammaMode = settings.normalization?.gammaMode || false;
         const isIdentity = NormalizationHelper.isIdentityTransformation(settings);
@@ -374,7 +421,9 @@ export class WebImageProcessor {
 
         let stats = this._cachedStatsRgb24 === rgbAs24BitMode ? this._cachedStats : undefined;
         if (!stats && NormalizationHelper.needsStats(settings)) {
-            stats = ImageStatsCalculator.calculateIntegerStats(data, width, height, channels, rgbAs24BitMode);
+            // Missing rows hold zeros that are not samples of the image.
+            const rows = this.metadata.incomplete?.present ?? height, line = width * channels;
+            stats = ImageStatsCalculator.calculateIntegerStats(data.subarray(this._firstRow * line, (this._firstRow + rows) * line), width, rows, channels, rgbAs24BitMode);
             this._cachedStatsRgb24 = rgbAs24BitMode;
             this._cachedStats = stats;
             if (this.vscode) {
@@ -391,7 +440,7 @@ export class WebImageProcessor {
             false, // isFloat
             stats,
             settings,
-            { rgbAs24BitGrayscale: rgbAs24BitMode }
+            { rgbAs24BitGrayscale: rgbAs24BitMode, typeMax: rgbAs24BitMode ? 16777215 : maxValue }
         );
     }
 
@@ -402,11 +451,11 @@ export class WebImageProcessor {
 
     getColorAtPixel(x: number, y: number, naturalWidth: number, naturalHeight: number): string {
         if (!this._lastRaw) return '';
-        const { width, height, data, hasAlpha, isGrey } = this._lastRaw;
+        const { width, height, data, channels, hasAlpha, isGrey } = this._lastRaw;
         if (width !== naturalWidth || height !== naturalHeight) return '';
 
-        const dataIdx = (y * width + x) * 4;
-        if (dataIdx < 0 || dataIdx + 3 >= data.length) return '';
+        const dataIdx = (y * width + x) * channels;
+        if (dataIdx < 0 || dataIdx + channels > data.length) return '';
 
         const r = data[dataIdx];
         const g = data[dataIdx + 1];
@@ -419,7 +468,7 @@ export class WebImageProcessor {
         }
 
         if (settings.rgbAs24BitGrayscale) {
-            const combined24bit = (r << 16) | (g << 8) | b;
+            const combined24bit = packRgb24(r, g, b, data instanceof Uint16Array);
             const scaleFactor = settings.scale24BitFactor || 1000;
             const scaledValue = (combined24bit / scaleFactor).toFixed(3);
             if (hasAlpha) {
@@ -449,6 +498,7 @@ export class WebImageProcessor {
                 samplesPerPixel: channels,
                 bitsPerSample: bitDepth,
                 sampleFormat: 1,
+                ...(bitDepth > 8 ? { typeMin: 0, typeMax: 2 ** bitDepth - 1 } : {}),
                 formatLabel: `${formatLabel} (${bitDepth}-bit)`,
                 formatType,
                 isInitialLoad: this._isInitialLoad

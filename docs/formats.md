@@ -14,6 +14,7 @@
 | MATLAB (`.mat`) | Yes | Yes | No | Yes | Every numeric variable, also float64 and integers up to 64 bit; see [MATLAB files](#matlab) |
 | NRRD / MetaImage / MRC | Yes | Yes | No | Yes | Scalar, vector and RGB(A) `.nrrd`, `.mha`, `.mrc`, `.mrcs`, `.ccp4`; see [volumes](#nrrd-metaimage-and-mrc) |
 | Raw data without a header (`.raw`, or any file) | Yes | Yes | Yes | Yes | Also float64 and integers up to 64 bit; you enter the size, see [raw data](#raw-data) |
+| Zarr / OME-Zarr (folders) | Yes | Yes | Yes | Yes | Versions 2 and 3, also float64 and integers up to 64 bit; opened with a command, see [Zarr folders](#zarr-folders) |
 | FITS / DICOM / NetCDF | Yes | Yes | No | Yes | Numeric HDUs, DICOM series/frames, classic and NetCDF-4 variables, MPAS meshes |
 | CZI | Yes | Yes | No | Yes | Zeiss microscopy; uncompressed/JPEG/LZW/JPEG XR/Zstd/CHUNKED subblocks, Z/C/T plane selection, mosaic tiles |
 | ND2 | Yes | Yes | No | Yes | Nikon microscopy; modern chunk-based files, uncompressed and lossless frames, T/P/Z/C plane selection |
@@ -24,14 +25,14 @@
 | PPM / PGM / PBM / PNM / PAM | Yes | Yes | No | No | PBM is 1-bit, shown as 8-bit; PAM greyscale or RGB, with or without alpha, or CMYK |
 | SGI RGB (`.rgb`, `.rgba`, `.sgi`, `.bw`) | Yes | Yes | No | No | Uncompressed and RLE; grayscale, grayscale-alpha, RGB and RGBA. Obsolete colormap modes are unsupported. |
 | PNG | Yes | Yes | No | No | Palette PNGs become 8-bit RGB, or RGBA with a `tRNS` chunk |
-| JPEG / WebP / AVIF / BMP / ICO / TGA | Yes | No | No | No | Decoded as 8-bit |
+| JPEG / WebP / AVIF / BMP / ICO / TGA | Yes | No | No | No | Decoded as 8-bit; most 10 and 12-bit AVIF keep their depth |
 | HEIC (`.heic`, `.heif`, `.hif`) | Yes | No | No | No | Needs an HEVC decoder on the computer; see [HEIC](#heic) |
 | Lossless JPEG and JPEG-LS (`.jpg`, `.jls`) | Yes | Yes | No | No | Decoded in Rust at its own precision (2-16 bit); near-lossless files state their largest error in the Metadata panel. So are 12-bit lossy JPEG, sequential or progressive, and arithmetic-coded 8-bit JPEG; hierarchical JPEG reports an error instead of a blank image |
 | JPEG XL (`.jxl`) | Yes | Yes | No | Yes | Decoded in Rust; 8/16-bit and float, greyscale or RGB(A) |
 | ORA / KRA / PSD / PSB / XCF / Affinity | Yes | PSD/PSB | No | PSD/PSB | Previews, and layer composition where supported — see [layers](./layers.md) |
 
 File extensions registered by the extension:
-`tif tiff tf2 tf8 btf geotiff svs qptiff scn stk lsm exr pfm phm pf4 npy npz nii nii.gz mha mrc mrcs ccp4 safetensors ppm pgm pbm pnm pam hdr tga icb vda rgb rgba sgi bw jxl jxr wdp hdp
+`tif tiff tf2 tf8 btf geotiff svs qptiff scn stk lsm exr pfm phm pf4 npy npz nii nii.gz mha mrc mrcs ccp4 safetensors ppm pgm pbm pnm pam hdr rgbe xyze tga icb vda rgb rgba sgi bw jxl jxr wdp hdp
 jp2 jpf jpx j2k j2c jpc jph jhc jls fits fit fts fz ftz fits.gz fit.gz fts.gz dcm dicom nc nc4 cdf czi nd2 lif sdt ora
 kra krz psd pdd psdt psb xcf afphoto afdesign afpub af` open automatically, as do the gzip-compressed
 `tif.gz tiff.gz exr.gz pfm.gz ppm.gz pgm.gz pbm.gz pam.gz npy.gz nc.gz dcm.gz mrc.gz xcf.gz` (up to 1 GiB unpacked) and
@@ -527,6 +528,24 @@ files from before MATLAB 5 (1996) are not supported.
 VS Code leaves `.mat` to other tools, such as Unity's materials: open these files through
 the Explorer's **Visualizer** menu, or in the browser version.
 
+### Zarr folders
+
+A Zarr dataset is usually a folder with many small files. Run **Open Folder as
+Zarr Dataset** from the command palette, or right-click a `.zarr` folder in
+the Explorer and choose **Open as Zarr Dataset**. On the website, choose
+**More → Open Zarr folder…** or drop the folder on the page.
+
+Versions 2 and 3 open, with sharding and consolidated metadata, compressed with
+zlib, gzip, Zstandard, LZ4 or Blosc. A folder with several arrays lists them;
+extra dimensions get plane controls. OME-Zarr (versions 0.1 to 0.5) names the
+axes and channels and sets the pixel size for the scale bar and measurements.
+Outside OME-Zarr, `scale_factor`, `add_offset` and `_FillValue` are applied as
+xarray does.
+
+Only the chunks on screen are read. Planes above 50 million samples open on a
+reduced overview and load the stored values as you zoom. Damaged chunks stay
+empty and are named in a warning.
+
 ### FITS, DICOM, NetCDF, CZI, ND2, LIF and SDT
 
 These share a lifecycle: parse the container, list the numeric arrays it
@@ -659,7 +678,9 @@ exactly carry no second copy.
   decode. A frame that was never written stays selectable, is empty, and the
   controls say that it is missing. A run stopped early ends at its last stored
   step. A file that lost its index, for example because the acquisition
-  crashed, is searched for its frames.
+  crashed, is searched for its frames. **Regions and binary layers** that
+  NIS-Elements stored are offered in the ROIs tab of the
+  [Measure panel](./measure.md).
 
 - **LIF** — Leica microscopy. One file holds many image series of different
   shapes, selected with the `S` slider. Addressing is entirely stride-driven
@@ -769,8 +790,9 @@ PNG carries real bit depth information, and 16-bit PNG is preserved rather than
 being crushed to 8. JPEG, WebP, AVIF, BMP, ICO and TGA are decoded as 8-bit
 image data. These formats are worth opening here mainly when you want pixel
 inspection, the histogram, measurement, or comparison against a scientific
-image. An AVIF with 10 or 12 bits per sample is named as such, because the
-browser rounds it to 8. The Metadata panel lists what these files say about
+image. An AVIF with 10 or 12 bits per sample keeps them, unless it has
+transparency, an animation, or HDR or wide-gamut colours: the browser rounds
+those to 8 bits, and the format label says so. The Metadata panel lists what these files say about
 themselves, such as Exif data, colour profile and coding.
 
 Icon and cursor files hold the same picture in several sizes. The largest opens,
