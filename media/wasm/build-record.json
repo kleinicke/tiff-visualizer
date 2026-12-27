@@ -1,0 +1,14 @@
+{
+  "tiff": {
+    "sources": "19161b8987ce01bfefb8d90d47833816a92c4239f5e8f8b7b6d53893393b1fc8",
+    "files": "aaf9ca55663125fae765ee2d8d52c744af5c5ce1eabdf709fbf6ba581ead8d00"
+  },
+  "codec": {
+    "sources": "19161b8987ce01bfefb8d90d47833816a92c4239f5e8f8b7b6d53893393b1fc8",
+    "files": "b7583a70391e1d46852bd9140082b0092df5f02aeed77438e23bd430daf41172"
+  },
+  "jxl": {
+    "sources": "897d31885a04bec0563a414c9c6aa3159b9bcbae925dd6457a9138e590e549c7",
+    "files": "fd7aeee090cb051ddb9adbffce02f44a58c1f10e4f6e6881b8d64281fbf1cf62"
+  }
+}
