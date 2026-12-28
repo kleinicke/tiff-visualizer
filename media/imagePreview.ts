@@ -189,6 +189,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		},
 		setSignal: signal => { for (const processor of allProcessors) processor.loadSignal = signal; },
 		resetFile: () => {
+			forgetChannelPlanes();
 			disposeWebglRenderers();
 			for (const processor of allProcessors) processor.resetForNewFile();
 			_expandedLayerDocumentUri = undefined;
@@ -581,6 +582,16 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	let channelBackend: 'webgpu' | 'cpu' = 'cpu';
 	let channelGpuRequested = false;
 
+	// Separate files can have identical names and plane coordinates.
+	// Keep all channels during a C step, but never across a file open.
+	function forgetChannelPlanes(): void {
+		channelGpuCompositor.releasePlanes();
+		channelPlanes = [];
+		channelGeneration = -1;
+		channelPlanesKey = null;
+		channelStatus = null;
+	}
+
 	/**
 	 * Separate the current image into channel planes.
 	 *
@@ -767,6 +778,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		isComposite: () => compositeEnabled,
 		setComposite: enabled => {
 			compositeEnabled = enabled;
+			if (!enabled) { channelGpuCompositor.releasePlanes(); }
 			compositeChosenByUser = true;
 			compositeAuto = false;
 			if (enabled) {
@@ -1362,6 +1374,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			compositeEnabled = true;
 			compositeAuto = true;
 		} else if (!wanted && compositeAuto) {
+			channelGpuCompositor.releasePlanes();
 			compositeEnabled = false;
 			compositeAuto = false;
 		} else {
@@ -2425,6 +2438,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	 * Always resets zoom to 'fit' when file is rewritten to avoid dimension mismatch issues
 	 */
 	function reloadImage() {
+		forgetChannelPlanes();
 		resetVisibleTiming();
 		initialLoadStartTime = performance.now();
 		extensionLoadStartTime = Date.now();
@@ -4487,9 +4501,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				// samples; the generation check only stops them being served.
 				measurementSourceCache = null;
 				scalarPlaneCache = null;
-				channelPlanes = [];
-				channelGeneration = -1;
-				channelPlanesKey = null;
+				forgetChannelPlanes();
 				_pendingZoomState = null;
 				_pendingZoomStateExplicit = false;
 				for (const element of Array.from(container.children)) {
@@ -7241,6 +7253,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// An explicit band choice is a scalar view. If the optional channel
 		// compositor was active, leaving it in charge of the canvas would make the
 		// dropdown appear to do nothing.
+		channelGpuCompositor.releasePlanes();
 		compositeEnabled = false;
 		compositeChosenByUser = true;
 		compositeAuto = false;

@@ -500,9 +500,10 @@ export class TiffProcessor {
 
 	/** `decoded`, the samples of page `pageIndex`, projected as `projection` says. */
 	private async _projectPage(decoded: any, pageIndex: number, onProgress?: (done: number, total: number) => void, signal?: AbortSignal): Promise<any> {
+		const tiff = this._rangedTiff;
 		const projection = this.projection;
 		const axis = projection && tiffPlaneAxes(this.pageDirectory, this.omeMetadata, pageIndex, this.pageCount).find(entry => entry.name === projection.axis);
-		if (!axis || !projection || !decoded?.data?.length) { return decoded; }
+		if (!tiff || !axis || !projection || !decoded?.data?.length) { return decoded; }
 		const asPlane = (page: any) => ({
 			data: page.data, exactData: page.exactData, width: page.width, height: page.height, channels: page.channels,
 			numericDomain: { bitsPerSample: page.bitsPerSample, sampleFormat: page.sampleFormat,
@@ -513,7 +514,7 @@ export class TiffProcessor {
 		const projected = await projectPlanes(shown, projection, async index => {
 			const page = axis.pages[index];
 			if (page === null) { return { ...shown, metadata: { frameMissing: true } }; }
-			return asPlane(await this._decodeTiffPart(await this._rangedTiff!.read(page, null, signal), signal));
+			return asPlane(await this._decodeRangedPage(tiff, page, signal));
 		}, { signal, onProgress });
 		// Colours of several planes have no palette index of their own.
 		const { rasters: _rasters, exactData: _exactData, paletteIndex: _paletteIndex, ...rest } = decoded;
@@ -622,13 +623,18 @@ export class TiffProcessor {
 	 * Another page of the open multi-image file, decoded from its own blocks,
 	 * as page changes are.
 	 */
-	async decodeStoredPage(pageIndex: number): Promise<{ data: Float32Array | Uint16Array | Uint8Array, width: number, height: number, channels: number } | null> {
+	async decodeStoredPage(pageIndex: number, signal?: AbortSignal): Promise<{ data: Float32Array | Uint16Array | Uint8Array, width: number, height: number, channels: number } | null> {
 		const tiff = this._rangedTiff;
 		if (!tiff || this._rangedRemotely) { return null; }
 		try {
-			const [decoded, mask] = await Promise.all([this._decodeTiffPart(await tiff.read(pageIndex, null)), this._readMask(pageIndex, null)]);
-			return await this._projectPage(mask ? hideMaskedPixels(decoded, mask) : decoded, pageIndex);
+			const [decoded, mask] = await Promise.all([
+				this._decodeRangedPage(tiff, pageIndex, signal),
+				this._readMask(pageIndex, null, signal),
+			]);
+			signal?.throwIfAborted();
+			return await this._projectPage(mask ? hideMaskedPixels(decoded, mask) : decoded, pageIndex, undefined, signal);
 		} catch (error) {
+			signal?.throwIfAborted();
 			console.warn('[TiffProcessor] Page could not be read:', error);
 			return null;
 		}

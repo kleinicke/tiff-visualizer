@@ -96,15 +96,15 @@ fn fragmentMain(@builtin(position) position : vec4<f32>) -> @location(0) vec4<f3
 		let params = uniforms.channels[c].range;
 		let value = textureLoad(planes, coord, i32(params.z), 0).r;
 
-		// NaN and infinities contribute nothing rather than clamping to the
-		// bottom of the range — the same rule the CPU path and the measurement
-		// subsystem apply. WGSL has no isnan(), and a fast-math build may fold
-		// value != value away, so the finite test is written as a bounds check.
-		let finite = value > -3.4e38 && value < 3.4e38;
+		// All-ones exponents identify NaN and infinities. A decimal cutoff
+		// drops finite samples near both ends of the float32 range.
+		let finite = (bitcast<u32>(value) & 0x7f800000u) != 0x7f800000u;
 		if (finite) {
 			sawFinite = true;
-			var t = (value - params.x) * params.y;
-			t = clamp(t, 0.0, 1.0);
+			// At or below the black point the CPU adds nothing, even
+			// for a colour table whose first entry is not black.
+			let t = min((value - params.x) * params.y, 1.0);
+			if (t <= 0.0) { continue; }
 			let step = i32(t * ${LUT_STEPS - 1}.0);
 			accumulated = accumulated + textureLoad(luts, vec2<i32>(step, i32(c)), 0).rgb;
 		}
@@ -126,7 +126,7 @@ export class WebGPUChannelCompositor {
 	private uniformBuffer: any = null;
 	private planeTexture: any = null;
 	private lutTexture: any = null;
-	private planeKey = '';
+	private readonly uploaded: WeakRef<ChannelPlane['data']>[] = [];
 	private initPromise: Promise<void> | null = null;
 	private unavailable = false;
 	private logger: (message: string) => void;
@@ -153,12 +153,14 @@ export class WebGPUChannelCompositor {
 			return !!this.device && !!this.pipeline;
 		}
 
+		let initializingDevice: any;
 		this.initPromise = (async () => {
 			const gpu = (navigator as any).gpu;
 			if (!gpu) { throw new Error('navigator.gpu is unavailable'); }
 			const adapter = await gpu.requestAdapter({ powerPreference: 'high-performance' });
 			if (!adapter) { throw new Error('No WebGPU adapter is available'); }
 			const device = await adapter.requestDevice();
+			initializingDevice = device;
 
 			const canvas = document.createElement('canvas');
 			const context = canvas.getContext('webgpu') as any;
@@ -170,6 +172,13 @@ export class WebGPUChannelCompositor {
 				alphaMode: 'opaque',
 				usage: TEXTURE_USAGE.RENDER_ATTACHMENT | TEXTURE_USAGE.COPY_SRC,
 			});
+
+			// A browser can offer an adapter but fail to back a canvas with
+			// a texture (e.g. headless SwiftShader). Keep the CPU frame then.
+			device.pushErrorScope('validation');
+			context.getCurrentTexture().createView();
+			const canvasError = await device.popErrorScope();
+			if (canvasError) { throw new Error(`WebGPU canvas texture is unavailable: ${canvasError.message}`); }
 
 			device.lost.then((info: any) => {
 				// A replacement device may already exist by the time this fires;
@@ -202,6 +211,7 @@ export class WebGPUChannelCompositor {
 			this.context = context;
 			this.pipeline = pipeline;
 		})().catch(error => {
+			initializingDevice?.destroy();
 			this.logger(`[Channels] WebGPU unavailable, using the CPU compositor: ${error}`);
 			this.unavailable = true;
 			this.device = null;
@@ -229,7 +239,8 @@ export class WebGPUChannelCompositor {
 		options: CompositeOptions = {},
 	): HTMLCanvasElement | null {
 		if (!this.device || !this.pipeline || !this.context || !this.canvas) { return null; }
-		if (width <= 0 || height <= 0) { return null; }
+		const maximum = this.device.limits.maxTextureDimension2D;
+		if (width <= 0 || height <= 0 || width > maximum || height > maximum) { return null; }
 
 		const prepared = prepareChannels(planes, settings, width, height, {
 			gamma: options.gamma,
@@ -241,34 +252,33 @@ export class WebGPUChannelCompositor {
 		if (this.canvas.width !== width || this.canvas.height !== height) {
 			this.canvas.width = width;
 			this.canvas.height = height;
-			// A resize invalidates the array texture's dimensions.
-			this.planeKey = '';
 		}
 
-		// --- plane textures ---------------------------------------------------
-		// Keyed on identity of the planes, so panning a slider re-uploads only the
-		// LUT and the uniforms. Re-uploading megabytes of sample data per frame
-		// would make the GPU path slower than the CPU one.
-		const key = `${width}x${height}:${prepared.map(entry => entry.plane.index).join(',')}:${planes.length}`;
-		if (key !== this.planeKey || !this.planeTexture) {
-			this.planeTexture?.destroy?.();
+		// The next slice often has the same size, channel numbers and
+		// visibility. Reuse its allocation, never the previous samples.
+		// Weak references keep a slider change cheap without retaining
+		// a closed file's arrays.
+		if (!this.planeTexture || this.planeTexture.width !== width || this.planeTexture.height !== height
+			|| this.planeTexture.depthOrArrayLayers !== prepared.length) {
+			this.releasePlanes();
 			this.planeTexture = device.createTexture({
 				size: { width, height, depthOrArrayLayers: prepared.length },
 				format: 'r32float',
 				usage: TEXTURE_USAGE.TEXTURE_BINDING | TEXTURE_USAGE.COPY_DST,
 				label: 'Channel planes',
 			});
-			for (let i = 0; i < prepared.length; i++) {
-				const data = prepared[i].plane.data;
-				const typed = data instanceof Float32Array ? data : Float32Array.from(data as ArrayLike<number>);
-				device.queue.writeTexture(
-					{ texture: this.planeTexture, origin: { x: 0, y: 0, z: i } },
-					typed,
-					{ bytesPerRow: width * 4, rowsPerImage: height },
-					{ width, height, depthOrArrayLayers: 1 },
-				);
-			}
-			this.planeKey = key;
+		}
+		for (let i = 0; i < prepared.length; i++) {
+			const data = prepared[i].plane.data;
+			if (this.uploaded[i]?.deref() === data) { continue; }
+			const typed = data instanceof Float32Array ? data : Float32Array.from(data);
+			device.queue.writeTexture(
+				{ texture: this.planeTexture, origin: { x: 0, y: 0, z: i } },
+				typed,
+				{ bytesPerRow: width * 4, rowsPerImage: height },
+				{ width, height, depthOrArrayLayers: 1 },
+			);
+			this.uploaded[i] = new WeakRef(data);
 		}
 
 		// --- lookup tables ----------------------------------------------------
@@ -350,8 +360,15 @@ export class WebGPUChannelCompositor {
 		return this.canvas;
 	}
 
-	dispose(): void {
+	/** A file closed or left composite mode. Keep the device for the next one. */
+	releasePlanes(): void {
 		this.planeTexture?.destroy?.();
+		this.planeTexture = null;
+		this.uploaded.length = 0;
+	}
+
+	dispose(): void {
+		this.releasePlanes();
 		this.lutTexture?.destroy?.();
 		this.uniformBuffer?.destroy?.();
 		this.device?.destroy?.();
@@ -360,8 +377,6 @@ export class WebGPUChannelCompositor {
 		this.canvas = null;
 		this.pipeline = null;
 		this.uniformBuffer = null;
-		this.planeTexture = null;
 		this.lutTexture = null;
-		this.planeKey = '';
 	}
 }
