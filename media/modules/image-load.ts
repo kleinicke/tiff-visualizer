@@ -7,6 +7,9 @@ export interface ImageLoadResult {
   imageData: ImageData | null;
   displayElement?: HTMLElement;
   canvasAlreadyRendered?: boolean;
+  /** A sibling plane may use the displayed WebGL canvas. Wait until the
+   * load generation is checked before painting over the previous plane. */
+  renderPlane?: (targetCanvas?: HTMLCanvasElement) => { imageData: ImageData; usedWebGL: boolean };
   lazyPixelData?: boolean;
   /** More pixels than a canvas holds: shown region by region instead. */
   oversized?: OversizedImage;
@@ -14,6 +17,7 @@ export interface ImageLoadResult {
 
 export interface LoadProcessor {
   _pendingRenderData?: unknown;
+  _webglRenderer?: { canvas: HTMLCanvasElement | null };
 }
 
 export interface ImageLoadHost {
@@ -24,8 +28,18 @@ export interface ImageLoadHost {
 }
 
 /** Keep placeholders free of 2D contexts so deferred GPU rendering can own them. */
-export async function installImageLoad(host: ImageLoadHost, processor: LoadProcessor, result: ImageLoadResult, generation: number): Promise<boolean> {
+export async function installImageLoad(host: ImageLoadHost, processor: LoadProcessor, result: ImageLoadResult, generation: number, reusable?: HTMLCanvasElement): Promise<boolean> {
   if (!host.isCurrent(generation)) return false;
+  if (result.renderPlane) {
+    const { imageData, usedWebGL } = result.renderPlane(reusable);
+    result.imageData = imageData;
+    if (reusable && usedWebGL) {
+      result.canvas = reusable;
+      result.canvasAlreadyRendered = true;
+    }
+  } else if (reusable && processor._pendingRenderData) {
+    result.canvas = reusable;
+  }
   host.install(result);
   if (!processor._pendingRenderData && !result.canvasAlreadyRendered && result.imageData) {
     const context = result.canvas.getContext('2d');

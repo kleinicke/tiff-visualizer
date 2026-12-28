@@ -1,4 +1,5 @@
 import { distinctChannelColors, type ChannelAxis } from './channel-axis.js';
+import type { ImageLoadResult } from './image-load.js';
 import { projectableAxes, projectPlanes, type PlaneProjection } from './plane-projection.js';
 import { imageRaster, retainedBytes, type ActiveImage, type DecodedSnapshot } from './active-image.js';
 "use strict";
@@ -476,7 +477,7 @@ export class ScientificArrayProcessor extends PfmProcessor {
 	}
 
 	/** Keep a decoded plane and hand the viewer its canvas (deferred on first load). */
-	_adoptDecoded(decoded: ScientificDecodedImage, formatInfoSize?: { width: number, height: number }) {
+	_adoptDecoded(decoded: ScientificDecodedImage, formatInfoSize?: { width: number, height: number }): ImageLoadResult {
 		this._cachedStats = undefined;
 		this._decodedStats = decoded.stats;
 		this.metadata = decoded.metadata || {};
@@ -514,9 +515,14 @@ export class ScientificArrayProcessor extends PfmProcessor {
 			return { canvas, imageData: new ImageData(1, 1) };
 		}
 
-		const imageData = this._toImageDataFloat(decoded.data, decoded.width, decoded.height, decoded.channels, this._withNumericDomain({}));
-		this.vscode.postMessage({ type: 'refresh-status' });
-		return { canvas, imageData };
+		return {
+			canvas, imageData: null,
+			renderPlane: (targetCanvas?: HTMLCanvasElement) => {
+				const imageData = this._toImageDataFloat(decoded.data, decoded.width, decoded.height, decoded.channels, this._withNumericDomain({ targetCanvas }));
+				this.vscode.postMessage({ type: 'refresh-status' });
+				return { imageData, usedWebGL: this._lastRenderUsedWebGL };
+			},
+		};
 	}
 
 	/** The metadata panel lists `metadata` itself; only its objects are worded here. */

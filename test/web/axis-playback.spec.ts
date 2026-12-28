@@ -72,6 +72,44 @@ test('slices play as a film until the slider is moved', async ({ page }) => {
   expect(problems).toEqual([]);
 });
 
+for (const cpu of [false, true]) {
+  test(`a slice change keeps the zoomed viewport and restores the same pixels${cpu ? ' without WebGL' : ''}`, async ({ page }) => {
+    if (cpu) {
+      await page.addInitScript(() => {
+        const get = HTMLCanvasElement.prototype.getContext;
+        HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, type: string, ...args: unknown[]) {
+          return /webgl/i.test(type) ? null : (get as any).call(this, type, ...args);
+        } as typeof get;
+      });
+    }
+    const width = 512, height = 400;
+    const header = `NRRD0004\ntype: short\ndimension: 3\nsizes: ${width} ${height} 3\nendian: little\nencoding: raw\n\n`;
+    const samples = new Int16Array(width * height * 3);
+    for (let i = 0; i < samples.length; i++) samples[i] = i % (width * height) + Math.floor(i / (width * height)) * 100;
+    const problems = await open(page, 'volume.nrrd', Buffer.concat([Buffer.from(header), Buffer.from(samples.buffer)]));
+    await automation(page, 'display', { settings: {
+      normalization: { min: -32768, max: 32767, gammaMode: true, autoNormalize: false }, gamma: { in: 1, out: 2.2 }, brightness: { offset: 0.03 },
+    } });
+    const main = page.locator('body > canvas:not(.measure-overlay)').first();
+    const snapshot = () => main.evaluate(canvas => (canvas as HTMLCanvasElement).toDataURL());
+    await page.evaluate(() => window.postMessage({ type: 'setScale', scale: 4 }, '*'));
+    await expect.poll(() => main.evaluate(canvas => canvas.getBoundingClientRect().width)).toBe(width * 4);
+    await page.evaluate(() => window.scrollTo(213, 125));
+    const viewport = () => page.evaluate(() => [scrollX, scrollY]);
+    expect(await viewport()).toEqual([213, 125]);
+    const initial = await snapshot();
+    const slider = row(page, 'Z').locator('input[type=range]');
+    for (const step of [2, 1, 0]) {
+      await slider.fill(String(step));
+      await expect.poll(async () => (await automation(page, 'pixel', { x: 249, y: 0 })).values[0]).toBe(249 + step * 100);
+      await expect(page.locator('.dataset-overlay')).not.toHaveClass(/dataset-overlay--loading/);
+      await expect.poll(viewport).toEqual([213, 125]);
+      expect((await snapshot()) === initial).toBe(step === 0);
+    }
+    expect(problems).toEqual([]);
+  });
+}
+
 test('DICOM frames play at the speed they were recorded', async ({ page }) => {
   const problems = await open(page, 'film.dcm', dicom());
   const frames = page.locator('.dataset-overlay .dataset-axis').first();
@@ -154,7 +192,7 @@ for (const mode of ['playback', 'scrubbing']) {
   });
 }
 
-for (const name of ['synthetic-stack-nc4.nc', '../lzma_i32_pages.tif']) {
+for (const name of ['synthetic-stack-nc4.nc', '../lzma_i32_pages.tif', 'synthetic-cube.fits', 'synthetic-stack.czi', 'synthetic-stack.lif', 'synthetic-stack.nd2', '../volumes/pattern_i16_gzip.nrrd']) {
   test(`${name.replace('../', '')} keeps the GPU canvas across same-size slices`, async ({ page }) => {
     const problems = await open(page, name.replace('../', ''), readFileSync(join(__dirname, '../../test-samples/scientific', name)));
     const main = page.locator('body > canvas:not(.measure-overlay)').first();

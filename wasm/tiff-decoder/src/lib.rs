@@ -3,6 +3,7 @@ pub use decoder_bindings::*;
 
 mod compositor;
 mod measure;
+mod projection;
 mod pipeline {
     pub mod stats {
         pub use scientific_image_decoders::stats::*;

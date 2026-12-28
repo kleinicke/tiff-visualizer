@@ -13,6 +13,52 @@ Machine caveat: M1 Pro, 16 GB, heavy swap, and background load averages of
 end-to-end times. Long single-window runs get throttled (see the practical
 notes); compare batched runs only.
 
+## Projecting a stack and changing slices, 28 December 2026
+
+A maximum or minimum now keeps the precision of the winning sample even
+if the visible plane fits in float32. Sums and means accumulate in double
+precision. Missing samples affect only their own pixels. Dense images
+save a four-byte count per sample, or 16 MiB for one 2048 × 2048 plane.
+The WASM functions work on spans of at most 65,536 samples. Small planes
+and older cached modules can still use the TypeScript path.
+
+Compared with `8d496bd0` on an M1 Pro. Start with the top-left 2048 × 2048
+of the codec matrix's `depth_f32_none_rows16.tif`. For planes 0 through 5,
+roll the rows by 119 times the plane index and add 0.25 times that index.
+Keep the NaNs and use three test pixels to check the results. Use 16 rows
+per strip and `tiffcp -L -c lzw:3 -r 16` for the compressed copy. For the
+uint16 version, replace NaNs with zero, multiply by 64 and clamp. For
+float64, crop to 1024 × 1024 and add 0.1 in double precision.
+
+On an open stack, choose Maximum, Mean, Minimum and Sum in that order.
+Time from the request until the overlay shows the result and two animation
+frames have elapsed. Drop the first cycle in each session. The table shows
+medians over all four operations in eight sessions per host, alternating
+builds in both orders. Each build has 48 warm actions per stack in VS Code
+1.151 and 64 in Chromium. Load exceeded five on ten cores, so small
+differences are inconclusive. These times exclude opening the file.
+
+| Six-plane stack | VS Code (ms) | Browser (ms) |
+| --- | ---: | ---: |
+| TIFF, float32, uncompressed | 349.5 → 297.5 | 201.5 → 166.9 |
+| TIFF, float32, LZW predictor 3 | 241.5 → 197.9 | 167.3 → 128.3 |
+| TIFF, uint16, uncompressed | 254.8 → 201.2 | 152.6 → 120.9 |
+| NPY, float32 | 410.5 → 362.1 | 234.6 → 193.6 |
+| NPY, float64 | 225.8 → 214.9 | 124.1 → 117.5 |
+| NRRD, float32 | 409.3 → 351.6 | 234.1 → 200.7 |
+
+Check the four operations separately. An intermediate build improved
+the combined median but slowed LZW Sum in the browser. Moving the final
+precision and finite-count checks into WASM brought Sum down from
+168.4 to 150.7 ms against the original build.
+
+On a same-size slice the viewer can reuse the WebGL canvas. This keeps
+the viewport and avoids switching renderers on a round trip. All TIFF
+renders matched exactly. Across the 24 projections, 147 of 352,321,536
+RGBA components changed by one level in both hosts, all on NPY and NRRD
+images that previously switched to CPU rendering. Alpha and the source
+samples checked at each step matched. The CPU-only renders matched exactly.
+
 ## Reading TIFF LZW codes in groups, 28 December 2026
 
 A single 64-bit load covers four 9–12 bit codes at any bit offset. If

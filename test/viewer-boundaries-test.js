@@ -95,6 +95,25 @@ async function main() {
   assert.equal(await drawing, false);
   assert.equal(completions, 1, 'an async draw superseded by navigation must not finalize');
 
+  const fresh = { getContext: () => ({}) }, shown = { getContext: () => assert.fail('2D context on a GPU canvas') };
+  let renders = 0, draws = 0;
+  const slice = usedWebGL => ({ canvas: fresh, imageData: null, renderPlane(target) {
+    renders++;
+    assert.equal(target, shown);
+    return { imageData: {}, usedWebGL };
+  } });
+  host.draw = async () => { draws++; };
+  assert.equal(await installImageLoad(host, {}, slice(true), 1, shown), false);
+  assert.equal(renders, 0, 'a stale plane must never draw on the displayed canvas');
+  const gpu = slice(true);
+  await installImageLoad(host, {}, gpu, 2, shown);
+  assert.equal(gpu.canvas, shown);
+  assert.equal(draws, 0);
+  const fallback = slice(false);
+  await installImageLoad(host, {}, fallback, 2, shown);
+  assert.equal(fallback.canvas, fresh, 'a declined GPU render must leave the new canvas available for 2D');
+  assert.equal(draws, 1);
+
   const request = (operation, args) => ({ type: 'automationRequest', id: 'request-1', operation, args });
   assert.equal(parseAutomationRequest(request('pixel', { x: 0, y: 1 })).args.y, 1);
   for (const input of [request('unknown', {}), request('pixel', {x:-1,y:0}), request('region', {x:0,y:0,width:0,height:1}), request('display', {settings:{gamma:{in:NaN,out:1}}}), request('capture', {zoom:Infinity})]) assert.throws(() => parseAutomationRequest(input));

@@ -498,11 +498,13 @@ function nameShownSource(): void {
   }
 }
 
-function sendCurrentSettings(reason: string): void {
+// A global preference can arrive after the next tab opens. Send only the
+// changed preference so its reply cannot reload the previous file.
+function sendCurrentSettings(reason: string, update: Partial<ViewerSettings> = currentSettings): void {
   nameShownSource();
   formatSettings.set(currentFormat, structuredClone(currentSettings));
   saveIdeState('formats');
-  sendToViewer({ type: 'updateSettings', settings: currentSettings, reason });
+  sendToViewer({ type: 'updateSettings', settings: update, reason });
   syncStatusBar();
 }
 
@@ -1600,14 +1602,14 @@ function executeCommand(command: string): void {
     try { localStorage.setItem(STORAGE_SCROLL_TO_ZOOM, String(enabled)); } catch { /* storage unavailable */ }
     currentSettings.scrollToZoom = enabled;
     for (const settings of formatSettings.values()) settings.scrollToZoom = enabled;
-    sendCurrentSettings('browser-scroll-to-zoom');
+    sendCurrentSettings('browser-scroll-to-zoom', { scrollToZoom: enabled });
     showToast(enabled ? 'Scroll to zoom on: the wheel zooms and dragging pans.' : 'Scroll to zoom off: hold Ctrl (⌥ on Mac) to zoom with the wheel.');
   } else if (command === 'tiffVisualizer.toggleNetcdfNorthUp') {
     const enabled = !currentSettings.netcdfNorthUp;
     try { localStorage.setItem(STORAGE_NETCDF_NORTH_UP, String(enabled)); } catch { /* storage unavailable */ }
     currentSettings.netcdfNorthUp = enabled;
     for (const settings of formatSettings.values()) settings.netcdfNorthUp = enabled;
-    sendCurrentSettings('browser-netcdf-north-up');
+    sendCurrentSettings('browser-netcdf-north-up', { netcdfNorthUp: enabled });
     showToast(enabled ? 'NetCDF maps are shown with north at the top.' : 'NetCDF maps are shown in their stored row order.');
   } else if (command === 'tiffVisualizer.toggleKeepPlaneRange') {
     const enabled = !currentSettings.keepPlaneRange;
@@ -1615,7 +1617,7 @@ function executeCommand(command: string): void {
     else try { localStorage.setItem(STORAGE_KEEP_PLANE_RANGE, String(enabled)); } catch { /* storage unavailable */ }
     currentSettings.keepPlaneRange = enabled;
     for (const settings of formatSettings.values()) settings.keepPlaneRange = enabled;
-    sendCurrentSettings('browser-keep-plane-range');
+    sendCurrentSettings('browser-keep-plane-range', { keepPlaneRange: enabled });
     showToast(enabled ? 'Brightness stays the same from plane to plane. "Fit this plane" in the range menu sets a new range.' : 'Every plane gets its own brightness range.');
   } else if (command === 'tiffVisualizer.resetAllSettings') {
     if (!window.confirm('Reset all display settings to defaults? This clears the normalization, gamma and brightness kept for every image format.')) return;

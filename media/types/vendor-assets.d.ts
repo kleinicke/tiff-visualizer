@@ -17,6 +17,11 @@ declare module '*/wasm/tiff-wasm.js' {
     export default initTiffWasm;
     export function swap_sample_bytes(data: Uint8Array, width: number): void;
     export function scalar_range_f32(data: Float32Array): Float64Array;
+    export function projection_extrema_f32(best: Float32Array, plane: Float32Array, maximum: boolean): void;
+    export function projection_extrema_f64(best: Float64Array, plane: Float64Array, maximum: boolean): void;
+    export function projection_sum_f32(values: Float64Array, plane: Float32Array, missing: Uint32Array): boolean;
+    export function projection_finish_f64(values: Float64Array, missing: Uint32Array, planes: number, mean: boolean): number;
+    export function projection_sum_f64(values: Float64Array, plane: Float64Array, missing: Uint32Array): boolean;
     export function scalar_range_u16(data: Uint16Array): Float64Array;
     export function scalar_range_u8(data: Uint8Array): Float64Array;
     export const decode_czi_fast: any;

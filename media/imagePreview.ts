@@ -1817,7 +1817,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	// `fetch-`/`decode-` prefixes, so these patterns anchor on the exact mark
 	// names to avoid double counting.
 	const FETCH_MARK = /^fetch(\(.*\))?$/;
-	const DECODE_MARK = /^decode-(worker|local)\(.*\)$|^decode-(wasm|geotiff)(-worker|-local|-strip-pool)?$/;
+	const DECODE_MARK = /^decode-tiff-ranges$|^decode-(worker|local)\(.*\)$|^decode-(wasm|geotiff)(-worker|-local|-strip-pool)?$/;
 	// Statistics and the non-finite sweep, both full passes over the samples.
 	const STATS_MARK = /^(stats|finite-scan|histogram-stats)$/;
 	// Rebuilding the interleaved buffer, or splitting it into planes.
@@ -1838,6 +1838,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// Prefer the decoder's own self-reported engine string; fall back to the
 		// mark name, which encodes worker-vs-main-thread and the decoder family.
 		let engine = currentLoadDecodeInfo?.engine || '';
+		if (PerfTrace.totalMatching(/^decode-tiff-ranges$/) > 0) {
+			engine = engine ? `${engine}, includes range reads` : 'includes range reads';
+		}
 		if (!engine && mark) {
 			const inner = mark.match(/^decode-(?:worker|local)\((.*)\)$/);
 			if (inner) { engine = `${inner[1]} (${mark.startsWith('decode-worker') ? 'worker' : 'main'})`; }
@@ -1845,17 +1848,21 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			else if (mark.startsWith('decode-wasm')) { engine = `wasm (${mark.endsWith('-local') ? 'main' : 'worker'})`; }
 			else if (mark.startsWith('decode-geotiff')) { engine = `geotiff.js (${mark.endsWith('-worker') ? 'worker' : 'main'})`; }
 		}
+		const planesMs = PerfTrace.totalMatching(/^projection-planes$/);
+		const projectMs = PerfTrace.totalMatching(/^projection$/);
 		const statsMs = PerfTrace.totalMatching(STATS_MARK);
 		const shuffleMs = PerfTrace.totalMatching(SHUFFLE_MARK);
 		const renderMs = PerfTrace.totalMatching(RENDER_MARK);
 		// Whatever the named phases did not account for: settings round-trip,
 		// layer sync, DOM finalize, and any un-instrumented work in between.
-		const otherMs = Math.max(0, Number(webviewMs) - moduleMs - fetchMs - decodeMs - statsMs - shuffleMs - renderMs);
+		const otherMs = Math.max(0, Number(webviewMs) - moduleMs - fetchMs - decodeMs - planesMs - projectMs - statsMs - shuffleMs - renderMs);
 
 		const parts = [];
 		if (fetchMs > 0) { parts.push(`read ${fetchMs.toFixed(0)}ms`); }
 		if (decodeMs > 0) { parts.push(`decode ${decodeMs.toFixed(0)}ms${engine ? ` [${engine}]` : ''}`); }
 		if (moduleMs >= 1) { parts.push(`modules ${moduleMs.toFixed(0)}ms`); }
+		if (planesMs >= 1) { parts.push(`planes ${planesMs.toFixed(0)}ms`); }
+		if (projectMs >= 1) { parts.push(`project ${projectMs.toFixed(0)}ms`); }
 		if (statsMs > 0) { parts.push(`stats ${statsMs.toFixed(0)}ms`); }
 		if (shuffleMs > 0) { parts.push(`reshape ${shuffleMs.toFixed(0)}ms`); }
 		if (renderMs > 0) { parts.push(`render ${renderMs.toFixed(0)}ms`); }
@@ -1992,6 +1999,13 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			logToOutput(summary);
 			logVisible();
 		}
+	}
+
+	function logCompletedLoad(): void {
+		if (initialLoadStartTime <= 0) { return; }
+		const webviewMs = (performance.now() - initialLoadStartTime).toFixed(2);
+		logLoadPerformance(currentLoadFormat, webviewMs, extensionLoadStartTime ? Date.now() - extensionLoadStartTime : webviewMs);
+		initialLoadStartTime = 0;
 	}
 
 	function resetVisibleTiming(): void {
@@ -2156,6 +2170,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	let planeBeforeSwitch: Record<string, any> | null = null;
 	let planeLoadInFlight = false;
 	let planeLoadPending = false;
+	function isScientificStep(processor: unknown): boolean {
+		return planeLoadInFlight && (processor === npyProcessor || scientificProcessors.includes(processor));
+	}
 	/** The load in flight reads all planes of an axis. */
 	let projectionLoading = false;
 	/** The same for NetCDF's variable and dimension controls. */
@@ -2993,14 +3010,14 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// canvas when the next samples are ready. A new WebGL context per
 		// slice quickly evicts other visible canvases from the browser.
 		const shown = _outgoingImageElement;
-		const renderer = processor === netcdfProcessor ? netcdfProcessor._webglRenderer
-			: processor === tiffProcessor && !tiffProcessor.isProgressiveRemoteBase ? tiffProcessor._webglRenderer : undefined;
-		if (processor._pendingRenderData && shown instanceof HTMLCanvasElement &&
-			renderer?.canvas === shown && !canvasContextLost(shown) &&
+		const pendingSlice = processor._pendingRenderData && (
+			processor === netcdfProcessor || (processor === tiffProcessor && !tiffProcessor.isProgressiveRemoteBase) ||
+			isScientificStep(processor)
+		);
+		const reusable = (result.renderPlane || pendingSlice) && shown instanceof HTMLCanvasElement &&
+			processor._webglRenderer?.canvas === shown && !canvasContextLost(shown) &&
 			!compositeEnabled && !layerManager.active && shown.parentElement === container &&
-			shown.width === result.canvas.width && shown.height === result.canvas.height) {
-			result.canvas = shown;
-		}
+			shown.width === result.canvas.width && shown.height === result.canvas.height ? shown : undefined;
 		return installImageLoad({
 			isCurrent: generation => generation === navigation.generation,
 			install: loaded => { canvas = loaded.canvas; primaryImageData = loaded.imageData; imageElement = loaded.displayElement || canvas; },
@@ -3009,7 +3026,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				hasLoadedImage = true;
 				if (!result.canvasAlreadyRendered && !(processor._pendingRenderData)) { primaryImageData &&= ON_CANVAS; }
 			},
-		}, processor, result, gen);
+		}, processor, result, gen, reusable);
 	}
 
 	async function handleImageLoad(processor: LoadProcessor & { load(src: string, options?: Record<string, any>): Promise<ImageLoadResult>; _lastDecodeInfo?: typeof currentLoadDecodeInfo }, label: string, src: string, gen = navigation.generation, decodeOptions?: Record<string, any>) {
@@ -3103,9 +3120,25 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				installPyramidSceneIfNeeded();
 				configureTiffMouseReadout();
 			}
-			if (!processor._pendingRenderData) { finalizeImageSetup(); }
+			if (!processor._pendingRenderData) {
+				finalizeImageSetup();
+				// Manual steps and projections can render immediately, without
+				// the settings reply that normally reports the visible frame.
+				if (!axisPlayback.playing) { logCompletedLoad(); }
+			}
 			if (cziScene && !processor._pendingRenderData) { void updatePyramidSceneTiles(); }
-			if (isPlaneNavProcessor(processor)) { onPlaneLoadSettled(); }
+			if (isPlaneNavProcessor(processor)) {
+				if (processor._pendingRenderData) {
+					// A projection may change the sample type. It can be cancelled
+					// while decoding, but once it asks for settings it owns that
+					// reply. Queue the newest selection until those pixels are ready.
+					projectionLoading = false;
+					planeLoadInFlight = true;
+					await navigation.waitUntilReady(gen);
+					if (gen !== navigation.generation) { return; }
+				}
+				onPlaneLoadSettled();
+			}
 			if (processor === netcdfProcessor) {
 				// A slice still waiting for its display settings owns the next
 				// reply. Coalesce slider changes until those pixels are on screen.
@@ -4757,27 +4790,14 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 						// Deferred render is done — clear loading indicators now
 						clearCollectionLoadingState();
 
-						// Log deferred render completion (only if we actually rendered deferred data)
-						if (initialLoadStartTime > 0) {
-							const endTime = performance.now();
-							const webviewTime = (endTime - initialLoadStartTime).toFixed(2);
-							const totalTime = extensionLoadStartTime ? (Date.now() - extensionLoadStartTime) : webviewTime;
-							logLoadPerformance(`${currentLoadFormat}`, webviewTime, totalTime);
-							initialLoadStartTime = 0; // Reset
-						}
+						logCompletedLoad();
 					} else if (pngProcessor.hasLazyNativeReadback()) {
 						if (!pngProcessor.canUseLazyNativeCanvasForSettings(settingsManager.settings)) {
 							await updateImageWithNewSettings();
 						}
 						finalizeImageSetup();
 						clearCollectionLoadingState();
-						if (initialLoadStartTime > 0) {
-							const endTime = performance.now();
-							const webviewTime = (endTime - initialLoadStartTime).toFixed(2);
-							const totalTime = extensionLoadStartTime ? (Date.now() - extensionLoadStartTime) : webviewTime;
-							logLoadPerformance(`${currentLoadFormat}`, webviewTime, totalTime);
-							initialLoadStartTime = 0;
-						}
+						logCompletedLoad();
 					}
 				}
 				// If resource URI changed, reload the entire image.
@@ -6128,7 +6148,13 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			// Beside the page, slice or time controls the setting is about.
 			if (navControls.length && activeProcessor()?.setAutoRange) {
 				displayItems.push(createMenuItem(`${settingsManager.settings.keepPlaneRange ? '✓ ' : ''}Keep Brightness Range Between Planes`, () => {
+					// A fast slice can finish before the host saves the preference.
+					// Start keeping the range of the plane the user clicked on.
+					const keepPlaneRange = !settingsManager.settings.keepPlaneRange;
+					settingsManager.updateSettings({ keepPlaneRange });
+					heldRange.refit();
 					vscode.postMessage({ type: 'executeCommand', command: 'tiffVisualizer.toggleKeepPlaneRange' });
+					if (!keepPlaneRange && hasLoadedImage && !navigation.loading) { void updateImageWithNewSettings(); }
 				}));
 			}
 
@@ -7539,7 +7565,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		reloadPlaneSelection();
 	}
 
-	/** Called when a CZI load settles, to run whatever the user asked for since. */
+	/** Run the newest request when the current plane finishes. */
 	function onPlaneLoadSettled() {
 		planeLoadInFlight = false;
 		projectionLoading = false;
@@ -8350,7 +8376,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		rangeHint.hide();
 		histogramOverlay.highlight?.clear();
 		const gen = planeChange || options.netcdfOptions ? navigation.changePlane() : navigation.openFile(captureCurrentDecodedImage());
-		if (!planeChange) beginSeamlessImageTransition(true);
+		// A plane can replace its canvas too. Capture the live viewport before
+		// removing the old one, so a layout change cannot reset the scroll.
+		beginSeamlessImageTransition(!planeChange);
 		// Known by its old layout until the outgoing image was captured.
 		if (options.rawLayout) {
 			rawFiles.set(resourceUri, options.rawLayout.layout, options.rawLayout.size);
@@ -8420,9 +8448,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// Making first open wait for requestAnimationFrame was particularly costly
 		// in a newly-created VS Code webview, where Chromium may not schedule the
 		// first frame for hundreds of milliseconds.
-		// NetCDF requests are already serialized by reloadNetCdfSelection.
-		// The worker can begin reading the next slice while the badge paints.
-		const shouldYieldForLoadingUi = !netcdfOptions && (_imageTransitionActive || planeChange);
+		// Slider changes are already coalesced by requestPlaneReload and
+		// reloadNetCdfSelection. Let the worker read while the badge paints.
+		const shouldYieldForLoadingUi = !netcdfOptions && !(planeChange && isScientificStep(planeNavProcessor)) &&
+			(_imageTransitionActive || planeChange);
 		if (shouldYieldForLoadingUi) {
 			// The plain timeout races as a fallback because requestAnimationFrame
 			// does not fire while the webview is hidden.

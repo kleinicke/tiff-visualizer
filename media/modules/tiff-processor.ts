@@ -518,11 +518,13 @@ export class TiffProcessor {
 		// Colours of several planes have no palette index of their own.
 		const { rasters: _rasters, exactData: _exactData, paletteIndex: _paletteIndex, ...rest } = decoded;
 		const { bitsPerSample, sampleFormat } = projected.numericDomain;
-		// A maximum or minimum is one of the stored samples, so it keeps their type.
-		const keepsType = projection.method === 'max' || projection.method === 'min';
+		// In a mixed stack, the winning value can need a wider type than the
+		// plane on screen. Never narrow values into the visible plane's buffer.
+		const Carrier = projection.method === 'max' || projection.method === 'min'
+			? pickTiffArrayCtor(sampleFormat, bitsPerSample) : Float32Array;
 		return {
 			...rest, bitsPerSample, sampleFormat,
-			data: keepsType && !(decoded.data instanceof Float32Array) ? new decoded.data.constructor(projected.data) : projected.data,
+			data: Carrier === Float32Array || decoded.data instanceof Float32Array ? projected.data : new Carrier(projected.data),
 			...(projected.exactData ? { exactData: projected.exactData } : {}),
 			min: projected.stats?.min, max: projected.stats?.max,
 			projection, projectionNotice: projected.metadata.notice,
@@ -1908,6 +1910,7 @@ export class TiffProcessor {
 			geoJson: metadata.geoJson,
 			progressiveRemote,
 		};
+		PerfTrace.mark('decode-tiff-ranges');
 		if (this.projection && !remote && !progressiveRemote) {
 			// The stack's axes stand in the description, which a restored tab has not read yet.
 			this.pageCount = tiff.chainLength;
@@ -1919,7 +1922,6 @@ export class TiffProcessor {
 		}
 		signal?.throwIfAborted();
 		result.decodedWith = `${result.decodedWith || 'wasm'}${remote ? ' (HTTP ranges)' : ''}`;
-		PerfTrace.mark('decode-tiff-ranges');
 		return this._installDecoded(result, { engine: result.decodedWith, durationMs: performance.now() - decodeStart }, startTime, () => {
 			this.pageIndex = pageIndex;
 			this.pageCount = tiff.chainLength;

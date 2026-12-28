@@ -1,11 +1,11 @@
 {
   "tiff": {
-    "sources": "5c3fb06b64d14ce0e7f0a08b83fb02a8f5db2fc9236e734c6da8bc58adda1499",
-    "files": "b0c397c482296354e6384d903f9e3df401e4e9c5bd9a12d174ea9d0dc71a0a17"
+    "sources": "59dd19029df571ee25cfe97b30967900d115ad9e92e922918d4ba9fdbdb4b491",
+    "files": "d8f56aa392fb5a52d30e81dabc4655ca39877ab4c9ad4c211575247d62e6d47c"
   },
   "codec": {
-    "sources": "5c3fb06b64d14ce0e7f0a08b83fb02a8f5db2fc9236e734c6da8bc58adda1499",
-    "files": "a05a81e5df89055c7083e5bbce6143eb92634a5e8a83d9c0a726aa86ec8efb7c"
+    "sources": "59dd19029df571ee25cfe97b30967900d115ad9e92e922918d4ba9fdbdb4b491",
+    "files": "a9164ed296b990682f3f6bb17a8e39e468199f459c7bb9fbe6108036e5d86461"
   },
   "jxl": {
     "sources": "c7a22a40862f6b18ba9cf18bb048e2cb681255393dd56602e2f9dc90050a6658",

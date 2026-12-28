@@ -50,6 +50,15 @@ builds charged this to the next phase, usually `read`. Include it when
 comparing the combined read and decode time across such builds. Reads that
 started during module loading only contribute their remaining wait to `read`.
 
+For a TIFF page opened by byte range, `decode` includes the range reads
+that overlap decoding. The engine label says `includes range reads`. Older
+builds charged this time to `other`. Use `visible` to compare them.
+
+For a projection, `planes` covers the time spent obtaining the source
+planes beyond any reads and decodes that the format already times.
+`project` measures combining the samples and producing the result. Earlier
+builds often counted both under `stats`.
+
 The phases are produced by `PerfTrace.mark()` in
 [`media/modules/perf-trace.ts`](../media/modules/perf-trace.ts), which records
 wall-clock since the previous mark and then advances. Marks therefore **partition

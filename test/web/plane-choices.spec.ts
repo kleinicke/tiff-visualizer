@@ -213,6 +213,38 @@ test('the slices of a DICOM series keep the range; another series gets its own',
   fs.rmSync(path.dirname(folder), { recursive: true, force: true });
 });
 
+test('the first NIfTI step keeps the selected range before host confirmation', async ({ page }) => {
+  await open(page, ['brain-phantom.nii.gz', 'rain-lon-by-lat.nc']);
+  const middle = await range(page);
+  await page.evaluate(() => {
+    const post = window.postMessage;
+    window.postMessage = (...args) => {
+      if (args[0]?.reason !== 'browser-keep-plane-range') {
+        Reflect.apply(post, window, args);
+        return;
+      }
+      window.postMessage = post;
+      (window as any).__confirmRange = () => Reflect.apply(post, window, args);
+    };
+  });
+  const clickRange = async (label: string) => {
+    await page.locator('body > canvas:not(.measure-overlay)').first().click({ button: 'right' });
+    await page.getByRole('menuitem', { name: label, exact: true }).click();
+  };
+  await clickRange('Keep Brightness Range Between Planes');
+  await step(page, 10);
+  await expect(normalization(page)).toHaveText(kept(middle));
+  // A late confirmation must leave the new file and its display settings alone.
+  await page.locator('.web-image-tab-select', { hasText: 'rain-lon' }).first().click();
+  await expect(normalization(page)).toHaveText(/^Auto-Norm: /);
+  const january = await range(page);
+  await page.evaluate(() => (window as any).__confirmRange());
+  await step(page, 2);
+  await expect(normalization(page)).toHaveText(kept(january));
+  await clickRange('✓ Keep Brightness Range Between Planes');
+  await expect(normalization(page)).toHaveText(/^Auto-Norm: /);
+});
+
 test('NIfTI slices and NetCDF time steps keep the range', async ({ page }) => {
   await open(page, ['brain-phantom.nii.gz', 'rain-lon-by-lat.nc']);
   await page.locator('body > canvas:not(.measure-overlay)').first().click({ button: 'right' });

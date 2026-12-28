@@ -187,8 +187,8 @@ function testSwitchKeepsOutgoingFrameUntilReplacementIsReady() {
 	const webviewSource = fs.readFileSync(path.join(__dirname, '..', 'media', 'imagePreview.ts'), 'utf8');
 	const cssSource = fs.readFileSync(path.join(__dirname, '..', 'media', 'imagePreview.css'), 'utf8');
 
-	assert.match(webviewSource, /function switchToNewImage[\s\S]*?beginSeamlessImageTransition\(true\)/,
-		'collection switches must start an in-place visual transition');
+	assert.match(webviewSource, /function switchToNewImage[\s\S]*?const planeChange = !!options\.planeChange;[\s\S]*?beginSeamlessImageTransition\(!planeChange\)/,
+		'file and plane switches must keep the outgoing frame, with the collection indicator only on file switches');
 	assert.match(webviewSource, /function navigateTiffToPage[\s\S]*?beginSeamlessImageTransition\(false\)/,
 		'multi-page TIFF navigation must keep the outgoing page visible while decoding');
 	assert.match(webviewSource, /_outgoingImageElement\.replaceWith\(nextImageElement\)/,

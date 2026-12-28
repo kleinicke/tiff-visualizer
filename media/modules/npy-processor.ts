@@ -1,3 +1,4 @@
+import type { ImageLoadResult } from './image-load.js';
 import { projectableAxes, projectPlanes } from './plane-projection.js';
 import { sampleText } from './number-text.js';
 import { imageRaster, retainedBytes, type ActiveImage, type DecodedSnapshot } from './active-image.js';
@@ -430,7 +431,7 @@ export class NpyProcessor {
         return parsed;
     }
 
-    async load(src: string, decodeOptions: Record<string, any> = {}) {
+    async load(src: string, decodeOptions: Record<string, any> = {}): Promise<ImageLoadResult> {
         const loadSignal = this.loadSignal;
         this._cachedStats = undefined;
         this._cachedStatsRgb24Mode = false;
@@ -479,10 +480,14 @@ export class NpyProcessor {
             return { canvas, imageData: placeholderImageData };
         }
 
-        // Non-initial loads - render immediately
-        const imageData = this._toImageDataFloat(data, width, height);
-        this.vscode.postMessage({ type: 'refresh-status' });
-        return { canvas, imageData };
+        return {
+            canvas, imageData: null,
+            renderPlane: (targetCanvas?: HTMLCanvasElement) => {
+                const imageData = this._toImageDataFloat(data, width, height, { targetCanvas });
+                this.vscode.postMessage({ type: 'refresh-status' });
+                return { imageData, usedWebGL: this._lastRenderUsedWebGL };
+            },
+        };
     }
 
     _toImageDataFloat(data: Float32Array | Uint8Array | Uint16Array, width: number, height: number, renderOptions: DeferredRenderOptions = {}): ImageData {

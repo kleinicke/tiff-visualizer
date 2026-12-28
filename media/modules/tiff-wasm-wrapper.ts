@@ -26,6 +26,7 @@ import initTiffWasm, {
     remote_tiff_header, remote_tiff_ifd, remote_tiff_index_values, remote_tiff_page_directory, remote_tiff_page_head, remote_tiff_metadata_file,
     remote_tiff_stack_planes, remote_tiff_stack_planes_held,
     compute_image_stats_f32, compute_image_stats_u8, compute_image_stats_u16,
+    projection_extrema_f32, projection_extrema_f64, projection_sum_f32, projection_sum_f64, projection_finish_f64,
     build_histogram_fast, auto_threshold_bin_fast, global_threshold_mask_fast,
     local_threshold_mask_fast, local_auto_threshold_mask_fast, compute_stability_curve_fast,
     tiff_float_strip_plan, tiff_float_strip_plan_page, tiff_strip_metadata, tiff_strip_metadata_page, swap_sample_bytes,
@@ -64,7 +65,11 @@ async function initWasm(): Promise<any> {
 					initInput = await response.arrayBuffer();
 				}
 			}
-			await initTiffWasm(initInput ? { module_or_path: initInput } : undefined);
+			const core = await initTiffWasm(initInput ? { module_or_path: initInput } : undefined);
+			// A cached core can predate the optional projection functions.
+			// Check the instance, since the JS glue always has the wrappers.
+			const projection = { projection_extrema_f32, projection_extrema_f64, projection_sum_f32, projection_sum_f64, projection_finish_f64 };
+			const hasProjection = Object.keys(projection).every(name => typeof core[name] === 'function');
             // These decode_*_fast entries back the main-thread decode path
             // in `main-thread-decode.ts`, taken when the decode worker is
             // unavailable. They share this one cached module instance rather
@@ -80,6 +85,7 @@ async function initWasm(): Promise<any> {
                 decode_sgi_fast, decode_pfm_display_fast, decode_ppm_display_fast, decode_npy_display_fast, decode_numpy_selected, VolumeDataset, decode_fits_plane, gunzip,
 				decode_netcdf_fast, decode_dicom_fast, dicom_tags, dicom_tag_value, decode_czi_fast, decode_nd2_fast, decode_lif_fast, decode_sdt_fast, SdtViews,
                 compute_image_stats_f32, compute_image_stats_u8, compute_image_stats_u16, scalarRange,
+                ...(hasProjection ? projection : undefined),
                 label_components_fast, fill_mask_holes_fast, distance_transform_fast, gaussian_blur_fast, subtract_background_fast,
                 build_histogram_fast, auto_threshold_bin_fast, global_threshold_mask_fast,
                 local_threshold_mask_fast, local_auto_threshold_mask_fast, compute_stability_curve_fast,
