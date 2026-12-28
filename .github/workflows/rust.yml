@@ -34,7 +34,7 @@ jobs:
     # All features together can hide a missing dependency on another format.
     - name: Check depth formats and embedded codecs independently
       run: |
-        cargo check --locked -p scientific-image-decoders --all-targets --no-default-features --features tiff,exr,png,pfm,netpbm,codec-webp
+        cargo check --locked -p scientific-image-decoders --all-targets --no-default-features --features tiff,exr-depth,png,pfm,netpbm,codec-webp,codec-lzma,codec-lerc
         cargo check --locked -p scientific-image-decoders --all-targets --no-default-features --features tiff,codec-lzma,codec-jpegxr
         cargo check --locked -p scientific-image-decoders --all-targets --no-default-features --features czi,codec-jpegxr
         cargo check --locked -p scientific-image-decoders --all-targets --features heavy-codecs

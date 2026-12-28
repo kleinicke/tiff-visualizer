@@ -33,18 +33,29 @@ fn token<'a>(data: &'a [u8], offset: &mut usize) -> &'a [u8] {
     &data[start..*offset]
 }
 
-struct Header {
-    width: usize,
-    height: usize,
-    channels: usize,
-    half: bool,
-    scale: f64,
-    row_bytes: usize,
-    /// Where the raster starts.
-    at: usize,
+/// Layout of a PFM, PHM, PF4 or PH4 raster in the file, bottom row first.
+#[derive(Debug)]
+pub struct PfmHeader {
+    pub width: usize,
+    pub height: usize,
+    pub channels: usize,
+    /// Half-precision samples (otherwise single precision).
+    pub half: bool,
+    /// Negative for little-endian samples. The decoder leaves the magnitude unapplied.
+    pub scale: f64,
+    pub row_bytes: usize,
+    /// Offset of the first sample.
+    pub data_offset: usize,
 }
 
-fn read_header(data: &[u8]) -> Result<Header, DecodeError> {
+/// Read a PFM header without decoding or allocating the raster. A caller
+/// passing only a prefix must check the raster extent against the full file
+/// and retry with more data if the header reaches the end of the prefix.
+///
+/// # Errors
+///
+/// An invalid format, dimension, scale or raster size.
+pub fn parse_pfm_header(data: &[u8]) -> Result<PfmHeader, DecodeError> {
     let mut offset = 0usize;
     let (channels, half) = match token(data, &mut offset) {
         b"PF" => (3, false),
@@ -85,14 +96,14 @@ fn read_header(data: &[u8]) -> Result<Header, DecodeError> {
         .checked_mul(height)
         .filter(|&n| n <= isize::MAX as usize / 2)
         .ok_or_else(invalid_dimensions)?;
-    Ok(Header {
+    Ok(PfmHeader {
         width,
         height,
         channels,
         half,
         scale,
         row_bytes,
-        at: raster_start(data, offset, raster_bytes),
+        data_offset: raster_start(data, offset, raster_bytes),
     })
 }
 
@@ -124,11 +135,11 @@ pub(crate) fn decode_pfm_impl(
     top_down: bool,
     compute_stats: bool,
 ) -> Result<DecodedArray, DecodeError> {
-    let header = read_header(data)?;
+    let header = parse_pfm_header(data)?;
     let (width, height, channels) = (header.width, header.height, header.channels);
     let little_endian = header.scale < 0.0;
     let row_samples = width * channels;
-    let raster = &data[header.at..];
+    let raster = &data[header.data_offset..];
     let rows = Rows::in_file(
         raster.len(),
         header.row_bytes,

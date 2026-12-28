@@ -23,7 +23,7 @@ pub(crate) fn zip_f32_plan_labelled(
     group: u32,
     label: &str,
 ) -> Result<Option<crate::ExrZipPlan>, DecodeError> {
-    plan_blocks(&ExrFile::open(data)?, data, group, label)
+    plan_blocks(&ExrFile::open(data)?, data, Channels::Display(group, label))
 }
 
 /// Like [`crate::exr_zip_f32_plan_channels`], for a file held by the caller.
@@ -36,10 +36,34 @@ pub fn exr_zip_plan_from<S: crate::ImageBytes + ?Sized>(
     group: u32,
     label: &str,
 ) -> Result<Option<crate::ExrZipPlan>, DecodeError> {
+    plan_from(data, Channels::Display(group, label))
+}
+
+/// A block plan selecting the same channels as [`decode_exr_depth_fast`].
+/// A file with missing blocks has no plan.
+///
+/// # Errors
+///
+/// As for [`crate::exr_zip_f32_plan_channels`].
+#[cfg(feature = "exr-depth")]
+pub fn exr_depth_plan_from<S: crate::ImageBytes + ?Sized>(
+    data: &S,
+) -> Result<Option<crate::ExrZipPlan>, DecodeError> {
+    plan_from(data, Channels::Depth)
+}
+
+fn plan_from<S: crate::ImageBytes + ?Sized>(
+    data: &S,
+    channels: Channels<'_>,
+) -> Result<Option<crate::ExrZipPlan>, DecodeError> {
+    let full = || {
+        let bytes = data.read(0, data.len());
+        plan_blocks(&ExrFile::open(&bytes)?, bytes.as_ref(), channels)
+    };
     // On small tiled images a single short copy costs less than asking
     // the host for each tile header separately.
     if data.len() <= 256 * 1024 {
-        return zip_f32_plan_labelled(&data.read(0, data.len()), group, label);
+        return full();
     }
     // Headers and offset tables normally fit in the first read. A large
     // attribute or table needs a longer prefix. Leave truncated files to
@@ -51,24 +75,22 @@ pub fn exr_zip_plan_from<S: crate::ImageBytes + ?Sized>(
         let prefix = data.read(0, limit);
         if let Ok(file) = ExrFile::open(&prefix) {
             if file.has_tables() {
-                return plan_blocks(&file, data, group, label);
+                return plan_blocks(&file, data, channels);
             }
         }
     }
-    zip_f32_plan_labelled(&data.read(0, data.len()), group, label)
+    full()
 }
 
 fn plan_blocks<S: crate::ImageBytes + ?Sized>(
     file: &ExrFile<'_>,
     data: &S,
-    group: u32,
-    label: &str,
+    channels: Channels<'_>,
 ) -> Result<Option<crate::ExrZipPlan>, DecodeError> {
     use exr::meta::attribute::SampleType;
     let headers = file.shown_parts()?;
     // The same part and channels, in the same order, as `decode_exr_impl` shows.
-    let Some((index, selection, metadata_json)) = exr_choose_part_group(&headers, group, label)
-    else {
+    let Some((index, selection, metadata_json)) = channels.choose(&headers) else {
         return Ok(None);
     };
     let part = &file.parts[index];
@@ -492,14 +514,34 @@ pub(crate) fn decode_exr_labelled(
     group: u32,
     label: &str,
 ) -> Result<ExrResult, DecodeError> {
+    decode_selected(data, planar, Channels::Display(group, label))
+}
+
+/// Read the depth plane of a render, even when it sits beside RGB or
+/// in another part. Without a named depth channel, return the same
+/// channels as [`crate::decode_exr_fast`].
+///
+/// # Errors
+///
+/// As for [`crate::decode_exr_fast`]. Also rejects a partial plane:
+/// missing samples must not become measurements in a point cloud.
+#[cfg(feature = "exr-depth")]
+pub fn decode_exr_depth_fast(data: &[u8]) -> Result<ExrResult, DecodeError> {
+    decode_selected(data, false, Channels::Depth)
+}
+
+fn decode_selected(
+    data: &[u8],
+    planar: bool,
+    mode: Channels<'_>,
+) -> Result<ExrResult, DecodeError> {
     use crate::formats::exr_subsampled::{luminance_chroma_to_rgb, luminance_weights, upsample};
     use exr::meta::attribute::SampleType;
 
     let start_time = crate::time::now_ms();
     let file = ExrFile::open(data)?;
     let headers = file.shown_parts()?;
-    let Some((index, selection, metadata_json)) = exr_choose_part_group(&headers, group, label)
-    else {
+    let Some((index, selection, metadata_json)) = mode.choose(&headers) else {
         return Err(DecodeError::new("EXR has no displayable channels"));
     };
     let part = &file.parts[index];
@@ -517,6 +559,10 @@ pub(crate) fn decode_exr_labelled(
         wanted[index] = true;
     }
     let (mut decoded, incomplete) = file.decode_channels(index, &wanted)?;
+    #[cfg(feature = "exr-depth")]
+    if matches!(mode, Channels::Depth) && incomplete.is_some() {
+        return Err(DecodeError::new("Incomplete EXR depth plane"));
+    }
     let read_time = crate::time::now_ms() - start_time;
     let pack_start = crate::time::now_ms();
     let mut take = |index: usize| {
@@ -1201,6 +1247,83 @@ fn exr_part_name(header: &exr::meta::header::Header, index: usize) -> String {
         .layer_name
         .as_ref()
         .map_or_else(|| format!("part {index}"), ToString::to_string)
+}
+
+/// A display label may itself be "depth". Keep selection by purpose
+/// separate from selection by label all the way through block planning.
+#[derive(Clone, Copy)]
+enum Channels<'a> {
+    Display(u32, &'a str),
+    #[cfg(feature = "exr-depth")]
+    Depth,
+}
+
+impl Channels<'_> {
+    fn choose(
+        self,
+        shown: &[(usize, &exr::meta::header::Header)],
+    ) -> Option<(usize, ExrChannelSelection, String)> {
+        match self {
+            Self::Display(group, label) => exr_choose_part_group(shown, group, label),
+            #[cfg(feature = "exr-depth")]
+            Self::Depth => choose_depth(shown),
+        }
+    }
+}
+
+#[cfg(feature = "exr-depth")]
+fn choose_depth(
+    shown: &[(usize, &exr::meta::header::Header)],
+) -> Option<(usize, ExrChannelSelection, String)> {
+    let mut best = None;
+    let mut priority = u8::MAX;
+    for &(part, header) in shown {
+        let part_name = exr_part_name(header, part);
+        for (index, channel) in header.channels.list.iter().enumerate() {
+            let name = channel.name.to_string();
+            let Some(rank) = depth_priority(&name, &part_name) else {
+                continue;
+            };
+            if rank < priority {
+                priority = rank;
+                best = Some((part, index, name, part_name.clone()));
+            }
+        }
+    }
+    let Some((part, index, name, part_name)) = best else {
+        return exr_choose_part_group(shown, 0, "");
+    };
+    let group = ExrChannelGroup {
+        label: name.clone(),
+        selection: ExrChannelSelection {
+            displayed_names: vec![name],
+            source_indices: vec![Some(index)],
+            luminance_chroma: false,
+        },
+    };
+    let metadata = exr_groups_metadata_json(&[&group], 0, (shown.len() > 1).then_some(&part_name));
+    Some((part, group.selection, metadata))
+}
+
+/// Prefer an explicit depth channel, layer or part. A root Z comes
+/// next, then a layer's Z (which could also belong to a normal).
+#[cfg(feature = "exr-depth")]
+fn depth_priority(name: &str, part: &str) -> Option<u8> {
+    let depth =
+        |name: &str| name.eq_ignore_ascii_case("depth") || name.eq_ignore_ascii_case("distance");
+    let base = exr_base_channel_name(name);
+    let layer = exr_layer_prefix(name);
+    if depth(base) {
+        Some(0)
+    } else if !base.eq_ignore_ascii_case("z") {
+        None
+    } else if depth(exr_base_channel_name(layer)) || depth(exr_base_channel_name(part)) {
+        Some(0)
+    } else if layer.is_empty() {
+        Some(1)
+    } else {
+        Some(2)
+    }
 }
 
 /// Every channel group of the parts a viewer can show (with their position in
@@ -1931,8 +2054,25 @@ mod zip_plan_tests {
             assert_eq!(plan.displayed_names, want.displayed_names);
             assert_eq!(plan.all_tags_json, want.all_tags_json);
             assert_eq!(plan.metadata_json, want.metadata_json);
+            #[cfg(feature = "exr-depth")]
+            {
+                source.1.set(0);
+                let depth = exr_depth_plan_from(&source)
+                    .expect("plan")
+                    .expect("eligible");
+                assert!(source.1.get() < source.0.len() / 4);
+                assert_eq!(depth.offsets, want.offsets);
+                assert_eq!(depth.selection, want.selection);
+            }
         }
         source.0.pop();
+        #[cfg(feature = "exr-depth")]
+        {
+            assert!(exr_depth_plan_from(&source)
+                .expect("truncated file")
+                .is_none());
+            assert!(decode_exr_depth_fast(&source.0).is_err());
+        }
         assert!(exr_zip_plan_from(&source, 0, "Z")
             .expect("truncated file")
             .is_none());
@@ -2424,6 +2564,68 @@ mod zip_plan_tests {
     #[ignore = "rewrites test-samples/exr_multipart_aovs.exr"]
     fn write_multipart_fixture() {
         std::fs::write(multipart_path(), multipart_fixture_bytes()).expect("fixture written");
+    }
+
+    #[cfg(feature = "exr-depth")]
+    #[test]
+    fn depth_reads_and_plans_select_the_same_plane() {
+        let k = MULTILAYER
+            .iter()
+            .position(|&n| n == "ViewLayer.Depth.Z")
+            .unwrap();
+        let pixels = FIXTURE_SIZE.0 * FIXTURE_SIZE.1;
+        for (file, label, expected) in [
+            (
+                multilayer_fixture_bytes(),
+                "ViewLayer.Depth.Z",
+                (0..pixels)
+                    .map(|i| fixture_sample(k, i))
+                    .collect::<Vec<_>>(),
+            ),
+            (
+                multipart_fixture_bytes(),
+                "Z",
+                (0..pixels).map(|i| multipart_sample(1, 0, i)).collect(),
+            ),
+        ] {
+            let colour = crate::decode_exr_fast(&file).expect("display");
+            assert_eq!(colour.channels, 4, "depth must not change the default view");
+            let mut depth = crate::decode_exr_depth_fast(&file).expect("depth");
+            assert_eq!(depth.displayed_channels_csv, label);
+            assert_eq!(
+                sample_bits(&depth.take_data_as_f32()),
+                sample_bits(&expected)
+            );
+            let plan = crate::exr_depth_plan_from(file.as_slice())
+                .unwrap()
+                .expect("eligible");
+            assert_eq!(plan.displayed_names, vec![label]);
+            assert_eq!(plan.metadata_json, depth.metadata_json);
+            assert_eq!(plan.offsets.len(), 1);
+            let at = plan.offsets[0] as usize;
+            let (block, _, _) = decode_zip_f32_blocks_selected(
+                &file[at..at + plan.counts[0] as usize],
+                &plan.counts,
+                &[plan.height],
+                plan.width,
+                &plan.channel_kinds,
+                &plan.selection,
+            )
+            .unwrap();
+            assert_eq!(sample_bits(&block), sample_bits(&expected));
+        }
+    }
+
+    #[cfg(feature = "exr-depth")]
+    #[test]
+    fn prefer_depth_to_other_z_components() {
+        assert_eq!(depth_priority("World.DISTANCE", ""), Some(0));
+        assert_eq!(depth_priority("Depth", ""), Some(0));
+        assert_eq!(depth_priority("Z", "depth"), Some(0));
+        assert_eq!(depth_priority("layer.depth.z", ""), Some(0));
+        assert_eq!(depth_priority("Z", ""), Some(1));
+        assert_eq!(depth_priority("normal.Z", ""), Some(2));
+        assert_eq!(depth_priority("Zebra", "depth"), None);
     }
 
     /// Every part's groups are listed, and each decodes to exactly its own

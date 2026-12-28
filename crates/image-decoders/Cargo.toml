@@ -110,6 +110,8 @@ zarr = ["codec-hdf5", "npy"]
 
 tiff = ["demosaic", "dep:fdeflate", "dep:tiff", "dep:ruzstd", "dep:zrip-decode", "dep:weezl", "dep:flate2", "dep:zune-inflate", "dep:zune-jpeg", "dep:hayro-ccitt", "dep:png"]
 exr = ["dep:exr", "dep:fdeflate", "dep:ruzstd", "dep:zune-inflate"]
+# The 3D viewer selects a depth plane even beside display channels.
+exr-depth = ["exr"]
 png = ["dep:png"]
 hdr = []
 # Standalone `.jxr`/`.wdp`/`.hdp` files. The decoder itself is `codec-jpegxr`,
