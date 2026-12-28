@@ -2989,6 +2989,18 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	}
 
 	async function installLoadedImage(processor: LoadProcessor, result: ImageLoadResult, gen: number): Promise<boolean> {
+		// For another slice on the same renderer, draw into its current
+		// canvas when the next samples are ready. A new WebGL context per
+		// slice quickly evicts other visible canvases from the browser.
+		const shown = _outgoingImageElement;
+		const renderer = processor === netcdfProcessor ? netcdfProcessor._webglRenderer
+			: processor === tiffProcessor && !tiffProcessor.isProgressiveRemoteBase ? tiffProcessor._webglRenderer : undefined;
+		if (processor._pendingRenderData && shown instanceof HTMLCanvasElement &&
+			renderer?.canvas === shown && !canvasContextLost(shown) &&
+			!compositeEnabled && !layerManager.active && shown.parentElement === container &&
+			shown.width === result.canvas.width && shown.height === result.canvas.height) {
+			result.canvas = shown;
+		}
 		return installImageLoad({
 			isCurrent: generation => generation === navigation.generation,
 			install: loaded => { canvas = loaded.canvas; primaryImageData = loaded.imageData; imageElement = loaded.displayElement || canvas; },
@@ -3093,22 +3105,23 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			}
 			if (!processor._pendingRenderData) { finalizeImageSetup(); }
 			if (cziScene && !processor._pendingRenderData) { void updatePyramidSceneTiles(); }
-			// Start the trailing decode only after this canvas has been installed.
-			// The next load yields to paint and keeps this frame visible while busy.
 			if (isPlaneNavProcessor(processor)) { onPlaneLoadSettled(); }
-			if (processor === netcdfProcessor) { onNetCdfLoadSettled(); }
+			if (processor === netcdfProcessor) {
+				// A slice still waiting for its display settings owns the next
+				// reply. Coalesce slider changes until those pixels are on screen.
+				await navigation.waitUntilReady(gen);
+				if (gen === navigation.generation) { onNetCdfLoadSettled(); }
+			}
 		} catch (error) {
 			if (gen !== navigation.generation) { return; }
-			if (processor === netcdfProcessor) {
-				navOverlay?.classList.remove('dataset-overlay--loading');
-				onNetCdfLoadSettled();
-			}
+			if (processor === netcdfProcessor) { navOverlay?.classList.remove('dataset-overlay--loading'); }
 			if (isPlaneNavProcessor(processor)) {
 				navOverlay?.classList.remove('dataset-overlay--loading');
 				onPlaneLoadSettled();
 			}
 			console.error(`Error handling ${label}:`, error);
 			onImageError(`Failed to load ${label}: ${error instanceof Error ? error.message : String(error)}`);
+			if (processor === netcdfProcessor) { onNetCdfLoadSettled(); }
 		}
 	}
 
@@ -7341,7 +7354,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 	const axisPlayback = new AxisPlayback({
 		axis: key => navOverlay?.style.display === 'none' ? undefined : navigationModel.controls.find(control => control.key === key),
-		loading: () => !!navOverlay?.classList.contains('dataset-overlay--loading'),
+		loading: () => navigation.loading || !!navOverlay?.classList.contains('dataset-overlay--loading'),
 		changed: showPlayback,
 	});
 
@@ -7553,6 +7566,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		if (!src || !resourceUri) { return; }
 		navOverlay?.classList.add('dataset-overlay--loading');
 		extensionLoadStartTime = 0;
+		// Keep the worker and the renderer for this source, but request the
+		// same settings and format update as when opening a different variable.
+		netcdfProcessor.resetForNewFile();
 		switchToNewImage(src, resourceUri, { formatHint: settingsManager.settings.formatHint, netcdfOptions: { ...netcdfSelection, indices: { ...netcdfSelection.indices } } });
 	}
 
@@ -8333,7 +8349,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		PerfTrace.begin(planeChange ? `plane ${switchName}` : `switch ${switchName}`);
 		rangeHint.hide();
 		histogramOverlay.highlight?.clear();
-		const gen = planeChange ? navigation.changePlane() : navigation.openFile(options.netcdfOptions ? null : captureCurrentDecodedImage());
+		const gen = planeChange || options.netcdfOptions ? navigation.changePlane() : navigation.openFile(captureCurrentDecodedImage());
 		if (!planeChange) beginSeamlessImageTransition(true);
 		// Known by its old layout until the outgoing image was captured.
 		if (options.rawLayout) {
@@ -8404,7 +8420,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// Making first open wait for requestAnimationFrame was particularly costly
 		// in a newly-created VS Code webview, where Chromium may not schedule the
 		// first frame for hundreds of milliseconds.
-		const shouldYieldForLoadingUi = _imageTransitionActive || planeChange;
+		// NetCDF requests are already serialized by reloadNetCdfSelection.
+		// The worker can begin reading the next slice while the badge paints.
+		const shouldYieldForLoadingUi = !netcdfOptions && (_imageTransitionActive || planeChange);
 		if (shouldYieldForLoadingUi) {
 			// The plain timeout races as a fallback because requestAnimationFrame
 			// does not fire while the webview is hidden.

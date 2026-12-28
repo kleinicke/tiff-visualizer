@@ -103,3 +103,73 @@ for (const name of ['synthetic-stack-nc4.nc', 'synthetic-cube.fits', 'synthetic-
     expect(problems).toEqual([]);
   });
 }
+
+for (const mode of ['playback', 'scrubbing']) {
+  test(`${mode} waits for NetCDF settings before decoding another slice`, async ({ page }) => {
+    const name = 'synthetic-stack-nc4.nc';
+    const problems = await open(page, name, readFileSync(join(__dirname, '../../test-samples/scientific', name)));
+    const sample = () => automation(page, 'pixel', { x: 1, y: 1 }).then(result => result.values[0]);
+    const before = await sample();
+    const time = row(page, 'time');
+
+    // Keep the host reply in flight for four frame intervals. The slider can
+    // show a new request, but the next decode must wait for the pending one.
+    const held = await page.evaluate(play => new Promise<number>(resolve => {
+      const post = window.postMessage;
+      const replies: unknown[] = [];
+      const toggle = () => document.querySelector<HTMLButtonElement>('[data-axis="time"] .dataset-axis-play')!.click();
+      const seek = (value: string) => {
+        const input = document.querySelector<HTMLInputElement>('[data-axis="time"] input[type=range]')!;
+        input.value = value;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      };
+      window.postMessage = (...args) => {
+        const message = args[0];
+        if (message?.type !== 'updateSettings' || !message.isInitialRender) {
+          Reflect.apply(post, window, args);
+          return;
+        }
+        replies.push(message);
+        if (replies.length !== 1) return;
+        if (!play) setTimeout(() => { seek('2'); seek('3'); }, 0);
+        setTimeout(() => {
+          window.postMessage = post;
+          if (play) toggle();
+          for (const reply of replies) window.postMessage(reply, location.origin);
+          resolve(replies.length);
+        }, 450);
+      };
+      if (play) toggle();
+      else seek('1');
+    }), mode === 'playback');
+    expect(held).toBe(1);
+    const target = mode === 'playback' ? 1 : 3;
+    await expect(time.getByRole('button', { name: /^Play/ })).toBeVisible();
+    await expect.poll(sample).toBe(before + 1000 * target);
+    expect(await position(page, 'time')).toBe(target);
+    await time.getByRole('button', { name: /^Play/ }).click();
+    await expect.poll(() => position(page, 'time')).not.toBe(target);
+    await time.getByRole('button', { name: /^Pause/ }).click();
+    expect(problems).toEqual([]);
+  });
+}
+
+for (const name of ['synthetic-stack-nc4.nc', '../lzma_i32_pages.tif']) {
+  test(`${name.replace('../', '')} keeps the GPU canvas across same-size slices`, async ({ page }) => {
+    const problems = await open(page, name.replace('../', ''), readFileSync(join(__dirname, '../../test-samples/scientific', name)));
+    const main = page.locator('body > canvas:not(.measure-overlay)').first();
+    const first = await main.elementHandle();
+    const gpu = await first!.evaluate(element => !!(element as HTMLCanvasElement).getContext('webgl2'));
+    const slider = page.locator('.dataset-overlay .dataset-axis input[type=range]').first();
+    const at = () => automation(page, 'pixel', { x: 1, y: 1 }).then(result => result.values[0]);
+    const initial = await at();
+    for (const step of [1, 0, 1, 0]) {
+      await slider.fill(String(step));
+      if (step === 0) await expect.poll(at).toBe(initial);
+      else await expect.poll(at).not.toBe(initial);
+      await expect(page.locator('.dataset-overlay')).not.toHaveClass(/dataset-overlay--loading/);
+      if (gpu) expect(await first!.evaluate(element => element.isConnected)).toBe(true);
+    }
+    expect(problems).toEqual([]);
+  });
+}

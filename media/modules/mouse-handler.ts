@@ -164,10 +164,12 @@ export class MouseHandler {
 	}
 
 
-	/**
-	 * Add mouse listeners to an element
-	 */
+	/** Page and slice changes can keep the same canvas for many frames. */
+	private readonly listening = new WeakSet<HTMLElement>();
+
 	addMouseListeners(element: HTMLElement) {
+		if (this.listening.has(element)) { return; }
+		this.listening.add(element);
 		element.addEventListener('mouseenter', (e) => this._handleMouseEnter(e));
 		element.addEventListener('mousemove', (e) => this._handleMouseMove(e));
 		element.addEventListener('mouseleave', (e) => this._handleMouseLeave(e));
