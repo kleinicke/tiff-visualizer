@@ -13,6 +13,49 @@ Machine caveat: M1 Pro, 16 GB, heavy swap, and background load averages of
 end-to-end times. Long single-window runs get throttled (see the practical
 notes); compare batched runs only.
 
+## Reading TIFF LZW codes in groups, 28 December 2026
+
+A single 64-bit load covers four 9–12 bit codes at any bit offset. If
+they are four literals and the dictionary has room before the next width
+change, emit the bytes and their dictionary positions together. Otherwise,
+consume the codes individually from that word. A Clear discards the
+lookahead, and short tails must have enough bits for the next code before
+padding. Keeping the dictionary indexed by output position mattered. A
+variant that treated literals and strings alike improved some photos but
+regressed random inputs by up to 45%.
+
+Compared with `0c548e1e` on an M1 Pro. `ITER=14 node
+scripts/benchmark-tiff-ranges.mjs <old-media-wasm> <files...>` alternates
+builds within one process, verifies equal raw output, and discards the
+first pair. The warm median for a single decoder fell 7–20% across 11
+LZW files in the TIFF codec matrix. The VS Code column measures time to
+visible pixels with normal worker selection, 20 warm opens per build
+across eight sessions in 1.151.
+
+| TIFF | Range decode (ms) | VS Code visible (ms) |
+| --- | ---: | ---: |
+| Depth float32, predictor 1, 64 rows | 190.4 → 172.0 | 293.5 → 271.5 |
+| Depth float32, predictor 3, 16 rows | 145.5 → 129.5 | 280.5 → 262.5 |
+| Depth float32, predictor 3, 256 px tiles | 163.3 → 145.6 | 271.5 → 266 |
+| FFmpeg RGB24 | 128.4 → 102.6 | 302.5 → 290 |
+| RGB8, predictor 2, 32 rows | 34.7 → 32.3 | 165 → 160.5 |
+
+The single-worker FFmpeg file also improved in the other hosts. FFmpeg
+RGB24 went from 248 to 229 ms on the website and 418 to 392 ms with the
+JetBrains Java host in Chromium, 16 warm opens per build.
+For smaller photos that use eight workers, a repeat with 80 warm opens
+per build found little visible change. Grayscale stayed at 84 ms on the
+website and went from 201 to 200 ms on the Java host. RGB with predictor
+2 went from 95.5 to 98 ms on the website and 213 to 210 ms on the Java host.
+The uncompressed control was 175 → 179 ms in VS Code. Cold startup
+varied too much to draw a conclusion.
+
+Cross-checks included exact output against libtiff or the input arrays
+for 26 TIFFs (692,914,176 bytes), width changes and Clears at every bit
+offset against weezl, malformed streams, and a synthetic six-plane CZI
+built from 12 LZW blocks. Both whole and ranged CZI reads preserved all
+3,145,728 sample values. The TIFF WASM binary grew by 328 bytes.
+
 ## Streaming PackBits and releasing the source, 28 December 2026
 
 A full file in memory still uses one PackBits decoder. While a large file
