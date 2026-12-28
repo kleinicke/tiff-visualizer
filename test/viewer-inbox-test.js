@@ -99,4 +99,38 @@ const chunk = (token, offset, length) => ({ type: 'sourceChunk', token, offset, 
 	assert.match(head.slice(0, inbox), /<script nonce="\$\{nonce\}">\$\{$/, 'the inbox script carries the page nonce');
 }
 
-console.log('viewer inbox: early messages kept in order, chunks claimed once, nothing kept after takeover');
+// Run the actual inline reader, feeding some bytes before it runs and
+// the rest after startup. Both deliveries use the same stream.
+async function checkBootstrap() {
+	const source = fs.readFileSync(path.join(__dirname, '..', 'src/imagePreview/imagePreview.ts'), 'utf8');
+	const reader = source.slice(source.indexOf('const createStream ='), source.indexOf('const imageBufferPromise ='));
+	const start = new Function('window', 'inbox', 'pushedBytes', 'pushToken', 'hostPushes', 'streamBytes',
+		reader.replace('${RAW_PREVIEW_MIN_BYTES}', '0') + '\nreturn { stream: imageStream, result: readPushed(imageStream) };');
+	const open = (size, ...early) => {
+		const { win, post } = page();
+		new Function('window', VIEWER_INBOX_SCRIPT)(win);
+		for (const message of early) post(message);
+		return { post, ...start(win, win[VIEWER_INBOX_GLOBAL], size, 'page', true, size) };
+	};
+	const complete = chunk('page', 0, 7);
+	assert.strictEqual(await open(7, complete).result, complete.bytes.buffer, 'adopt a single complete chunk');
+	const preview = { ...chunk('page', 0, 0), rawPreview: { pixels: Uint8Array.of(7) } };
+	const raw = open(7, preview);
+	assert.strictEqual((await raw.result).byteLength, 0);
+	assert.strictEqual(raw.stream.rawPreview.pixels[0], 7);
+
+	const first = chunk('page', 0, 3);
+	const { stream, result, post } = open(7, first);
+	await stream.whenAvailable(3);
+	assert.strictEqual(stream.received, 3);
+	if (typeof ArrayBuffer.prototype.transfer === 'function') {
+		assert.strictEqual(first.bytes.byteLength, 0, 'release copied bytes before the next piece arrives');
+	}
+	const storage = Uint8Array.of(1, 2, 3, 4, 5);
+	post({ ...chunk('page', 3, 0), bytes: storage.subarray(1) });
+	assert.deepStrictEqual([...new Uint8Array(await result)], [0, 0, 0, 2, 3, 4, 5]);
+	assert.strictEqual(storage.byteLength, 5, 'leave siblings of a slice intact');
+	await assert.rejects(open(7, chunk('page', 0, 0)).result, /invalid.*chunk/i);
+}
+checkBootstrap().then(() => console.log('viewer inbox: early messages claimed once, copied buffers released, original views kept'))
+	.catch(error => { console.error(error); process.exitCode = 1; });

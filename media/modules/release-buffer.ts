@@ -5,7 +5,7 @@
  * are copied, but the heap collects them only later, so for a while the image
  * exists twice - the strip runs of a 144 MB float TIFF on top of the 144 MB
  * result. Detaching the buffer frees it at once. A view of part of a buffer,
- * a shared or already detached buffer, or an engine without
+ * a shared, non-detachable or already detached buffer, or an engine without
  * `ArrayBuffer.prototype.transfer` is left alone.
  */
 export function releaseBuffer(view: ArrayBufferView | null | undefined): void {
@@ -14,5 +14,7 @@ export function releaseBuffer(view: ArrayBufferView | null | undefined): void {
 		|| view.byteOffset !== 0 || view.byteLength !== buffer.byteLength) {
 		return;
 	}
-	buffer.transfer(0);
+	// A fixed buffer (e.g. WebAssembly.Memory) may have a transfer method
+	// that throws. The copy has already succeeded in that case too.
+	try { buffer.transfer(0); } catch { /* Leave collection to the engine. */ }
 }

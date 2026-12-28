@@ -1678,19 +1678,28 @@ export class ImagePreview extends MediaPreview {
 					}
 					// A chunk of a push this page has since replaced.
 					if (chunk.offset !== stream.received) return;
-					if (stream.received + chunk.bytes.byteLength > stream.total) {
+					if (!(chunk.bytes instanceof Uint8Array) || !chunk.bytes.byteLength) {
+						return finish(new Error('invalid source chunk'));
+					}
+					const count = chunk.bytes.byteLength;
+					if (stream.received + count > stream.total) {
 						return finish(new Error('pushed image source is larger than announced'));
 					}
 					// A single complete, independently owned chunk is already the source.
-					if (!bytes && chunk.bytes.byteLength === stream.total && chunk.bytes.byteOffset === 0
+					if (!bytes && count === stream.total && chunk.bytes.byteOffset === 0
 						&& chunk.bytes.buffer.byteLength === stream.total) {
 						bytes = chunk.bytes;
 					} else {
 						bytes ||= new Uint8Array(stream.total);
 						bytes.set(chunk.bytes, chunk.offset);
+						// Only copied, independently owned pieces can be freed.
+						// The first paint can precede garbage collection by seconds.
+						if (!chunk.bytes.byteOffset && count === chunk.bytes.buffer.byteLength) {
+							try { chunk.bytes.buffer.transfer?.(0); } catch { /* Not detachable. */ }
+						}
 					}
 					stream.bytes = bytes;
-					stream.received += chunk.bytes.byteLength;
+					stream.received += count;
 					stream.settle();
 					if (stream.received === bytes.byteLength) finish(null);
 					else { retries = 0; clearTimeout(idle); idle = setTimeout(request, 5000); }
@@ -2079,8 +2088,8 @@ export class ImagePreview extends MediaPreview {
 	private async onSourceRequest(message: { token?: unknown; offset?: unknown; allowPreview?: boolean }): Promise<void> {
 		const token = typeof message.token === 'string' ? message.token : '';
 		const source = this._pushableSources.get(token);
-		const offset = Number(message.offset);
-		if (!source || !Number.isSafeInteger(offset) || offset < 0 || offset > source.size) { return; }
+		const offset = message.offset;
+		if (!source || typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 || offset >= source.size) { return; }
 		const generation = ++this._sourcePushGeneration;
 		const current = () => generation === this._sourcePushGeneration && this.previewState !== PreviewState.Disposed;
 		const allowPreview = message.allowPreview === true && !offset && source.start === 'raw-preview';
@@ -2113,24 +2122,26 @@ export class ImagePreview extends MediaPreview {
 	 */
 	private onSourceRangeRequest(message: { type?: unknown; token?: unknown; id?: unknown; offset?: unknown; length?: unknown }): void {
 		const token = typeof message.token === 'string' ? message.token : '';
-		const id = Number(message.id);
+		const id = message.id;
+		if (typeof id !== 'number' || !Number.isSafeInteger(id)) { return; }
 		if (message.type !== 'sourceRangeRequest') {
 			// Only the push it names; an older request's cancel must not stop a newer one.
 			if (token === this._rangePush.token && id === this._rangePush.id) { this._rangePushGeneration++; }
 			return;
 		}
-		const generation = ++this._rangePushGeneration;
-		this._rangePush = { token, id };
-		const offset = Number(message.offset);
-		const length = Number(message.length);
-		if (!Number.isSafeInteger(id)) { return; }
+		const { offset, length } = message;
 		const source = this._pushableSources.get(token);
 		const webview = this._webviewEditor.webview;
-		if (!source || !Number.isSafeInteger(offset) || !Number.isSafeInteger(length)
+		if (!source || typeof offset !== 'number' || typeof length !== 'number'
+			|| !Number.isSafeInteger(offset) || !Number.isSafeInteger(length)
 			|| offset < 0 || length < 1 || offset + length > source.size) {
-			void webview.postMessage({ type: 'sourceRangeChunk', token, id, offset, error: 'no such source range' });
+			void this.postViewerMessage({ type: 'sourceRangeChunk', token, id, offset: typeof offset === 'number' ? offset : 0,
+				error: 'no such source range' }).then(undefined, () => { /* The page has gone away. */ });
 			return;
 		}
+		// A late request from a replaced page cannot cancel a valid one.
+		const generation = ++this._rangePushGeneration;
+		this._rangePush = { token, id };
 		const current = () => generation === this._rangePushGeneration && this.previewState !== PreviewState.Disposed;
 		void pushSourceRange(webview, source.resource, source.size, token, id, offset, length, current);
 	}

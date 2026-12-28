@@ -552,6 +552,18 @@ async function testRawPreviewHandoff() {
 		await preview.render();
 		await preview.onSourceRequest({ token: png, offset: 0 });
 		assert.strictEqual(pushes.length, 2, 'a late request from a replaced page cannot interrupt the current one');
+		// An invalid or superseded range request must likewise leave
+		// the current range and its cancellation token alone.
+		preview._rangePush = { token: 'active', id: 8 };
+		preview._webviewEditor.webview.postMessage = preview.postViewerMessage;
+		const generation = preview._rangePushGeneration = 9;
+		const active = preview._webviewEditor.webview.html;
+		for (const [token, id, offset] of [[png, 1, 0], [active, null, 0], [active, 'invalid', 0],
+			[active, 1, -1], [active, 1, null], [active, 1, 24_000_000]]) {
+			preview.onSourceRangeRequest({ type: 'sourceRangeRequest', token, id, offset, length: 10 });
+			assert.strictEqual(preview._rangePushGeneration, generation);
+			assert.deepStrictEqual(preview._rangePush, { token: 'active', id: 8 });
+		}
 		const open = preview.getWebviewContents;
 		let release;
 		preview.getWebviewContents = async token => {

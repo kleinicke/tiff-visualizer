@@ -342,6 +342,22 @@ async function main() {
 			assert.equal(offset, start + length);
 			assert.equal(posted.length, 10);
 			assert.ok(maxPending <= 4, 'at most four pieces await delivery');
+			// A refused final post is still a failure, even for a range
+			// shorter than the in-flight window. The viewer must not wait
+			// for its stall timeout.
+			for (const mode of ['dropped', 'rejected', 'replaced']) {
+				let current = true;
+				const messages = [];
+				await pushSourceRange({ postMessage(message) {
+					messages.push(message);
+					if (message.error) return Promise.resolve(true);
+					if (mode === 'replaced') current = false;
+					return mode === 'dropped' ? Promise.resolve(false) : Promise.reject(new Error('closed'));
+				} }, resource, bytes.length, 'range', 7, 0, 10, () => current);
+				assert.equal(messages.length, current ? 2 : 1, mode);
+				if (current) assert.ok(messages[1].error);
+			}
+
 			// A file of another size than the page was offered is not pushed.
 			const changed = recordingWebview();
 			await pushSourceRange(changed, resource, bytes.length + 1, 'range', 5, 0, 10, () => true);
@@ -370,6 +386,33 @@ async function main() {
 				offset += message.bytes.length;
 			}
 			assert.equal(offset, start + tail.length);
+			// VS Code can transfer ownership at post time. Read offsets
+			// must still advance if the sender sees a detached buffer.
+			const transferred = [];
+			await pushSource({ postMessage(message) {
+				transferred.push(structuredClone(message.bytes, { transfer: [message.bytes.buffer] }));
+				return Promise.resolve(true);
+			} }, resource, 'detach', start + tail.length, start, () => transferred.length < 20);
+			assert.deepEqual(Buffer.concat(transferred), Buffer.from(tail));
+
+			// Fail promptly if VS Code refuses a message, without
+			// reporting a late failure to a newer request.
+			for (const mode of ['dropped', 'rejected', 'replaced']) {
+				const messages = [];
+				let current = true;
+				await pushSource({ postMessage(message) {
+					messages.push(message);
+					if (message.error) return Promise.resolve(true);
+					if (mode === 'replaced') current = false;
+					return mode === 'dropped' ? Promise.resolve(false) : Promise.reject(new Error('closed'));
+				} }, resource, mode, start + tail.length, start, () => current);
+				assert.equal(messages.length, current ? 2 : 1);
+				if (current) {
+					assert.match(messages[1].error, /dropped|closed/);
+					assert.equal(messages[1].offset, start);
+				}
+			}
+
 			// Check the first chunk of a sparse file at each cutoff. The size
 			// and extension also govern a resumed read from an arbitrary offset.
 			for (const [suffix, mib, expectedKiB] of [

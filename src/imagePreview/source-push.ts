@@ -103,13 +103,24 @@ export async function pushSource(
 	const png = size >= 8 * MIB && size <= 128 * MIB && /\.a?png$/i.test(resource.fsPath);
 	const chunkBytes = png ? MIB : smallChunks ? MIB / 2 : size >= 96 * MIB ? 2 * MIB : 8 * MIB;
 	let offset = start;
+	let failed = false;
+	// A refused or rejected post would otherwise cost the page its
+	// five-second stall timeout. Only the first failure is current.
+	const report = async (reason: unknown, at: number) => {
+		if (failed || !isCurrent()) { return; }
+		failed = true;
+		const error = (reason instanceof Error ? reason.message : String(reason)) || 'source transfer failed';
+		try {
+			await webview.postMessage({ type: 'sourceChunk', token, offset: at, error });
+		} catch { /* The page can close while the read is in flight. */ }
+	};
 	try {
 		if (!fs) {
 			throw new Error('no filesystem access');
 		}
 		const handle = await fs.promises.open(resource.fsPath, 'r');
 		try {
-			while (offset < size && isCurrent()) {
+			while (offset < size && !failed && isCurrent()) {
 				const bytes = new Uint8Array(Math.min(chunkBytes, size - offset));
 				let filled = 0;
 				while (filled < bytes.length) {
@@ -119,17 +130,21 @@ export async function pushSource(
 					}
 					filled += bytesRead;
 				}
-				if (!isCurrent()) { return; }
-				void webview.postMessage({ type: 'sourceChunk', token, offset, bytes });
-				offset += bytes.length;
+				if (failed || !isCurrent()) { return; }
+				// Do not block subsequent reads on the booting webview. A
+				// transfer of ownership can detach the sender's buffer.
+				const at = offset;
+				const length = bytes.length;
+				void webview.postMessage({ type: 'sourceChunk', token, offset, bytes }).then(posted => {
+					if (!posted) { void report('the viewer dropped a source chunk', at); }
+				}, error => report(error, at));
+				offset += length;
 			}
 		} finally {
 			await handle.close();
 		}
 	} catch (error) {
-		if (isCurrent()) {
-			void webview.postMessage({ type: 'sourceChunk', token, offset, error: error instanceof Error ? error.message : String(error) });
-		}
+		await report(error, offset);
 	}
 }
 
@@ -176,17 +191,22 @@ export async function pushSourceRange(
 				if (inFlight.length >= RANGE_PIECES_IN_FLIGHT && !await inFlight.shift()) {
 					throw new Error('the viewer took no more pieces');
 				}
+				if (!isCurrent()) { return; }
+				const count = bytes.length;
 				inFlight.push(postDetached(webview, { type: 'sourceRangeChunk', token, id, offset: at, bytes }, bytes.buffer));
-				at += bytes.length;
+				at += count;
 			}
 		} finally {
 			await handle.close();
 		}
-		await Promise.all(inFlight);
+		if ((await Promise.all(inFlight)).includes(false)) {
+			throw new Error('the viewer dropped a source range chunk');
+		}
 	} catch (error) {
-		await Promise.all(inFlight);
 		if (isCurrent()) {
-			void webview.postMessage({ type: 'sourceRangeChunk', token, id, offset: at, error: error instanceof Error ? error.message : String(error) });
+			try {
+				await webview.postMessage({ type: 'sourceRangeChunk', token, id, offset: at, error: error instanceof Error ? error.message : String(error) });
+			} catch { /* The page has gone away. */ }
 		}
 	}
 }
