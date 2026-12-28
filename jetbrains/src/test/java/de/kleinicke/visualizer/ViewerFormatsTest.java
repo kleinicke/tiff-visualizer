@@ -15,7 +15,7 @@ public class ViewerFormatsTest {
         }
     }
     @Test public void offersFilesOtherToolsUseOnRequestOnly() {
-        for (String name : new String[]{"brain.nrrd", "RESULTS.MAT", "model.pt", "scan.raw", "dump.bin", "zarr.json", ".zgroup"}) {
+        for (String name : new String[]{"frame.dpt", "SPECTRUM.DPT", "brain.nrrd", "RESULTS.MAT", "model.pt", "scan.raw", "dump.bin", "zarr.json", ".zgroup"}) {
             assertTrue(name, ViewerFormats.offeredFor(name));
             assertNull(name, ViewerFormats.kindForName(name));
         }

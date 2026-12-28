@@ -16,6 +16,10 @@ Open With… → Configure default editor → Scientific Image Visualizer**. Thi
 also updates associations saved under the former `tiffVisualizer.previewEditor.option`
 identifier.
 
+For Sintel depth maps (`.dpt`), NRRD, MATLAB and PyTorch files, right-click the
+file in the Explorer and choose **Visualizer → Open as Image**. These extensions
+are also used by other tools, so your usual editor stays the default.
+
 ## Opening an image from a URL
 
 **Scientific Image Visualizer: Open Image from URL…** takes an `https://`

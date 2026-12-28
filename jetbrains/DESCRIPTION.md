@@ -65,7 +65,7 @@ Supports TIFF/OME-TIFF (including multi-file OME filesets), OpenEXR, NumPy NPY/N
 - **Measurement**: regions of interest with area, perimeter, mean/StdDev/min/max, integrated density, centroid, fitted ellipse, Feret diameters and circularity, in physical units from OME-TIFF or TIFF resolution tags. Line intensity profiles, a magic wand, eighteen auto-threshold methods compared side by side, and particle analysis with watershed splitting. Statistics use the raw sample values and report NaN/Infinity instead of counting them as zero. ROIs save as JSON; ImageJ `.roi` and `RoiSet.zip` can be imported; results export as CSV or `.xlsx`.
 - **Layers**: composite several images, for example to take a difference or apply a mask. Layered documents keep nested groups, visibility and filters; approximated or unsupported operations are reported, not hidden.
 - **Compressed files**: TIFF, EXR, NumPy, NIfTI, FITS, NetCDF, DICOM, MRC, PFM, PPM and XCF files packed with gzip (`.nii.gz`, `.tif.gz`, …) open directly.
-- **Files other tools use too**: NRRD, MATLAB, PyTorch and raw files and Zarr folders open with **Open in Scientific Image Visualizer** in the project view's context menu.
+- **Files other tools use too**: Sintel DPT, NRRD, MATLAB, PyTorch and raw files and Zarr folders open with **Open in Scientific Image Visualizer** in the project view's context menu.
 - **NaN color**: choose how NaN values are displayed.
 - **Export**: save the rendered view as PNG.
 - **Controls**: zoom, size, normalization, gamma and exposure are IDE status bar widgets; other actions are in the viewer's right-click menu.

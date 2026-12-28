@@ -12,6 +12,7 @@ open image.
 
 | Command | ID | Keybinding |
 | --- | --- | --- |
+| Open as Image | `tiffVisualizer.openImageFile` |  |
 | Open Image from URL… | `tiffVisualizer.openImageFromUrl` |  |
 | Clear Downloaded Images… | `tiffVisualizer.clearDownloadedImages` |  |
 | Open Raw Data File… | `tiffVisualizer.openRawFile` |  |

@@ -19,7 +19,7 @@ function onRequest(pkg, image) {
     if (!pattern) throw new Error(`Explorer entry of ${command} not understood`);
     return pattern[1].split('|').filter(Boolean);
   };
-  return [...new Set([...alternatives('tiffVisualizer.addLayer', 'resourceFilename'), ...alternatives('tiffVisualizer.openRawFile', 'resourceExtname')])]
+  return [...new Set([...alternatives('tiffVisualizer.openImageFile', 'resourceExtname'), ...alternatives('tiffVisualizer.openRawFile', 'resourceExtname')])]
     .filter(suffix => !image.includes(suffix)).sort();
 }
 const pkg = JSON.parse(await readFile(path.join(root, '../package.json'), 'utf8'));

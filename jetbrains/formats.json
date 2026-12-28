@@ -23,7 +23,6 @@
     "dib",
     "dicom",
     "dng",
-    "dpt",
     "erf",
     "exr",
     "exr.gz",
@@ -148,6 +147,7 @@
   "onRequest": [
     "bin",
     "dat",
+    "dpt",
     "img",
     "mat",
     "nrrd",

@@ -1243,6 +1243,16 @@ export function registerImagePreviewCommands(
 		logCommand('clearDownloadedImages', 'success', await clearDownloads(context));
 	}));
 
+	// Shared suffixes can belong to text documents. Open them directly when
+	// requested, even when a different image or collection is already active.
+	disposables.push(vscode.commands.registerCommand('tiffVisualizer.openImageFile', async (resource?: vscode.Uri) => {
+		const target = resource ?? (await vscode.window.showOpenDialog({
+			canSelectMany: false,
+			openLabel: 'Open as Image',
+		}))?.[0];
+		if (target) { await vscode.commands.executeCommand('vscode.openWith', target, ImagePreviewManager.viewType); }
+	}));
+
 	disposables.push(vscode.commands.registerCommand('tiffVisualizer.openRawFile', async (resource?: vscode.Uri) => {
 		logCommand('openRawFile', 'start');
 		const target = resource ?? (await vscode.window.showOpenDialog({

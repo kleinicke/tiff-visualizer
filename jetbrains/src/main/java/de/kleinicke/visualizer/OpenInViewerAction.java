@@ -12,7 +12,7 @@ import java.util.Arrays;
 
 /**
  * Opens what the IDE does not open here by itself: a Zarr folder, files whose
- * suffix other tools use too (NRRD, MATLAB, PyTorch) and samples without a header.
+ * suffix other tools use too (DPT, NRRD, MATLAB, PyTorch) and samples without a header.
  */
 public final class OpenInViewerAction extends DumbAwareAction {
     @Override public @NotNull ActionUpdateThread getActionUpdateThread() { return ActionUpdateThread.BGT; }
