@@ -2,8 +2,9 @@
   color-scheme: dark;
   /* Consumed by the shared measurement overlay. The website owns this fixed
      strip; the extension host leaves the variable unset and keeps inset 0. */
-  --measure-scale-bar-bottom-inset: 28px;
-  --context-menu-bottom-inset: 28px;
+  --viewer-bottom-inset: 28px;
+  --measure-scale-bar-bottom-inset: var(--viewer-bottom-inset);
+  --context-menu-bottom-inset: var(--viewer-bottom-inset);
   /* Height of the legal links where they take a line of their own. */
   --web-legal-line: 0px;
   --web-accent: #a7f36b;
@@ -871,8 +872,7 @@ html:has(.web-app.web-has-image.web-image-zoomed) { overflow: auto; }
   /* The controls need the whole width: the legal links get a line above. */
   html:not(.jetbrains-host, .web-compare-pane) {
     --web-legal-line: 27px;
-    --measure-scale-bar-bottom-inset: 55px;
-    --context-menu-bottom-inset: 55px;
+    --viewer-bottom-inset: 55px;
   }
   .web-app.web-has-image .web-bottom-bar { flex-direction: column; }
   .web-app.web-has-image .web-bottom-bar .web-legal-nav {
@@ -933,6 +933,7 @@ html:has(.web-app.web-has-image.web-image-zoomed) { overflow: auto; }
 .jetbrains-host #web-status-options,
 .jetbrains-host #web-status-layers,
 .jetbrains-host .web-status-separator { display: none; }
+.jetbrains-native-status { --viewer-bottom-inset: 0px; }
 .jetbrains-native-status .web-status-bar { display: none !important; }
 .jetbrains-native-status .web-control-popover { bottom: 8px; }
 .jetbrains-host .web-app.web-has-image { padding-top: 0; }

@@ -159,6 +159,17 @@ function cropPlane(source: any, part: { x: number, y: number, width: number }, r
 	return plane;
 }
 
+/** Keep the pool's physical layout and page notes when adapting its samples to the viewer. */
+function fromStripPool({ workers, timings, planes, ...page }: StripParallelResult, streamed: boolean) {
+	return {
+		...page,
+		pageIndex: 0,
+		rasters: planes,
+		decodedWith: `wasm (${workers} ${page.tileLength ? 'tile-row' : 'strip'} workers${streamed ? ', streamed' : ''})`,
+		decodeTimings: timings,
+	};
+}
+
 /** The name a file is referred to by in OME-XML, from its URI. */
 function resourceFileName(uri: string | undefined): string | undefined {
 	const name = String(uri || '').split(/[?#]/)[0].split('/').pop();
@@ -1269,40 +1280,6 @@ export class TiffProcessor {
 				}
 			}
 
-			/** The page record of an image the strip pool decoded. */
-			const fromStripPool = (parallel: StripParallelResult, page: number) => ({
-				pageIndex: page,
-				pageCount: parallel.pageCount,
-				width: parallel.width,
-				height: parallel.height,
-				channels: parallel.channels,
-				bitsPerSample: parallel.bitsPerSample,
-				sampleFormat: parallel.sampleFormat,
-				compression: parallel.compression,
-				predictor: parallel.predictor,
-				photometricInterpretation: parallel.photometricInterpretation,
-				planarConfiguration: parallel.planarConfiguration,
-				// A tiled file decodes a tile ROW per unit, so report
-				// the real layout rather than the unit geometry.
-				rowsPerStrip: parallel.tileLength ? undefined : parallel.rowsPerStrip,
-				stripCount: parallel.tileLength ? undefined : parallel.stripCount,
-				tileWidth: parallel.tileWidth,
-				tileLength: parallel.tileLength,
-				tileCount: parallel.tileCount,
-				directDecode: true,
-				data: parallel.data,
-				...(parallel.exactData ? { exactData: parallel.exactData } : {}),
-				rasters: parallel.planes,
-				min: parallel.min,
-				max: parallel.max,
-				allTagsJson: parallel.allTagsJson,
-				omeXml: parallel.omeXml,
-				geoJson: parallel.geoJson,
-				pageDirectoryJson: parallel.pageDirectoryJson,
-				decodedWith: `wasm (${parallel.workers} ${parallel.tileLength ? 'tile-row' : 'strip'} workers${streamed ? ', streamed' : ''})`,
-				decodeTimings: parallel.timings,
-			});
-
 			// Strip-parallel path: for large, byte-aligned strip/tile TIFFs
 			// (predictor 1/2/3, including separate planes and orientation)
 			// the strips are independently compressed, so a pool of workers can
@@ -1349,7 +1326,7 @@ export class TiffProcessor {
 							decodeInfo = { engine: decoded.decodedWith, durationMs: performance.now() - parallelStart };
 							PerfTrace.mark('decode-wasm-local');
 						} else if (decoded && 'workers' in decoded) {
-							wasmResult = fromStripPool(decoded, 0);
+							wasmResult = fromStripPool(decoded, !!streamed);
 							// localBuffer is cleared after its declaration below.
 							decodeInfo = { engine: wasmResult.decodedWith, durationMs: performance.now() - parallelStart };
 							PerfTrace.mark('decode-wasm-strip-pool');
@@ -2022,7 +1999,7 @@ export class TiffProcessor {
 		try {
 			decoded = await decodeTiffPageStrips(part.bytes.buffer, part.bytes, wasm, 0);
 			if (decoded && 'workers' in decoded) {
-				decoded = { ...decoded, rasters: decoded.planes, decodedWith: `wasm (${decoded.workers} workers)` };
+				decoded = fromStripPool(decoded, false);
 			}
 		} catch (error) {
 			signal?.throwIfAborted();

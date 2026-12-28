@@ -69,11 +69,16 @@ const chunk = (token, offset, length) => ({ type: 'sourceChunk', token, offset, 
 	// The viewer takes everything else, in arrival order, and the inbox stops.
 	const viewerMessages = [];
 	win.addEventListener('message', event => viewerMessages.push(event.data));
+	const original = win[VIEWER_INBOX_GLOBAL];
 	const early = takeViewerInbox(win);
 	assert.deepEqual(early.map(message => message.type === 'sourceChunk' ? `chunk:${message.token}` : message.type),
 		['restoreHistogramState', 'chunk:other', 'updateImageCollectionOverlay'],
 		'the viewer gets every other early message in order, and none from another origin');
 	assert.equal(win[VIEWER_INBOX_GLOBAL], undefined);
+	// The bootstrap can still reference this inbox. Its filter closes
+	// over the source reader, including the whole file and its promise.
+	assert.deepEqual(original.messages, []);
+	assert.deepEqual(original.claimed, []);
 	post({ type: 'setScale', scale: 1 });
 	assert.deepEqual(viewerMessages.map(message => message.type), ['setScale']);
 	assert.deepEqual(takeViewerInbox(win), [], 'taking twice returns nothing');
@@ -110,7 +115,9 @@ async function checkBootstrap() {
 		const { win, post } = page();
 		new Function('window', VIEWER_INBOX_SCRIPT)(win);
 		for (const message of early) post(message);
-		return { post, ...start(win, win[VIEWER_INBOX_GLOBAL], size, 'page', true, size) };
+		const active = start(win, win[VIEWER_INBOX_GLOBAL], size, 'page', true, size);
+		assert.deepEqual(takeViewerInbox(win), []);
+		return { post, ...active };
 	};
 	const complete = chunk('page', 0, 7);
 	assert.strictEqual(await open(7, complete).result, complete.bytes.buffer, 'adopt a single complete chunk');

@@ -2,6 +2,7 @@
 
 import { fetchSource, readParallel, selectedFile, takeSelectedSource } from './selected-file.js';
 import { sharedTiffModule } from './shared-tiff-module.js';
+import type { TiffImageStream } from './tiff-stream-prefix.js';
 
 /**
  * Main-thread client for the decode Web Worker (media/decode-worker.js).
@@ -74,14 +75,32 @@ async function fetchFirstArrayBuffer(urls: string[]): Promise<ArrayBuffer | null
 	return null;
 }
 
+interface BootstrapSource {
+	imageSourceUri?: string;
+	speculativeDecodePromise?: Promise<any>;
+	imageBufferPromise?: Promise<ArrayBuffer>;
+	imageBufferClaimed?: boolean;
+	imageStream?: TiffImageStream | null;
+}
+
 /**
  * The bootstrap's globals live as long as the page. Keeping the claimed
  * promises there kept the whole file in memory beside the decoded samples.
  * Other modules only ask whether there were such promises.
  */
-function dropClaimedSource(warmup: { speculativeDecodePromise?: Promise<any>; imageBufferPromise?: Promise<ArrayBuffer> }): void {
+function dropClaimedSource(warmup: BootstrapSource): void {
 	if (warmup.speculativeDecodePromise) { warmup.speculativeDecodePromise = Promise.resolve(null); }
-	if (warmup.imageBufferPromise) { warmup.imageBufferPromise = Promise.resolve(new ArrayBuffer(0)); }
+	if (warmup.imageBufferPromise) {
+		const stream = warmup.imageStream;
+		if (stream) {
+			// A streamed decode skips the worker transfer, so the stream still
+			// holds the file. The last chunk can arrive after the claim. Drop
+			// only this reference, keeping the processor's buffer usable.
+			const release = () => { stream.bytes = null; };
+			void warmup.imageBufferPromise.then(release, release);
+		}
+		warmup.imageBufferPromise = Promise.resolve(new ArrayBuffer(0));
+	}
 }
 
 export class DecodeWorkerClient {
@@ -561,14 +580,10 @@ export class DecodeWorkerClient {
 	 * worker-decoded formats.
 	 */
 	static async takeSpeculativeDecode(src: string, signal: AbortSignal | undefined, format: string, streamedMs = 0): Promise<any | null> {
-		const warmup = (globalThis as any).__tiffVisualizerDecoderWarmup as {
-			imageSourceUri?: string;
+		const warmup = (globalThis as any).__tiffVisualizerDecoderWarmup as BootstrapSource & {
 			speculativeFormat?: string;
-			speculativeDecodePromise?: Promise<any>;
 			speculativeDecodeMetrics?: { durationMs?: number; fileBytes?: number };
 			speculativeDecodeClaimed?: boolean;
-			imageBufferPromise?: Promise<ArrayBuffer>;
-			imageBufferClaimed?: boolean;
 			releaseImageStream?: () => void;
 		} | undefined;
 		if (warmup?.imageSourceUri !== src || warmup.speculativeFormat !== format ||
@@ -619,11 +634,8 @@ export class DecodeWorkerClient {
 	}
 
 	static async fetchArrayBuffer(src: string, signal: AbortSignal | undefined, format: string): Promise<ArrayBuffer> {
-		const warmup = (globalThis as any).__tiffVisualizerDecoderWarmup as {
-			imageSourceUri?: string;
-			imageBufferPromise?: Promise<ArrayBuffer>;
+		const warmup = (globalThis as any).__tiffVisualizerDecoderWarmup as BootstrapSource & {
 			sourceReadMetrics?: { responseMs?: number; arrayBufferMs?: number };
-			imageBufferClaimed?: boolean;
 		} | undefined;
 		if (warmup?.imageSourceUri === src && warmup.imageBufferPromise && !warmup.imageBufferClaimed) {
 			warmup.imageBufferClaimed = true;

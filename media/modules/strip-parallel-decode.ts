@@ -34,6 +34,7 @@ import {
 	MAX_PARALLEL_TIFF_WORKERS,
 	MIN_PARALLEL_TIFF_PIXELS,
 	MIN_PARALLEL_TIFF_STRIPS,
+	TIFF_COMPRESSION_PACKBITS,
 	parallelTiffWorkerCount,
 	shouldUseParallelTiffPlan,
 } from './tiff-parallel-policy.js';
@@ -142,6 +143,10 @@ export interface StripParallelResult {
 	planarConfiguration: number;
 	rowsPerStrip: number;
 	stripCount: number;
+	stripByteCountTotal: number;
+	stripByteCountMax: number;
+	directDecode: boolean;
+	mislabeledJpeg?: boolean;
 	/** Tile geometry when the file was tiled; both zero for strips. */
 	tileWidth: number;
 	tileLength: number;
@@ -1558,7 +1563,7 @@ export async function tryStripParallelDecode(
 	try { plan = wasm.tiff_float_strip_plan(metadata); } catch { return null; }
 	if (!plan) { return null; }
 	try {
-		if (!shouldUseParallelTiffPlan(plan, stream?.total ?? bytes.byteLength)) { return null; }
+		if (!shouldUseParallelTiffPlan(plan, stream?.total ?? bytes.byteLength, !!stream)) { return null; }
 		// Defer contiguous native data until the complete file has a stable
 		// owner. A view created here could detach during bootstrap transfer.
 		if (stream) {
@@ -1613,6 +1618,7 @@ async function decodeStripPlan(
 		const tags = pageIndex === 0 ? wasm.tiff_strip_metadata(metadata) : wasm.tiff_strip_metadata_page(metadata, pageIndex);
 		try {
 			meta = {
+				rows_per_strip: tags.rows_per_strip,
 				photometric_interpretation: tags.photometric_interpretation, page_count: tags.page_count,
 				all_tags_json: tags.all_tags_json, ome_xml: tags.ome_xml,
 				geo_json: tags.geo_json, page_directory_json: tags.page_directory_json,
@@ -1636,7 +1642,9 @@ async function decodeStripPlan(
 	let totalBytes = 0;
 	for (let i = 0; i < stripCount; i++) { totalBytes += unitCost(i); }
 	// As for streamed previews: finer ranges start while the file arrives.
-	const rangeCount = Math.min(stripCount, stream ? workerCount * STREAMED_RANGES_PER_WORKER : workerCount);
+	// PackBits is cheap enough that two ranges per worker keep dispatch low.
+	const perWorker = plan.compression === TIFF_COMPRESSION_PACKBITS ? 2 : STREAMED_RANGES_PER_WORKER;
+	const rangeCount = Math.min(stripCount, stream ? workerCount * perWorker : workerCount);
 	const targetPerRange = totalBytes / rangeCount;
 
 	const ranges: { first: number, last: number }[] = [];
@@ -1655,9 +1663,15 @@ async function decodeStripPlan(
 		cursor = end;
 	}
 
-	if (stream) {
-		for (let i = 0; i < counts.length; i++) {
-			if (offsets[i] + counts[i] > stream.total) { return null; }
+	// Report the physical layout. A worker unit may group a row of tiles
+	// or a strip from every plane, neither of which is a single stored strip.
+	let stripByteCountTotal = 0;
+	let stripByteCountMax = 0;
+	for (let i = 0; i < counts.length; i++) {
+		if (stream && offsets[i] + counts[i] > stream.total) { return null; }
+		if (!tileWidth) {
+			stripByteCountTotal += counts[i];
+			stripByteCountMax = Math.max(stripByteCountMax, counts[i]);
 		}
 	}
 	const raw = carrierFor(plan.bits_per_sample, plan.sample_format);
@@ -1873,8 +1887,10 @@ async function decodeStripPlan(
 		compression: plan.compression,
 		predictor: plan.predictor,
 		planarConfiguration: plan.planar_configuration || 1,
-		rowsPerStrip,
-		stripCount,
+		rowsPerStrip: meta.rows_per_strip,
+		stripCount: tileWidth ? 0 : counts.length,
+		stripByteCountTotal, stripByteCountMax,
+		directDecode: plan.compression === 1 && !tileWidth,
 		// JPEG decodes YCbCr to RGB, as the whole-image path reports it.
 		photometricInterpretation,
 		pageCount: meta?.page_count ?? 1,
