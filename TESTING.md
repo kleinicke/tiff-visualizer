@@ -14,6 +14,24 @@ The TIFF Visualizer extension uses Playwright to test its functionality in VS Co
 
 ## Prerequisites
 
+### Xenium fixture for the full suite
+
+`npm run test:committed` runs the tests that ship with the repository.
+`npm test` also checks the cell table and outlines from the 623-cell
+[10x Genomics XOA 4.0 multimodal ovary example](https://www.10xgenomics.com/support/software/xenium-onboard-analysis/latest/resources/xenium-example-data)
+([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)).
+
+Download the [29 MB sample archive](https://cf.10xgenomics.com/samples/xenium/4.0.0/Xenium_V1_MultiCellSeg_Human_Ovary_tiny/Xenium_V1_MultiCellSeg_Human_Ovary_tiny_outs.zip)
+and extract it into
+`test-samples/scientific/xenium/Xenium_V1_MultiCellSeg_Human_Ovary_tiny_outs/`.
+The archive has no enclosing folder. The three files `cells.parquet`,
+`cell_boundaries.parquet` and `nucleus_boundaries.parquet` should sit directly
+in that directory. The extracted dataset is ignored by Git.
+
+The archive tested here has SHA-256
+`9b154a3c08360fe690c83e0e6a6710d0c5656ec93a6e3ff969b3950d291479b0`.
+Run `npm run test:xenium-cells` to check the setup.
+
 ### Required Files
 
 The tests require specific TIFF test images located in:

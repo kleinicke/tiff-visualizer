@@ -320,6 +320,10 @@ const FIXTURES = fs.readdirSync(samples, { recursive: true, withFileTypes: true 
   .map((entry) => path.join(entry.parentPath, entry.name))
   // Folders of chunks rather than files: zarr-test.mjs damages those.
   .filter((file) => !path.relative(samples, file).startsWith(`zarr${path.sep}`))
+  // The external Xenium bundle contains tables, archives and sidecars.
+  // Its own tests read them together. Keep the image corpus reproducible
+  // whether or not the bundle needed by npm test is installed.
+  .filter((file) => !file.startsWith(path.join(samples, "scientific", "xenium") + path.sep))
   .filter((file) => fs.statSync(file).size <= FIXTURE_BYTES)
   .filter((file) => !NOT_DECODED_HERE.has(path.extname(file).slice(1)))
   .sort()

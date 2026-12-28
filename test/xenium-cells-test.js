@@ -5,6 +5,7 @@ const { pathToFileURL } = require('url');
 const { patchHyparquetEncoding } = require('../esbuild-hyparquet-patch.js');
 
 const sample = path.join(__dirname, '..', 'test-samples', 'scientific', 'xenium', 'Xenium_V1_MultiCellSeg_Human_Ovary_tiny_outs');
+const tables = ['cells.parquet', 'cell_boundaries.parquet', 'nucleus_boundaries.parquet'];
 const esbuild = require('esbuild');
 const os = require('os');
 
@@ -30,6 +31,10 @@ async function bundledReader() {
 const square = (id, x, y, size = 2) => [[x, y], [x + size, y], [x + size, y + size], [x, y + size]].map(([vx, vy]) => ({ id, vx, vy }));
 
 (async () => {
+	for (const name of tables) {
+		const file = path.join(sample, name);
+		assert.ok(fs.existsSync(file), `Missing ${file}. See the Xenium fixture in TESTING.md or run npm run test:committed for the bundled tests.`);
+	}
 	const { buildPolygonSet, polygonContains, polygonArea, polygonPerimeter } = await load('cells/polygon-set');
 	const { SpatialIndex } = await load('cells/spatial-index');
 	const { planDiscrete, planContinuous, planNone, categoryColor } = await load('cells/cell-style');
@@ -79,7 +84,7 @@ const square = (id, x, y, size = 2) => [[x, y], [x + size, y], [x + size, y + si
 	assert.strictEqual(planNone(3).fill, false);
 	assert.deepStrictEqual(histogram(Float64Array.from([0, 1, 9, 10]), 0, 10, 2), [2, 2]);
 
-	if (fs.existsSync(path.join(sample, 'cells.parquet'))) {
+	{
 		const { readParquetColumns } = await bundledReader();
 		const read = file => { const b = fs.readFileSync(path.join(sample, file)); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); };
 		const table = buildCellTable(await readParquetColumns(read('cells.parquet')));
@@ -230,7 +235,7 @@ const square = (id, x, y, size = 2) => [[x, y], [x + size, y], [x + size, y + si
 		}
 		assert.ok(TileCache.levelFor(0.26) < TileCache.levelFor(0.6));
 	}
-	if (fs.existsSync(path.join(sample, 'cells.parquet'))) {
+	{
 		const read = file => { const b = fs.readFileSync(path.join(sample, file)); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); };
 		const outfile = path.join(os.tmpdir(), `parquet-fast-${process.pid}.mjs`);
 		await esbuild.build({
@@ -258,23 +263,21 @@ const square = (id, x, y, size = 2) => [[x, y], [x + size, y], [x + size, y + si
 		});
 		const { nativeReader } = await import(pathToFileURL(outfile).href);
 		const { readParquetColumns } = await bundledReader();
-		if (fs.existsSync(wasmFile)) {
-			const wasm = new WebAssembly.Module(fs.readFileSync(wasmFile));
-			for (const name of ['cells.parquet', 'cell_boundaries.parquet', 'nucleus_boundaries.parquet']) {
-				const file = read(name);
-				const reader = nativeReader(file, wasm);
-				const native = reader.read(reader.names);
-				const slow = await readParquetColumns(file);
-				assert.ok(native.size > 0, `${name} is read natively`);
-				for (const [column, values] of native) {
-					assert.strictEqual(values.length, slow.get(column).length, column);
-					assert.ok(Array.from(values).every((value, index) => value === slow.get(column)[index] || (Number.isNaN(value) && Number.isNaN(slow.get(column)[index]))), `${name} ${column}`);
-				}
+		const wasm = new WebAssembly.Module(fs.readFileSync(wasmFile));
+		for (const name of tables) {
+			const file = read(name);
+			const reader = nativeReader(file, wasm);
+			const native = reader.read(reader.names);
+			const slow = await readParquetColumns(file);
+			assert.ok(native.size > 0, `${name} is read natively`);
+			for (const [column, values] of native) {
+				assert.strictEqual(values.length, slow.get(column).length, column);
+				assert.ok(Array.from(values).every((value, index) => value === slow.get(column)[index] || (Number.isNaN(value) && Number.isNaN(slow.get(column)[index]))), `${name} ${column}`);
 			}
-			const boundaries = nativeReader(read('cell_boundaries.parquet'), wasm);
-			assert.ok(boundaries.read(['label_id'], true).get('label_id') instanceof Int32Array, 'label ids narrow to 32 bits');
-			assert.strictEqual(nativeReader(new ArrayBuffer(8), wasm), null, 'not a parquet file');
 		}
+		const boundaries = nativeReader(read('cell_boundaries.parquet'), wasm);
+		assert.ok(boundaries.read(['label_id'], true).get('label_id') instanceof Int32Array, 'label ids narrow to 32 bits');
+		assert.strictEqual(nativeReader(new ArrayBuffer(8), wasm), null, 'not a parquet file');
 	}
 	console.log('xenium cells tests passed');
 })().catch(error => { console.error(error); process.exit(1); });
