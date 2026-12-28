@@ -75,7 +75,7 @@ Extensionless DICOM studies can be opened with **Scientific Image Visualizer: Op
 ## How to Use
 
 Open a supported image file in VS Code and choose **Scientific Image Visualizer** if VS Code asks which editor to use.
-For Sintel depth maps (`.dpt`), NRRD, MATLAB and PyTorch files, right-click the file in the Explorer and choose **Visualizer → Open as Image**.
+Sintel depth maps (`.dpt`) open directly. For NRRD, MATLAB and PyTorch, or if another editor opens a depth map, right-click the file in Explorer and choose **Visualizer → Open as Image**.
 
 Use the status bar or right-click menu to change normalization, gamma, brightness, histogram visibility, mask filters, and export options.
 

@@ -17,7 +17,7 @@ import { LayersStatusBarEntry } from './layersStatusBarEntry';
 import { HistogramStatusBarEntry } from './histogramStatusBarEntry';
 import { ColorPickerModeStatusBarEntry } from './colorPickerModeStatusBarEntry';
 import { MessageRouter } from './messageHandlers';
-import type { IImagePreviewManager, LayerExportFormat, LayerExportOption, LayerExportResult } from './types';
+import type { IImagePreviewManager, ResourceProbe, LayerExportFormat, LayerExportOption, LayerExportResult } from './types';
 import type { ImageFormatType, ImageSettings } from './appStateManager';
 import { dicomFrameSeries, findDatasetPlane, omeSeries, planeAt, positionOfFrame, positionOfPage, withPlaneSources, type DatasetManifest, type DatasetPlane } from '../../shared/dataset';
 import { parseOmeDatasetXml, tiffImageDescription } from './omeMetadataFile';
@@ -189,6 +189,7 @@ export class ImagePreview extends MediaPreview {
 		openTimestamp?: number,
 		surfaceMode: 'editor' | 'layers' = 'editor',
 		private readonly _extensionVersion = 'unknown',
+		private _initialProbe?: ResourceProbe,
 	) {
 		super(extensionRoot, resource, webviewEditor, binarySizeStatusBarEntry);
 		this._openTimestamp = openTimestamp || Date.now();
@@ -1388,7 +1389,9 @@ export class ImagePreview extends MediaPreview {
 		// The webview will report the actual format via formatInfo message
 		// Only the size: a 0-byte file still goes through the normal load, and the
 		// viewer's error view uses it to say the file is empty.
-		const { stat, prefix } = await this._manager.identifyResource(this.resource);
+		const initial = this._initialProbe;
+		this._initialProbe = undefined;
+		const { stat, prefix } = initial ?? await this._manager.identifyResource(this.resource);
 		const sourceSize = stat?.size;
 		const formatHint = this._manager.getResourceFormatHint(this.resource);
 		const kind = resolveFormat(this.resource.path, formatHint)?.kind;

@@ -6,7 +6,8 @@
 const DPT_HEADER = 12;
 const NATIVE_LE = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
 
-export function dptLayout(bytes: Uint8Array) {
+/** A host can check a short prefix against the length of the complete file. */
+export function dptLayout(bytes: Uint8Array, byteLength = bytes.length) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (bytes.length < 4 || view.getUint32(0, false) !== 0x50494548) {
     throw new Error('Expected the PIEH signature');
@@ -20,7 +21,7 @@ export function dptLayout(bytes: Uint8Array) {
   if (width <= 0 || height <= 0 || !Number.isSafeInteger(size)) {
     throw new Error(`Invalid DPT dimensions ${width} × ${height}`);
   }
-  const present = bytes.length - DPT_HEADER;
+  const present = byteLength - DPT_HEADER;
   if (present !== size) {
     throw new Error(
       `Expected ${size} bytes for ${width} × ${height} DPT samples, found ${present}` +

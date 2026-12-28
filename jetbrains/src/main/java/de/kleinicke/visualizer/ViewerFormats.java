@@ -1,6 +1,8 @@
 package de.kleinicke.visualizer;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.*;
 
 /** Registry generated from the image VS Code manifest, with explicit host limitations. */
@@ -30,7 +32,17 @@ public final class ViewerFormats {
         }
         return null;
     }
-    /** Files other tools use too: offered in the project view, never opened unasked. */
+    /** Sintel depth is one float32 plane. Optical flow shares the signature
+     * but has two samples per pixel. Divide the payload to avoid overflow. */
+    static boolean isSintelDepth(byte[] prefix, long length) {
+        if (prefix.length < 12 || length < 12 || (length - 12) % 4 != 0) return false;
+        ByteBuffer header = ByteBuffer.wrap(prefix);
+        if (header.getInt() != 0x50494548) return false; // PIEH
+        header.order(ByteOrder.LITTLE_ENDIAN);
+        int width = header.getInt(), height = header.getInt();
+        return width > 0 && height > 0 && (long) width * height == (length - 12) / 4;
+    }
+    /** Files other tools use too, also offered explicitly in the project view. */
     public static boolean offeredFor(String name) {
         int dot = name.lastIndexOf('.');
         return dot >= 0 && REQUEST_SUFFIXES.contains(name.substring(dot + 1).toLowerCase(Locale.ROOT)) || isZarrDocument(name);

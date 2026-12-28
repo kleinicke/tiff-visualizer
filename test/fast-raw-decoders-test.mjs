@@ -12,7 +12,7 @@ const { decodeBinaryNetpbmFast, decodeNativeNpyFast, decodeNativePfmFast } = awa
 
 // MPI Sintel depth and optical flow share the PIEH signature. Depth is
 // exactly one plane, stored top down. Preserve even the non-finite bit patterns.
-const { readDpt } = await import(new URL('./sintel-depth.js', moduleUrl));
+const { readDpt, dptLayout } = await import(new URL('./sintel-depth.js', moduleUrl));
 {
 	const file = new ArrayBuffer(12 + 4 * 4);
 	const view = new DataView(file);
@@ -21,6 +21,10 @@ const { readDpt } = await import(new URL('./sintel-depth.js', moduleUrl));
 	view.setInt32(8, 2, true);
 	const words = [0x3f800000, 0x80000000, 0x7fc0002a, 0x7f800000];
 	words.forEach((value, i) => view.setUint32(12 + 4 * i, value, true));
+	const prefix = new Uint8Array(file, 0, 12);
+	assert.deepEqual(dptLayout(prefix, file.byteLength), { width: 2, height: 2 });
+	assert.throws(() => dptLayout(prefix, file.byteLength + 1), /Expected 16 bytes/);
+	assert.throws(() => dptLayout(prefix, file.byteLength + 16), /optical flow/);
 	const { width, height, data } = readDpt(file);
 	assert.deepEqual([width, height], [2, 2]);
 	assert.deepEqual([...new Uint32Array(data.buffer, data.byteOffset, data.length)], words);

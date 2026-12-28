@@ -25,7 +25,11 @@ exports.run = async () => {
 		const started = Date.now();
 		const uri = vscode.Uri.joinPath(folder, ...file.split('/'));
 		try {
-			await vscode.commands.executeCommand('vscode.openWith', uri, 'tiffVisualizer.previewEditor', { preview: false });
+			if (/\.dpt$/i.test(file)) {
+				await vscode.commands.executeCommand('vscode.open', uri, { preview: false });
+			} else {
+				await vscode.commands.executeCommand('vscode.openWith', uri, 'tiffVisualizer.previewEditor', { preview: false });
+			}
 			let inspect;
 			const deadline = Date.now() + 60_000;
 			for (;;) {

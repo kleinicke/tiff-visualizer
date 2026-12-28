@@ -59,7 +59,11 @@ directories. Compound names such as `.nii.gz` are registered as patterns.
 
 ## Files opened on request
 
-Sintel DPT, NRRD, MATLAB, PyTorch and raw files are left to other tools, as in VS Code, and a
+Sintel depth maps use a file type detector that checks the header and file size
+when the IDE has no association for `.dpt`. The project view action also opens
+depth maps when another tool has claimed the extension.
+
+NRRD, MATLAB, PyTorch and raw files are left to other tools, as in VS Code, and a
 Zarr dataset is a folder. **Open in Scientific Image Visualizer** in the project
 view (`OpenInViewerAction`) opens them. A Zarr folder is opened through its
 metadata file, because the IDE has no editors for folders; the editor server then

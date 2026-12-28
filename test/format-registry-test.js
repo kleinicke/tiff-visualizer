@@ -78,13 +78,14 @@ async function main() {
 		// NRRD is left to the 3D viewer, which opens it by default; two defaults would make
 		// VS Code ask. `.pt`, `.pth` and `.mat` are also text files, of Zope, Python and Unity,
 		// and `.dpt` also names spectroscopy tables and presentation templates.
-		const onRequest = ['dpt', 'nrrd', 'pt', 'pth', 'mat'];
+		// DPT is tried automatically and falls back after checking the header.
+		const onRequest = ['nrrd', 'pt', 'pth', 'mat'];
 		const menu = packageJson.contributes.menus['visualizer.submenu'];
 		const open = menu.find(item => item.command === 'tiffVisualizer.openImageFile');
 		const pattern = /resourceExtname =~ \/(.+)\/i$/.exec(open.when);
 		assert.ok(pattern, 'Open as Image must select extensions case-insensitively');
 		const offered = new RegExp(pattern[1], 'i');
-		assert.deepStrictEqual([...registered].filter(e => offered.test('.' + e)).sort(), onRequest.slice().sort());
+		assert.deepStrictEqual([...registered].filter(e => offered.test('.' + e)).sort(), ['dpt', ...onRequest].sort());
 		const NOT_BY_DEFAULT = [...onRequest, 'raw', 'zarr'];
 		const missingFromPackage = [...registered].filter(e => !declared.has(e) && !NOT_BY_DEFAULT.includes(e)).sort();
 		assert.ok(NOT_BY_DEFAULT.every(e => !declared.has(e)));

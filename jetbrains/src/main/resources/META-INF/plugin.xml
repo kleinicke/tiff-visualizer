@@ -10,6 +10,7 @@
     <!-- generated file types -->
     <fileType name="Scientific Image" implementationClass="de.kleinicke.visualizer.ScientificImageFileType" fieldName="INSTANCE" extensions="3fr;af;afdesign;afphoto;afpub;apng;arw;btf;bw;ccp4;cdf;cr2;cr3;cur;czi;dcm;dcr;dib;dicom;dng;erf;exr;fff;fit;fits;fts;ftz;fz;geotiff;h5;hdf5;hdp;hdr;heic;heif;hif;icb;iiq;j2c;j2k;jfif;jhc;jif;jls;jp2;jpc;jpe;jpf;jph;jps;jpx;jxl;jxr;kdc;kra;krz;lif;lof;lsm;mef;mha;mos;mpo;mrc;mrcs;mrw;nc;nc4;nd2;nef;nii;npy;npz;nrw;ora;orf;ori;pam;pbm;pdd;pef;pf4;pfm;pgm;phm;pnm;ppm;psb;psd;psdt;qptiff;raf;rgb;rgba;rgbe;rw2;rwl;safetensors;scn;sdt;sgi;sr2;srf;srw;stk;svs;tf2;tf8;tga;thm;vda;wdp;xcf;xlcf;xlef;xlif;xyze" patterns="*.dcm.gz;*.exr.gz;*.fit.gz;*.fits.gz;*.fts.gz;*.mrc.gz;*.nc.gz;*.nii.gz;*.npy.gz;*.pam.gz;*.pbm.gz;*.pfm.gz;*.pgm.gz;*.ppm.gz;*.tif.gz;*.tiff.gz;*.xcf.gz"/>
     <!-- end generated file types -->
+    <fileTypeDetector implementation="de.kleinicke.visualizer.SintelDepthDetector"/>
     <editorTabTitleProvider implementation="de.kleinicke.visualizer.ZarrTabTitle"/>
     <fileEditorProvider implementation="de.kleinicke.visualizer.VisualizerEditorProvider"/>
     <statusBarWidgetFactory id="ScientificImage.zoom" implementation="de.kleinicke.visualizer.ImageStatusWidgetFactory$Zoom"/>

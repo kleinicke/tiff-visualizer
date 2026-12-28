@@ -43,7 +43,7 @@ Supports TIFF/OME-TIFF (including multi-file OME filesets), OpenEXR, NumPy NPY/N
 | FITS / DICOM / NetCDF / CZI / ND2 / LIF / SDT | Yes | Yes | No | Yes | Numeric HDUs, DICOM frames, NetCDF variables, microscopy stacks, FLIM/TCSPC histograms |
 | HDR | No | No | No | Yes | Radiance RGBE, decoded to float32 |
 | PFM | No | No | No | Yes | Portable Float Map |
-| Sintel DPT | No | No | No | Yes | Single-channel depth in metres |
+| Sintel DPT | No | No | No | Yes | Depth in metres, detected by header if the file type is unassigned |
 | PPM / PGM / PBM / PAM | Yes | Yes | No | No | PBM is 1-bit, shown as 8-bit; PAM greyscale or RGB, with or without alpha |
 | PNG | Yes | Yes | No | No | Palette PNGs become 8-bit RGBA |
 | SGI RGB | Yes | Yes | No | No | Uncompressed and RLE, grey or RGB with optional alpha |
