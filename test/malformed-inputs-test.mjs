@@ -209,7 +209,24 @@ const netpbm = (w, d) => {
   attempt(() => w.decode_ppm_fast(d));
   attempt(() => w.decode_ppm_display_fast(d));
 };
+// Streamed PNGs allocate their output in JavaScript. Keep corrupt dimensions
+// from reserving a large buffer outside the WASM growth check.
+function pngBands(decode, ArrayType, data) {
+  let height;
+  const rows = decode(data, (w, h, channels) => {
+    height = h;
+    const count = w * h * channels;
+    if (count * ArrayType.BYTES_PER_ELEMENT > 16 * 1024 * 1024) return undefined;
+    return new ArrayType(count);
+  });
+  if (rows === undefined ? height !== undefined : !(rows > 0 && rows <= height)) {
+    throw new WrongShape(`streamed ${rows} PNG rows for height ${height}`);
+  }
+  return rows;
+}
 const png = (w, d) => {
+  attempt(() => pngBands(w.decode_png8_into, Uint8Array, d));
+  attempt(() => pngBands(w.decode_png16_into, Uint16Array, d));
   attempt(() => w.decode_png_samples_fast(d));
   attempt(() => w.decode_png16_fast(d));
   attempt(() => w.decode_png_low(d));

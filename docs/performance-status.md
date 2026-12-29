@@ -13,6 +13,51 @@ Machine caveat: M1 Pro, 16 GB, heavy swap, and background load averages of
 end-to-end times. Long single-window runs get throttled (see the practical
 notes); compare batched runs only.
 
+## PNG sample decoding, 29 December 2026
+
+A native PNG preview can appear while the worker is still decoding the
+samples used for measurements and display adjustments. Measure both.
+The WASM band reader now reconstructs rows with SIMD after the PNG crate
+inflates them. This applies to non-interlaced, non-animated images with
+3, 4, 6 or 8 stored bytes per pixel, at least 1 MiB decoded, and rows of
+512 bytes to 1 MiB. Indexed images and transparency keys use the existing
+reader. If the fast path stops, the regular reader handles partial rows
+and checksum recovery. It skips any complete bands already delivered.
+
+Warm medians in ms, using the same viewer bundles with the original
+decoder from `fa525ebf` and the rebuilt decoder. Website and JetBrains
+figures measure a completed frame in Chromium. The JetBrains measurement
+includes the Java server and excludes IDE startup.
+
+| PNG | VS Code preview | VS Code samples ready | Website | JetBrains host |
+| --- | ---: | ---: | ---: | ---: |
+| 5120 × 5120 RGB16 depth | 85.5 → 86 | 492.5 → 454 | 322 → 314.5 | 433 → 401.5 |
+| 2048 × 2048 RGB16 | 107 → 101.5 | 224 → 209 | 112 → 107.5 | 226.5 → 220 |
+| 2048 × 2048 gray16 control | 76.5 → 67.5 | 139 → 130 | 63 → 62 | 177 → 180 |
+
+The `scripts/benchmark-vscode.mjs` run used VS Code 1.151, eight sessions
+in ABBA BAAB order, five files, six opens each. Session load started at
+4.49–5.00 on ten cores. All 240 opens reported a frame. After discarding
+the first open of each file in each session, depth samples were ready
+earlier in 17 of 20 pairs. The native preview barely changed. On both
+browser hosts, the decoder was faster in all 16 warm pairs for each RGB16
+file. The depth frame arrived earlier in 15 of 16 pairs on the Java host,
+and in only 8 of 16 on the website. Rendering varied enough to obscure
+the website gain.
+
+In isolation the WASM decoder took 181.72 → 159.01 ms on that depth file
+and 85.81 → 36.76 ms on its 8-bit version (22 warm runs per build).
+An 8-bit PNG displayed by the browser can bypass this work entirely.
+A 25 MP photograph spent most of its time inflating, with little change
+overall (204.69 → 200.48 ms).
+
+`npm run test:png-bands` checks all five filters, odd widths, recovered
+rows and the original sample values. A larger differential run matched
+6,351 cases including 6,276 damaged inputs, comparing dimensions, full
+destination bytes, rows returned and errors. The two builds matched all
+72 full-resolution RGBA comparisons on 18 images, with default settings
+and after a gamma change, twice each. The core WASM file grew by 7,458 bytes.
+
 ## Opening one page of a large local TIFF, 29 December 2026
 
 A rebuilt page keeps the directory and its values ahead of the image
