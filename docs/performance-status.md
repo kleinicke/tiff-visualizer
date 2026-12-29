@@ -13,6 +13,57 @@ Machine caveat: M1 Pro, 16 GB, heavy swap, and background load averages of
 end-to-end times. Long single-window runs get throttled (see the practical
 notes); compare batched runs only.
 
+## Integer previews, float ranges and CPU rendering, 29 December 2026
+
+A raw little-endian tile with 32-bit samples could enter the floating-point
+preview decoder even when its sample format was signed or unsigned integer.
+For example, the bit pattern for unsigned 10 produced about 1.4 × 10⁻⁴⁴.
+The fast path now requires a floating-point sample format. Compare the
+same integer tiles in both byte orders, through a single decoder and the
+preview pool. Check the sample under the pointer as well as the canvas.
+The Rust regression is `raw_tile_previews_observe_the_32_bit_sample_format`.
+
+Two separate experiments used the M1 Pro and VS Code 1.151 against
+`28ae2f83`. The table gives warm medians in milliseconds. Use
+`scripts/benchmark-vscode.mjs`, alternate builds in fresh windows and skip
+each first iteration. The last column counts pairs with a faster measured
+phase, either decode or render.
+
+| TIFF | Phase | Phase time | Time to visible | Faster pairs |
+| --- | --- | ---: | ---: | ---: |
+| Raw float32, 5,120 × 5,120 | Decode | 19.5 → 14.5 | 286 → 248.5 | 18/24 |
+| Raw float32, 8,192 × 8,192 | Decode | 49.5 → 42 | 607 → 547 | 22/24 |
+| Raw float32, 16,384 × 8,192, preview | Decode | 117 → 101 | 241 → 219.5 | 18/24 |
+| Raw gray16, 16,389 × 8,241 | Render | 488.5 → 394 | 900 → 816 | 14/16 |
+| Deflate gray16, 16,411 × 1,051 | Render | 57 → 46.5 | 201.5 → 177.5 | 16/16 |
+| Deflate RGB16, 1,051 × 16,411 | Render | 84 → 71 | 378 → 359 | 16/16 |
+| Deflate RGBA8, 16,411 × 1,051 | Render | 81 → 65 | 227.5 → 217.5 | 15/16 |
+
+**Float range.** Use `ITER=4` in 16 windows in ABBA BAAB BAAB ABBA order.
+Repeat the 5,120-square depth map in both dimensions, trimming to size.
+Use one strip at 8,192 square and 16-row strips elsewhere. For 4,096 or
+more samples the SIMD scan substitutes a known finite value for invalid
+inputs and counts the valid ones independently. Check with
+`npm run test:rust-stats`, including all-invalid planes, late finite samples
+and both signs of zero. The first 8,192-square open had a slower visible
+median (643 → 682.5) even with faster decoding (52 → 48). An unchanged
+RGB8 control also moved by 7.5 ms on warm opens. Website and JetBrains
+server tests in Chromium showed little change in frame time. Attribute
+only the measured scan savings to this change. Other CPUs need testing.
+
+**CPU fallback.** Use `ITER=5` in eight windows in BAAB ABBA order. Use
+little-endian strips of 127 rows for raw gray16 with values in [20, 65515],
+and 125 rows for level-1 Deflate with a full range and variable RGBA alpha.
+These images exceed the test GPU's texture size on one axis. Eligible
+integer images of at least 16,777,216 pixels use one reusable band of
+about 1 MiB or less for the canvas upload. The largest case previously
+needed a temporary 515 MiB RGBA frame. The first visible median there
+went from 903.5 to 826 ms in four pairs. A GPU-rendered RGB8 control
+split the warm pairs evenly. Check `test/image-renderer-bytes-test.js`
+and `test/web/wide-image-capture.spec.ts` for byte comparisons and the
+last partial band after range changes. The export path still returns a
+complete frame.
+
 ## Large local TIFFs in VS Code, 29 December 2026
 
 Switching images used to send the entire next TIFF through the webview,

@@ -1,5 +1,6 @@
 "use strict";
 
+import { webGPUCanvasError } from './webgpu-canvas.js';
 import {
 	LUT_STEPS,
 	prepareChannels,
@@ -173,12 +174,10 @@ export class WebGPUChannelCompositor {
 				usage: TEXTURE_USAGE.RENDER_ATTACHMENT | TEXTURE_USAGE.COPY_SRC,
 			});
 
-			// A browser can offer an adapter but fail to back a canvas with
-			// a texture (e.g. headless SwiftShader). Keep the CPU frame then.
-			device.pushErrorScope('validation');
-			context.getCurrentTexture().createView();
-			const canvasError = await device.popErrorScope();
-			if (canvasError) { throw new Error(`WebGPU canvas texture is unavailable: ${canvasError.message}`); }
+			const canvasError = await webGPUCanvasError(device, context);
+			if (canvasError !== null) {
+				throw new Error(`WebGPU canvas texture is unavailable: ${canvasError}`);
+			}
 
 			device.lost.then((info: any) => {
 				// A replacement device may already exist by the time this fires;

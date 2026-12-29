@@ -1,5 +1,6 @@
 "use strict";
 
+import { webGPUCanvasError } from './webgpu-canvas.js';
 import type { ImageSettings } from './settings-manager.js';
 import {
 	DOCUMENT_MODE_NUMBERS,
@@ -580,23 +581,9 @@ export class WebGPULayerCompositor {
 				device.queue.submit([encoder.finish()]);
 				await device.queue.onSubmittedWorkDone();
 			} finally { probe.destroy(); }
-			// The canvas texture comes from the browser's shared-image backing,
-			// not from the device. When the browser cannot create it (Chromium's
-			// headless shell with SwiftShader logs an incompatible backing to
-			// stderr) getCurrentTexture hands out an invalid texture and WebGPU
-			// reports nothing until the first view of it, which then reads as a
-			// generic "[Invalid Texture]" render failure. Check it once here, so
-			// the backend is declared unavailable with the real cause.
-			device.pushErrorScope('validation');
-			context.getCurrentTexture().createView();
-			// Headless Chromium can also reject the scope itself ("Instance
-			// dropped in popErrorScope") when the canvas backing fails; that is
-			// the same unavailable canvas, not a render error.
-			const canvasError = await device.popErrorScope().catch((error: unknown) =>
-				({ message: error instanceof Error ? error.message : String(error) }));
-			if (canvasError) {
-				throw new Error(`WebGPU canvas texture is unavailable (the browser could not back the canvas): ${
-					this.firstDeviceError ?? canvasError.message}`);
+			const canvasError = await webGPUCanvasError(device, context);
+			if (canvasError !== null) {
+				throw new Error(`WebGPU canvas texture is unavailable: ${this.firstDeviceError ?? canvasError}`);
 			}
 			checkGeneration();
 		})();

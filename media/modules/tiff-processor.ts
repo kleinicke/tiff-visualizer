@@ -2318,6 +2318,16 @@ export class TiffProcessor {
 
 		const painted = shaderMirrors ? mirrorSamples(interleavedData, channels, pivot) : interleavedData;
 		if (shaderMirrors) { PerfTrace.mark('white-is-zero'); }
+		// Avoid a full temporary RGBA allocation on large CPU fallbacks.
+		// Callers that need the ImageData itself still get a complete frame.
+		if (renderOptions.deferBands && width * height >= 16 * 1024 * 1024) {
+			const bands = ImageRenderer.canvasBands(painted, width, height, channels, floatSamples,
+				display.stats || { min: 0, max: 1 }, display.settings, options);
+			if (bands) {
+				renderOptions.deferBands(bands);
+				return renderOptions.placeholderImageData || new ImageData(1, 1);
+			}
+		}
 		const imageData = ImageRenderer.render(
 			painted,
 			width,

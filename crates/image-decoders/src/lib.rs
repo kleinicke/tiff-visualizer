@@ -2157,20 +2157,6 @@ pub fn decode_tiff_preview_range(
             }
             continue;
         }
-        if !swap && inner.compression == 1 && inner.predictor == 1 && inner.is_tiled() {
-            let first_row = inner.first_row(unit);
-            if let Some((low, high)) =
-                raw_tile_row_preview_f32(&blocks, &inner, width, rows, first_row, step, &mut out)
-            {
-                if low < min {
-                    min = low;
-                }
-                if high > max {
-                    max = high;
-                }
-                continue;
-            }
-        }
         if (plan.sample_format, plan.bits_per_sample) != (3, 32) {
             // Signed, 32- and 64-bit integer, half and double samples.
             let size = plan.bits_per_sample as usize / 8;
@@ -2187,6 +2173,20 @@ pub fn decode_tiff_preview_range(
                 }
             }
             continue;
+        }
+        if !swap && inner.compression == 1 && inner.predictor == 1 && inner.is_tiled() {
+            let first_row = inner.first_row(unit);
+            if let Some((low, high)) =
+                raw_tile_row_preview_f32(&blocks, &inner, width, rows, first_row, step, &mut out)
+            {
+                if low < min {
+                    min = low;
+                }
+                if high > max {
+                    max = high;
+                }
+                continue;
+            }
         }
         let native = if !swap
             && inner.compression == 1
@@ -4139,6 +4139,65 @@ mod raw_range_tests {
 
     fn le(values: &[f32]) -> Vec<u8> {
         values.iter().flat_map(|v| v.to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn raw_tile_previews_observe_the_32_bit_sample_format() {
+        // Keep the native-endian float shortcut available. An integer tile
+        // has exactly the same length and alignment as a float tile.
+        #[repr(align(4))]
+        struct Tile([u8; 32]);
+
+        for little_endian in [true, false] {
+            for sample_format in [1, 2, 3] {
+                let plan = super::TiffFloatStripPlan {
+                    width: 3,
+                    height: 2,
+                    channels: 1,
+                    bits_per_sample: 32,
+                    compression: 1,
+                    predictor: 1,
+                    sample_format,
+                    planar_configuration: 1,
+                    orientation: 1,
+                    photometric_interpretation: 1,
+                    little_endian,
+                    rows_per_strip: 2,
+                    tile_width: 4,
+                    tile_length: 2,
+                    blocks_across: 1,
+                    lerc_additional_compression: 0,
+                    offsets: vec![0],
+                    counts: vec![32],
+                    jpeg_tables: Vec::new(),
+                };
+                let mut tile = Tile([0; 32]);
+                // Fourth column is padding. The second row contains both
+                // extremes but falls between preview samples.
+                let samples = [11_i32, 13, 17, 1000, 5, 23, 19, 1000];
+                for (bytes, value) in tile.0.as_chunks_mut::<4>().0.iter_mut().zip(samples) {
+                    let word = match sample_format {
+                        1 => value.cast_unsigned(),
+                        2 => (-value).cast_unsigned(),
+                        _ => (value as f32 * 0.5).to_bits(),
+                    };
+                    bytes.copy_from_slice(&if little_endian {
+                        word.to_le_bytes()
+                    } else {
+                        word.to_be_bytes()
+                    });
+                }
+                let preview =
+                    super::decode_tiff_preview_range(&tile.0, &[32], 0, &plan, 2).unwrap();
+                let (data, range) = match sample_format {
+                    1 => ([11.0, 17.0], (5.0, 23.0)),
+                    2 => ([-11.0, -17.0], (-23.0, -5.0)),
+                    _ => ([5.5, 8.5], (2.5, 11.5)),
+                };
+                assert_eq!(preview.data, data);
+                assert_eq!((preview.min, preview.max), range);
+            }
+        }
     }
 
     #[test]

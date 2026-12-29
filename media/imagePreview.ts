@@ -26,7 +26,7 @@ import { remoteTileConcurrency } from './modules/remote-tiff-source.js';
 
 import { SettingsManager, webviewStateMatchesVersions, withWebviewStateVersions } from './modules/settings-manager.js';
 import type { ImageSettings } from './modules/settings-manager.js';
-import type { DeferredRenderOptions } from './modules/types.js';
+import type { CanvasBands, DeferredRenderOptions } from './modules/types.js';
 import { tiffFormatTypeFor, tiffTypeMax, tiffNeedsFloatCarrier } from './modules/tiff-format-utils.js';
 import { scheduleDetailAfterGesture, groupStripColumns, scenePageDirectory, imagePages, isPyramidal, levelForDisplayWidth, levelLabel, levelsForPage, pageOwningIfd } from './modules/tiff-pages.js';
 import { planRegionForView, snapToBlocks, visibleImageRect } from './modules/viewport-tiles.js';
@@ -2628,9 +2628,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	}
 
 	/**
-	 * Helper to render ImageData to canvas using createImageBitmap for performance
+	 * Upload an entire CPU render or draw it in bands into the same canvas.
 	 */
-	async function renderImageDataToCanvas(imageData: ImageData, ctx: CanvasRenderingContext2D | null, shouldDraw: () => boolean = () => true) {
+	async function renderImageDataToCanvas(imageData: ImageData | CanvasBands, ctx: CanvasRenderingContext2D | null, shouldDraw: () => boolean = () => true) {
 		if (!ctx) return;
 		if (!shouldDraw()) return;
 		// See MAX_CANVAS_AREA. Reaching this is now a bug rather than a
@@ -2660,8 +2660,11 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// would) and leaves the same canvas bytes as createImageBitmap +
 		// drawImage, also for translucent pixels, at a third of the cost in the
 		// VS Code webview (25 MP: ~20 instead of ~60 ms).
-		if (shouldDraw()) { ctx.putImageData(imageData, 0, 0); }
-		console.log(`[Canvas] putImageData upload took ${(performance.now() - start).toFixed(2)}ms`);
+		if (shouldDraw()) {
+			if ('draw' in imageData) { imageData.draw(ctx); }
+			else { ctx.putImageData(imageData, 0, 0); }
+		}
+		console.log(`[Canvas] ${'draw' in imageData ? 'Band rendering and upload' : 'putImageData upload'} took ${(performance.now() - start).toFixed(2)}ms`);
 		PerfTrace.mark('canvas-upload');
 	}
 
@@ -4690,11 +4693,13 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 					PerfTrace.mark('await-settings');
 					// Trigger deferred rendering for the appropriate processor
 					let deferredImageData = null;
+					let deferredBands: CanvasBands | undefined;
 					let deferredCanvasAlreadyRendered = false;
 					const pendingScientific = scientificProcessors.find(processor => !!processor._pendingRenderData);
 
 					if (tiffProcessor._pendingRenderData) {
 						deferredImageData = await tiffProcessor.performDeferredRender({
+							deferBands: (bands: CanvasBands) => { deferredBands = bands; },
 							collectHistogram: histogramOverlay.getVisibility(),
 							targetCanvas: canvas,
 							placeholderImageData: primaryImageData
@@ -4786,7 +4791,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 							// avoids ever showing that black canvas.
 							const ctx = ensure2dCanvasContext();
 							if (ctx) {
-								await renderImageDataToCanvas(deferredImageData, ctx);
+								await renderImageDataToCanvas(deferredBands || deferredImageData, ctx);
 								primaryImageData = ON_CANVAS;
 							}
 						}
@@ -5902,7 +5907,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 					_levelRefineRequestedAt = performance.now();
 				}
 			}
+			let bands: CanvasBands | undefined;
 			const newImageData = await processor.renderWithSettings({
+				deferBands: plan => { bands = plan; },
 				collectHistogram: histogramOverlay.getVisibility(),
 				targetCanvas: gpuCanvas || renderCanvas,
 				placeholderImageData: primaryImageData,
@@ -5914,7 +5921,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			} else {
 				const ctx = ensure2dCanvasContext();
 				if (!ctx) return;
-				await renderImageDataToCanvas(newImageData, ctx);
+				await renderImageDataToCanvas(bands || newImageData, ctx);
 				if (renderGeneration !== navigation.generation) return;
 			}
 			if (processor === ppmProcessor || imageElement instanceof HTMLImageElement) swapImageElementToCanvas();

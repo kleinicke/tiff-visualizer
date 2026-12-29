@@ -363,21 +363,23 @@ async function classAndInvertedPreviews(wasm) {
 // extrema off the preview grid, and detail reads across tile boundaries.
 async function tiledRawPreview(wasm) {
  const { tryFilePreview, readFileRegion } = await import('../out/media/modules/file-tiff-preview.js');
- const { tryParallelTiffDetail } = await import('../out/media/modules/strip-parallel-decode.js');
- for (const bits of [8, 16, 32]) {
-  const float = bits === 32;
-  const width = 32800, height = 300, tw = 256, tl = 128, size = bits / 8;
+ const { tryParallelTiffDetail, tryParallelTiffPreview } = await import('../out/media/modules/strip-parallel-decode.js');
+ const { takeTiffRegion } = await import('../out/media/modules/wasm-decoders.js');
+ for (const [bits, format] of [[8, 1], [16, 1], [32, 3], [32, 1], [32, 2]]) {
+  const float = format === 3, integer32 = bits === 32 && !float;
+  const width = 32800, height = integer32 ? 35 : 300, tw = 256, tl = integer32 ? 16 : 128, size = bits / 8;
   const across = Math.ceil(width / tw), down = Math.ceil(height / tl), n = across * down;
-  const max = float ? 1000.5 : 2 ** bits - 1;
-  const sample = (x, y) => x === 33 && y === 5 ? max : x === 1 && y === 299 ? 0
-   : float && x === 40 && y === 7 ? NaN : (x * 7 + y * 31) % (float ? 997 : max - 3) + 2;
+  const max = float ? 1000.5 : format === 2 ? 2147483647 : 2 ** bits - 1;
+  const min = format === 2 ? -2147483647 : 0;
+  const sample = (x, y) => x === 33 && y === 5 ? max : x === 1 && y === height - 1 ? min
+   : float && x === 40 && y === 7 ? NaN : (x * 7 + y * 31) % (float ? 997 : max - 3) + (format === 2 ? -5000 : 2);
   const tileBytes = tw * tl * size;
   const header = 512 + 8 * n;
   const bytes = new Uint8Array(header + n * tileBytes);
   const view = new DataView(bytes.buffer);
   const tags = [
    [256, 4, width], [257, 4, height], [258, 3, bits], [259, 3, 1], [262, 3, 1], [277, 3, 1],
-   [322, 3, tw], [323, 3, tl], [324, 4, 512, n], [325, 4, 512 + 4 * n, n], [339, 3, float ? 3 : 1],
+   [322, 3, tw], [323, 3, tl], [324, 4, 512, n], [325, 4, 512 + 4 * n, n], [339, 3, format],
   ];
   bytes.set([73, 73, 42, 0, 8, 0, 0, 0, tags.length, 0]);
   tags.forEach(([tag, type, value, count = 1], i) => {
@@ -395,12 +397,31 @@ async function tiledRawPreview(wasm) {
     // Padding holds values outside the true range.
     const v = x < width && y < height ? sample(x, y) : float ? ((x + y) % 2 ? 1e30 : -1e30) : (x + y) % 2 ? max : 0;
     if (float) view.setFloat32(base + (r * tw + c) * 4, v, true);
+    else if (integer32) view[format === 2 ? 'setInt32' : 'setUint32'](base + (r * tw + c) * 4, v, true);
     else if (bits === 8) bytes[base + r * tw + c] = v;
     else view.setUint16(base + (r * tw + c) * 2, v, true);
    }
   }
   const reduction = wasm.tiff_preview_reduction(bytes);
   assert.ok(reduction > 1);
+  if (integer32) {
+   // A raw integer tile has the same byte count as float32. Convert its
+   // samples for the preview and retain every stored bit for inspection.
+   const preview = await tryParallelTiffPreview(bytes.slice().buffer, wasm);
+   assert.ok(preview?.data instanceof Float32Array);
+   assert.deepEqual([preview.sampleFormat, preview.bitsPerSample], [format, bits]);
+   assert.deepEqual([preview.min, preview.max], [Math.fround(min), Math.fround(max)]);
+   const w = Math.ceil(width / reduction), h = Math.ceil(height / reduction);
+   assert.deepEqual([preview.width, preview.height], [w, h]);
+   assert.deepEqual(preview.data, Float32Array.from({ length: w * h }, (_, i) =>
+    sample(i % w * reduction, Math.floor(i / w) * reduction)));
+   const serial = wasm.decode_tiff_preview(bytes);
+   assert.deepEqual(serial.take_data_as_f32(), preview.data);
+   serial.free();
+   const region = takeTiffRegion(wasm.decode_tiff_region(bytes, 0, 33, 5, 1, 1));
+   assert.equal(region.exactData[0], max);
+   continue;
+  }
   const file = {
    parallelReads: 4, size: bytes.length,
    async read(start, length, signal) { signal?.throwIfAborted(); return bytes.subarray(start, start + length); },

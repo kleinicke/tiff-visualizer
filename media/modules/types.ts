@@ -39,6 +39,14 @@ export interface RenderOptions {
   nodataValue?: number;
 }
 
+/** A large CPU render can write into the final canvas in bounded bands.
+ * The view decides when it is safe to draw, after checking the load generation. */
+export interface CanvasBands {
+  width: number;
+  height: number;
+  draw(context: CanvasRenderingContext2D): void;
+}
+
 /**
  * Options passed into a processor's deferred-render / render*WithSettings()
  * entry points. These originate from the webview's updateSettings message
@@ -48,6 +56,7 @@ export interface RenderOptions {
  */
 export interface DeferredRenderOptions {
   targetCanvas?: HTMLCanvasElement;
+  deferBands?: (bands: CanvasBands) => void;
   collectHistogram?: boolean;
   placeholderImageData?: ImageData;
   renderHistogramResult?: any;

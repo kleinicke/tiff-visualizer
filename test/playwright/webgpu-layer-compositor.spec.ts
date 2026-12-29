@@ -53,10 +53,7 @@ function skipWhenGpuDied(error: string | undefined): void {
 // developer machine, so timing gates scale rather than turning into flakes.
 const performanceScale = process.env.CI ? 4 : 1;
 
-test('WebGPU channel composites follow the samples across equal-sized slices', async ({ page }) => {
-	await page.route('http://127.0.0.1/**', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }));
-	await page.goto('http://127.0.0.1/');
-	test.skip(!(await hasWebGpuAdapter(page)), 'This runner exposes no WebGPU adapter');
+async function loadChannelCompositor(page: import('@playwright/test').Page): Promise<void> {
 	const bundle = buildSync({
 		stdin: {
 			contents: "export * from './channel-composite'; export * from './webgpu-channel-compositor';",
@@ -65,6 +62,49 @@ test('WebGPU channel composites follow the samples across equal-sized slices', a
 		bundle: true, write: false, format: 'iife', globalName: 'ChannelTest', platform: 'browser', target: 'chrome120',
 	}).outputFiles[0].text;
 	await page.addScriptTag({ content: bundle });
+}
+
+test('a dropped WebGPU canvas keeps channel compositing on the CPU', async ({ page }) => {
+	await loadChannelCompositor(page);
+	const result = await page.evaluate(async () => {
+		const { WebGPUChannelCompositor, compositeChannels } = (window as any).ChannelTest;
+		const errors: string[] = [];
+		let destroyed = 0;
+		const device = {
+			destroy() { destroyed++; },
+			pushErrorScope() {},
+			async popErrorScope() { throw new DOMException('Instance dropped in popErrorScope', 'OperationError'); },
+		};
+		Object.defineProperty(navigator, 'gpu', { configurable: true, value: {
+			requestAdapter: async () => ({ requestDevice: async () => device }),
+			getPreferredCanvasFormat: () => 'rgba8unorm',
+		} });
+		const original = HTMLCanvasElement.prototype.getContext;
+		HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, type: string, ...args: any[]) {
+			return type === 'webgpu' ? { configure() {}, getCurrentTexture: () => ({ createView() {} }) }
+				: original.call(this, type, ...args);
+		} as typeof original;
+		const gpu = new WebGPUChannelCompositor((message: string) => errors.push(message));
+		const ready = await Promise.all([gpu.initialize(), gpu.initialize()]);
+		const planes = [{ index: 0, width: 2, height: 1, data: Float32Array.of(10, 0) }];
+		const settings = [{ visible: true, color: '#ff0000', min: 0, max: 10, opacity: 1, colormap: 'none' }];
+		const image = gpu.render(planes, settings, 2, 1) ?? compositeChannels(planes, settings, 2, 1);
+		return { ready, destroyed, unavailable: gpu.isUnavailable(), errors, pixels: Array.from(image.data) };
+	});
+	expect(result.errors).toHaveLength(1);
+	expect(result.errors[0]).toContain('canvas texture is unavailable');
+	expect(result.errors[0]).toContain('Instance dropped in popErrorScope');
+	expect(result.ready).toEqual([false, false]);
+	expect(result.destroyed).toBe(1);
+	expect(result.unavailable).toBe(true);
+	expect(result.pixels).toEqual([255, 0, 0, 255, 0, 0, 0, 255]);
+});
+
+test('WebGPU channel composites follow the samples across equal-sized slices', async ({ page }) => {
+	await page.route('http://127.0.0.1/**', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }));
+	await page.goto('http://127.0.0.1/');
+	test.skip(!(await hasWebGpuAdapter(page)), 'This runner exposes no WebGPU adapter');
+	await loadChannelCompositor(page);
 	const result = await page.evaluate(async () => {
 		const { WebGPUChannelCompositor, compositeChannels } = (window as any).ChannelTest;
 		const errors: string[] = [];

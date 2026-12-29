@@ -24,6 +24,10 @@ test('packed and linear RGB textures render identically to RGB textures', async 
 	const results = await page.evaluate(() => {
 		const Renderer = (window as any).FloatRendererTest.WebGL2FloatRenderer;
 		const output: { label: string; layouts: string[]; differences: number }[] = [];
+		// Keep one context per layout. Creating 72 contexts here repeatedly
+		// compiles the same shaders and can evict other canvases on the page.
+		const target = () => ({ renderer: new Renderer(), canvas: document.createElement('canvas') });
+		const targets = { packed: target(), linear: target(), rgb: target() };
 		for (const [width, height] of [[37, 23], [40, 20]]) {
 			const pixels = width * height;
 			const make = (Carrier: any, scale: number) => {
@@ -46,9 +50,8 @@ test('packed and linear RGB textures render identically to RGB textures', async 
 					return layout !== 'packed' && name === this.MAX_TEXTURE_SIZE ? width * 2 : original.call(this, name);
 				};
 				try {
-					const renderer = new Renderer();
+					const { renderer, canvas } = targets[layout];
 					renderer.allowLinearRgb = layout !== 'rgb';
-					const canvas = document.createElement('canvas');
 					if (!renderer.render(canvas, params)) { throw new Error(`render failed for ${params.label}`); }
 					const copy = document.createElement('canvas');
 					copy.width = width; copy.height = height;
@@ -62,14 +65,20 @@ test('packed and linear RGB textures render identically to RGB textures', async 
 			};
 			for (const item of cases) {
 				for (const rgbAs24BitGrayscale of [false, true]) {
+					// Packed depth uses the combined 24-bit value. A single
+					// channel's range clips nearly the whole reference to white.
+					const max = rgbAs24BitGrayscale ? 0xffffff : item.max;
+					const typeMax = rgbAs24BitGrayscale ? 0xffffff : item.typeMax;
+					const data = rgbAs24BitGrayscale && item.isFloat ? floats.map((v: number) => v * 100) : item.data;
 					for (const flipY of [false, true]) {
 						const params = {
 							label: `${width}x${height} ${item.name} rgb24=${rgbAs24BitGrayscale} flip=${flipY}`,
-							data: item.data, width, height, channels: 3, isFloat: item.isFloat,
-							min: item.min, max: item.max, typeMax: item.typeMax, flipY,
+							// A fresh array keeps every upload under test, even on a settings change.
+							data: data.slice(), width, height, channels: 3, isFloat: item.isFloat,
+							min: item.min, max, typeMax, flipY,
 							nanColor: { r: 255, g: 0, b: 255 },
 							settings: {
-								normalization: { min: item.min, max: item.max, autoNormalize: false, gammaMode: false },
+								normalization: { min: item.min, max, autoNormalize: false, gammaMode: false },
 								gamma: { in: 1, out: 1 }, brightness: { offset: 0 }, rgbAs24BitGrayscale,
 								displayColormap: 'none',
 							},
@@ -77,6 +86,7 @@ test('packed and linear RGB textures render identically to RGB textures', async 
 						const packed = draw(params, 'packed');
 						const linear = draw(params, 'linear');
 						const rgb = draw(params, 'rgb');
+						if (new Set(rgb.pixels).size < 20) { throw new Error(`flat reference for ${params.label}`); }
 						let differences = 0;
 						for (let i = 0; i < rgb.pixels.length; i++) {
 							if (packed.pixels[i] !== rgb.pixels[i] || linear.pixels[i] !== rgb.pixels[i]) { differences++; }
@@ -86,6 +96,7 @@ test('packed and linear RGB textures render identically to RGB textures', async 
 				}
 			}
 		}
+		for (const { renderer } of Object.values(targets)) { renderer.dispose(); }
 		return output;
 	});
 	for (const result of results) {
@@ -129,6 +140,8 @@ test('mirroring in the shader draws the same as a mirrored copy, from one upload
 			const span = item.typeMax - item.typeMin;
 			const renderer = new WebGL2FloatRenderer();
 			const canvas = document.createElement('canvas');
+			const referenceRenderer = new WebGL2FloatRenderer();
+			const reference = document.createElement('canvas');
 			let differences = 0;
 			let distinct = 0;
 			const textures = new Set();
@@ -155,8 +168,7 @@ test('mirroring in the shader draws the same as a mirrored copy, from one upload
 				if (!renderer.render(canvas, { ...params, data: item.data, nodataValue: item.nodata, mirrorPivot: pivot })) { throw new Error('render failed'); }
 				textures.add(renderer.texture);
 				const shader = read(canvas);
-				const reference = document.createElement('canvas');
-				if (!new WebGL2FloatRenderer().render(reference, {
+				if (!referenceRenderer.render(reference, {
 					...params, data: mirrorSamples(item.data, 1, pivot),
 					nodataValue: item.nodata === undefined ? undefined : pivot - item.nodata,
 				})) { throw new Error('reference failed'); }
@@ -164,6 +176,8 @@ test('mirroring in the shader draws the same as a mirrored copy, from one upload
 				differences += shader.filter((value, i) => value !== copied[i]).length;
 				distinct = Math.max(distinct, new Set(shader).size);
 			}
+			renderer.dispose();
+			referenceRenderer.dispose();
 			return { name: item.name, differences, uploads: textures.size, varied: distinct > 20 };
 		});
 	});
