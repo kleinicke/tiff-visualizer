@@ -1874,7 +1874,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 
 		const parts = [];
 		if (fetchMs > 0) { parts.push(`read ${fetchMs.toFixed(0)}ms`); }
-		if (decodeMs > 0) { parts.push(`decode ${decodeMs.toFixed(0)}ms${engine ? ` [${engine}]` : ''}`); }
+		// A streamed decode may finish with the last byte. Its measured
+		// tail can be zero, but the selected decoder is still meaningful.
+		if (mark) { parts.push(`decode ${decodeMs.toFixed(0)}ms${engine ? ` [${engine}]` : ''}`); }
 		if (moduleMs >= 1) { parts.push(`modules ${moduleMs.toFixed(0)}ms`); }
 		if (planesMs >= 1) { parts.push(`planes ${planesMs.toFixed(0)}ms`); }
 		if (projectMs >= 1) { parts.push(`project ${projectMs.toFixed(0)}ms`); }
@@ -2368,9 +2370,11 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// terminated and interfere with the newest image.
 		for (const p of allProcessors) { p.loadSignal = navigation.signal; }
 		setupImageLoading();
+		// setupMessageHandling drains the inbox synchronously. A queued
+		// collection update needs its counter before the first key press.
+		createImageCollectionOverlay();
 		setupMessageHandling();
 		setupEventListeners();
-		createImageCollectionOverlay();
 		createNavOverlay();
 		createLayeredPreviewOverlay();
 		createFilenameBadge();

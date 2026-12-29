@@ -296,18 +296,18 @@ const READ_SCRATCH_BYTES = 1024 * 1024;
 // strand every range, even when the caller holds both "stream" and "done".
 const activeReaders = new Set<ReadableStreamBYOBReader>();
 
-function readParts(total: number, count: number,
-	open: (start: number, length: number, signal: AbortSignal) => ReadableStream<Uint8Array> | Promise<ReadableStream<Uint8Array>>,
-	signal?: AbortSignal): { stream: TiffImageStream; done: Promise<ArrayBuffer> } {
+/** The reader publishes only the contiguous prefix. A host preview can
+ * fulfil a request without ever allocating a whole-file buffer. */
+export function createTiffStream(total: number) {
 	const waiters: { end: number; resolve: () => void; reject: (error: Error) => void }[] = [];
 	const stream: TiffImageStream = {
 		total,
 		received: 0,
-		bytes: new Uint8Array(total),
+		bytes: null,
 		error: null,
 		whenAvailable(end: number) {
 			if (this.error) { return Promise.reject(this.error); }
-			if (this.received >= Math.min(end, this.total)) { return Promise.resolve(); }
+			if (this.rawPreview || this.received >= Math.min(end, this.total)) { return Promise.resolve(); }
 			return new Promise((resolve, reject) => waiters.push({ end, resolve, reject }));
 		},
 	};
@@ -315,13 +315,21 @@ function readParts(total: number, count: number,
 		for (let i = waiters.length - 1; i >= 0; i--) {
 			const waiter = waiters[i];
 			if (stream.error) { waiter.reject(stream.error); }
-			else if (stream.received >= Math.min(waiter.end, total)) { waiter.resolve(); }
+			else if (stream.rawPreview || stream.received >= Math.min(waiter.end, total)) { waiter.resolve(); }
 			else { continue; }
 			waiters.splice(i, 1);
 		}
 	};
+	return { stream, settle };
+}
+
+function readParts(total: number, count: number,
+	open: (start: number, length: number, signal: AbortSignal) => ReadableStream<Uint8Array> | Promise<ReadableStream<Uint8Array>>,
+	signal?: AbortSignal): { stream: TiffImageStream; done: Promise<ArrayBuffer> } {
+	const { stream, settle } = createTiffStream(total);
+	const bytes = new Uint8Array(total);
+	stream.bytes = bytes;
 	const done = (async () => {
-		const bytes = stream.bytes!;
 		const controller = new AbortController();
 		const abort = () => controller.abort();
 		const ranges = Array.from({ length: count }, (_, i) => ({

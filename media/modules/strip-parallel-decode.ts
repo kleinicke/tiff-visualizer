@@ -1432,12 +1432,20 @@ export async function tryStreamingStripParallelDecode(
 		if (!prefix?.singleImage || !stream.bytes) { return null; }
 		await stream.whenAvailable(prefix.needed);
 		const head = prefix.metadata();
+		let result: StreamedTiffDecode;
 		if (wasm?.tiff_preview_reduction?.(head) > 0) {
 			const preview = await tryParallelTiffPreview(head, wasm, stream, onDispatched);
-			return preview ? { preview } : null;
+			if (!preview) { return null; }
+			result = { preview };
+		} else {
+			const strips = await tryStripParallelDecode(head, wasm, stream, onDispatched);
+			if (!strips) { return null; }
+			result = { strips };
 		}
-		const strips = await tryStripParallelDecode(head, wasm, stream, onDispatched);
-		return strips ? { strips } : null;
+		// An IFD can put every strip before the last chunk. A failed
+		// revision check there invalidates even a completed decode.
+		await stream.whenAvailable(stream.total);
+		return result;
 	} catch (error) {
 		console.warn('[StripPool] Streaming decode unavailable, waiting for the whole file:', error);
 		return null;

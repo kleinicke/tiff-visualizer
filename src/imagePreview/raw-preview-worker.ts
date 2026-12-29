@@ -46,7 +46,7 @@ async function preview(fd: number, size: number) {
 	const channels = 'channels' in layout ? layout.channels ?? 1 : 1;
 	const strips = 'strips' in layout ? layout.strips : undefined;
 	const { data, min, max } = await sampleFilePreview(input, layout, step,
-		(offset, _length, view) => read(view(), first + offset));
+		(offset, _length, view) => read(view(), first + offset), 'seekable');
 	const { mtimeMs, ctimeMs, ino, dev, size: length } = fstatSync(fd);
 	if (mtimeMs !== before.mtimeMs || ctimeMs !== before.ctimeMs || size !== length) { return null; }
 	return { layout: { mtimeMs, ctimeMs, ino, dev, size, first, width, height, bits, channels, strips }, head, data, min, max };

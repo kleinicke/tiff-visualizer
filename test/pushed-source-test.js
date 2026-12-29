@@ -41,6 +41,64 @@ async function main() {
 	const file = Uint8Array.from({ length: 100 }, (_, i) => (i * 37) & 0xff);
 	const chunk = (token, offset, end) => ({ type: 'sourceChunk', token, offset, bytes: file.slice(offset, end) });
 
+	{
+		// A TIFF offered for a collection switch can start decoding after its
+		// header arrives. It need not receive a full raster at all.
+		const { takePushedTiffStream } = await import('../out/media/modules/pushed-source.js');
+		offerPushedSource('image', 'large', 512 * 1024 * 1024);
+		const large = takePushedTiffStream('image', 1);
+		assert.deepEqual(requests.pop(), { type: 'sourceRequest', token: 'large', offset: 0, allowPreview: true });
+		assert.equal(large.stream.bytes, null);
+		const waiting = large.stream.whenAvailable(16);
+		const preview = { head: Uint8Array.of(1), pixels: Uint8Array.of(8), min: 1, max: 10 };
+		post({ type: 'sourceChunk', token: 'large', offset: 0, rawPreview: preview });
+		await waiting;
+		assert.equal((await large.done).byteLength, 0);
+		assert.equal(large.stream.bytes, null);
+		assert.deepEqual(large.stream.rawPreview, { ...preview, token: 'large' });
+		await large.stream.whenAvailable(64);
+
+		offerPushedSource('image', 'fallback', 100);
+		assert.equal(takePushedTiffStream('image', 101), null);
+		const read = takePushedTiffStream('image', 100);
+		requests.pop();
+		const header = read.stream.whenAvailable(16);
+		post(chunk('fallback', 0, 40));
+		await header;
+		assert.equal(read.stream.received, 40);
+		assert.deepEqual(read.stream.bytes.slice(0, 40), file.slice(0, 40));
+		// A late preview cannot replace the beginning of a whole-file read.
+		post({ type: 'sourceChunk', token: 'fallback', offset: 0, rawPreview: preview });
+		post(chunk('fallback', 40, 100));
+		assert.equal(read.stream.rawPreview, undefined);
+		const whole = await read.done;
+		assert.equal(whole, read.stream.bytes.buffer);
+		assert.deepEqual(new Uint8Array(whole), file);
+
+		// In-place rewrites can be detected only after earlier strips
+		// reached the pool. Reject the remaining waiters and the whole read.
+		offerPushedSource('image', 'changed', 100);
+		const changing = takePushedTiffStream('image', 1);
+		requests.pop();
+		post(chunk('changed', 0, 40));
+		await changing.stream.whenAvailable(16);
+		const refused = [changing.stream.whenAvailable(90), changing.done].map(p => assert.rejects(p, /changed/));
+		post({ type: 'sourceChunk', token: 'changed', offset: 40, error: 'the file changed while it was read' });
+		await Promise.all(refused);
+		await assert.rejects(changing.stream.whenAvailable(1), /changed/);
+		assert.equal(takePushedSource('image'), null, 'the fallback read cannot pick up the rejected offer');
+
+		offerPushedSource('old', 'old-tiff', 100);
+		const replaced = takePushedTiffStream('old', 1);
+		requests.pop();
+		const rejected = [
+			replaced.stream.whenAvailable(16), replaced.stream.whenAvailable(80), replaced.done,
+		].map(promise => assert.rejects(promise, { name: 'AbortError' }));
+		offerPushedSource('instead', 'new-tiff', 100, 1, true);
+		await Promise.all(rejected);
+		await assert.rejects(replaced.stream.whenAvailable(1), { name: 'AbortError' });
+		assert.equal(takePushedTiffStream('instead', 1), null);
+	}
 	assert.equal(takePushedSource('a'), null, 'nothing offered');
 	offerPushedSource('a', 't1', 100);
 	assert.equal(takePushedSource('b'), null, 'offered for another image');

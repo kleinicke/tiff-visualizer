@@ -25,6 +25,11 @@ test.beforeEach(async ({ page }) => {
     // Website tabs deliberately do not expose collection arrow navigation.
     window.addEventListener('message', event => {
       const data = event.data;
+      if ((window as any).__initialCollectionOnly) {
+        if (data?.type === 'switchToImage') delete data.collection;
+        if (data?.type === 'updateImageCollectionOverlay') event.stopImmediatePropagation();
+        return;
+      }
       if (data?.type === 'switchToImage') data.collection = { totalImages: 2, currentIndex: 0, show: true };
       if (data?.type === 'updateImageCollectionOverlay') data.data = { totalImages: 2, currentIndex: 0, show: true };
     });
@@ -40,6 +45,31 @@ test.beforeEach(async ({ page }) => {
       } });
     } });
   });
+});
+
+test('a collection sent before viewer startup accepts the first arrow key', async ({ page }) => {
+  await page.addInitScript(() => {
+    // Simulate VS Code queuing the complete collection while the viewer
+    // bundle loads. Do not repair the state with a later host update.
+    (window as any).__initialCollectionOnly = true;
+    (window as any).__tiffVisualizerInbox = {
+      messages: [
+        { type: 'updateImageCollectionOverlay', data: { totalImages: 5, currentIndex: 0, show: true } }
+      ],
+      listener: () => {},
+      claimed: [],
+    };
+  });
+  await page.goto('/');
+  await page.locator('#web-file-input').setInputFiles(path.resolve('test-samples/house.tif'));
+  await expect(page.locator('body')).toHaveClass(/ready/);
+  const overlay = page.locator('.image-collection-overlay');
+  await expect(overlay.locator('.image-counter')).toHaveText('1 of 5');
+  await expect(overlay).toBeVisible();
+  await page.keyboard.press('ArrowRight');
+  await expect.poll(() => page.evaluate(() =>
+    (window as any).__collectionMessages.filter((m: any) => m.type === 'toggleImage').length
+  )).toBe(1);
 });
 
 for (const format of ['dicom', 'ome'] as const) {

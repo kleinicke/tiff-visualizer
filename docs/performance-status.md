@@ -13,6 +13,67 @@ Machine caveat: M1 Pro, 16 GB, heavy swap, and background load averages of
 end-to-end times. Long single-window runs get throttled (see the practical
 notes); compare batched runs only.
 
+## Large local TIFFs in VS Code, 29 December 2026
+
+Switching images used to send the entire next TIFF through the webview,
+even if opening it in a new editor would only send a preview. Both paths
+can now start from incoming strips or a host preview. A validated single
+image that fits at full resolution skips the host preview worker. On
+uncompressed unsigned 8- and 16-bit strips the worker can seek directly
+to the remaining preview rows once it has seen both possible extremes.
+Alpha does not count towards the RGB range. A late extreme, narrower
+range or floating-point data can still require scanning the whole raster.
+
+Warm medians in ms on VS Code 1.151 against `b1bb48ea`. The open and
+switch columns use the viewer's `visible` time. The last column is the
+median of the longest gaps between animation frames during a switch.
+
+| Raw TIFF | Separate editor | Next in collection | Frame gap |
+| --- | ---: | ---: | ---: |
+| RGB8 photo, 48,384 × 3,024 | 186 → 149 | 669.5 → 89 | 96.5 → 16.9 |
+| RGB8, early extremes, 48,771 × 2,757 | 168.5 → 134.5 | 603.5 → 75 | 77.3 → 16.3 |
+| RGBA8, late extremes, 65,537 × 1,171 | 172 → 165.5 | 414 → 98.5 | 46.8 → 17.2 |
+| Gray16, narrow range, 32,778 × 4,119 | 163 → 152.5 | 363 → 104.5 | 43.1 → 13.3 |
+| Float32, 16,384 × 8,192 | 249 → 259 | 881 → 218 | 102.7 → 21.2 |
+| Float32, 8,192 × 8,192, full resolution | 595.5 → 492.5 | 513 → 445.5 | 201.8 → 100.7 |
+
+Run `scripts/benchmark-vscode.mjs` with `ITER=5`, once for individual
+opens and once with `SCENARIO=collection` for ArrowRight switches. Use
+eight fresh windows per experiment in ABBA BAAB order. Skip each first
+round, leaving 16 comparisons per file. Use contiguous little-endian
+strips, 16 rows for the repeated photo and larger depth map, one strip
+for the smaller depth map and 127 rows for the synthetic integers.
+For the latter, keep values 20 codes inside the range and put the
+extremes in the first or last three rows as indicated. Alternate
+transparent and opaque alpha.
+
+The five preview cases won all 80 warm switch comparisons. The smaller
+depth map still needs every sample and won 11 of 16. Separate opens
+showed smaller gains. A second run from the same directory put the
+larger float file at 257.5 → 228 ms and the photo at 202 → 151.5 ms.
+The float result varied with load. A separate 216-open check of smaller
+integer files found changes of at most 5 ms in either direction.
+
+Repeating the collection run with both builds in the same directory
+confirmed all 120 preview wins, including first switches. Full-resolution
+switches varied. On the 8,192-square float file the first switch took
+473.5 → 501.5 ms in eight pairs and repeat switches took 420 → 383.5 ms.
+The first switch was also slower in a smaller four-file collection.
+Frame gaps typically shrank, but do not assume faster full-resolution
+switching. When testing the first switch, verify the on-screen counter.
+An early collection update used to race the creation of that control,
+which could leave the arrow keys inactive until another host update.
+
+For 1:1 detail, narrow crops of wide uncompressed rasters can use
+concurrent row reads on desktop. Eleven requests from the photo at the
+recorded viewport read 2.30 MiB instead of 104.46 MiB, taking 2.57 ms
+instead of 7.34 ms in the host reader over 18 warm pairs. Keep contiguous
+reads for browser crops where individual File slices cost more. During
+rapid switching, check the preview and visible 1:1 pixels against the
+old build and the original rows. Include a file edit during transfer
+and a retry after an edit. Both must discard the partial image.
+
+
 ## Floating-point TIFF predictors and EXR, 29 December 2026
 
 A single-channel TIFF with floating-point prediction (Predictor 3)

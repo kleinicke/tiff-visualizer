@@ -13,6 +13,7 @@
  */
 
 import { releaseBuffer } from './release-buffer.js';
+import { createTiffStream } from './tiff-stream-prefix.js';
 
 type HostChannel = { postMessage: (message: unknown) => unknown };
 type Offer = { uri: string; token: string; size: number; mtime: number };
@@ -108,6 +109,18 @@ export function takePushedSource(uri: string, signal?: AbortSignal): Promise<Arr
 	return receive(offer, signal, cancel => { cancelActive = cancel; });
 }
 
+/** A collection TIFF can decode complete strips while the rest arrives.
+ * Already prefetched files stay on the ordinary whole-buffer path. */
+export function takePushedTiffStream(uri: string, minimum: number, signal?: AbortSignal) {
+	if (!channel || !offered || offered.uri !== uri || offered.size < minimum) { return null; }
+	const offer = offered;
+	offered = null;
+	cancelActive?.();
+	const progress = createTiffStream(offer.size);
+	const done = receive(offer, signal, cancel => { cancelActive = cancel; }, undefined, progress);
+	return { stream: progress.stream, done };
+}
+
 function sameFile(offer: Offer, uri: string, size: number, mtime: number): boolean {
 	return offer.uri === uri && offer.size === size && offer.mtime === mtime;
 }
@@ -122,11 +135,12 @@ function receive(
 	signal: AbortSignal | undefined,
 	onCancel: (cancel: () => void) => void,
 	onSettled?: () => void,
+	progress?: ReturnType<typeof createTiffStream>,
 ): Promise<ArrayBuffer> {
 	const host = channel!;
 	const { token, size } = offer;
 	return new Promise<ArrayBuffer>((resolve, reject) => {
-		let bytes: Uint8Array<ArrayBuffer> | undefined;
+		let bytes: Uint8Array<ArrayBuffer> | null = null;
 		let received = 0;
 		let retries = 0;
 		let idle: ReturnType<typeof setTimeout> | undefined;
@@ -136,6 +150,10 @@ function receive(
 			signal?.removeEventListener('abort', onAbort);
 			if (cancelActive === cancel) { cancelActive = null; }
 			onSettled?.();
+			if (progress) {
+				progress.stream.error = error;
+				progress.settle();
+			}
 			if (error) { reject(error); } else { resolve(bytes!.buffer); }
 		};
 		const cancel = () => finish(new DOMException('Pushed source replaced', 'AbortError'));
@@ -145,7 +163,10 @@ function receive(
 			idle = setTimeout(() => {
 				if (++retries > MAX_RETRIES) { finish(new Error('Pushed image source stalled')); } else { request(); }
 			}, STALL_MS);
-			host.postMessage({ type: 'sourceRequest', token, offset: received });
+			try {
+				host.postMessage({ type: 'sourceRequest', token, offset: received,
+					...(progress && !received && !retries ? { allowPreview: true } : {}) });
+			} catch (error) { finish(error instanceof Error ? error : new Error(String(error))); }
 		};
 		function onChunk(event: MessageEvent) {
 			const chunk = event.data;
@@ -153,6 +174,12 @@ function receive(
 			if (chunk.error) { finish(new Error(String(chunk.error))); return; }
 			// A chunk of a push this request has since replaced.
 			if (chunk.offset !== received) { return; }
+			if (progress && !received && chunk.rawPreview) {
+				progress.stream.rawPreview = { ...chunk.rawPreview, token };
+				bytes = new Uint8Array(0);
+				finish(null);
+				return;
+			}
 			if (!(chunk.bytes instanceof Uint8Array) || !chunk.bytes.byteLength) {
 				finish(new Error('Invalid source chunk'));
 				return;
@@ -163,11 +190,17 @@ function receive(
 				&& chunk.bytes.buffer.byteLength === size) {
 				bytes = chunk.bytes;
 			} else {
-				bytes ??= new Uint8Array(size);
+				try { bytes ??= new Uint8Array(size); }
+				catch (error) { finish(error instanceof Error ? error : new Error(String(error))); return; }
 				bytes.set(chunk.bytes, received);
 				releaseBuffer(chunk.bytes);
 			}
 			received += count;
+			if (progress) {
+				progress.stream.bytes = bytes;
+				progress.stream.received = received;
+				progress.settle();
+			}
 			if (received === size) { finish(null); return; }
 			retries = 0;
 			clearTimeout(idle);

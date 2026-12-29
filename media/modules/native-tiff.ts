@@ -181,7 +181,8 @@ type BandDecoder = (offset: number, length: number, counts: Uint32Array, first: 
  * computes the finite range over every source sample, including those off
  * the preview grid. A callback may reuse its storage after each band. */
 async function sampleBands(width: number, height: number, step: number, bits: number, decode: BandDecoder,
-	compressed?: NonNullable<ReturnType<typeof compressedPreviewLayout>>, window?: BandWindow, channels = 1) {
+	compressed?: NonNullable<ReturnType<typeof compressedPreviewLayout>>, access?: BandWindow | 'seekable', channels = 1) {
+	const window = access === 'seekable' ? undefined : access;
 	// Interleaved colour keeps whole pixels: `channels` samples per grid point.
 	const stride = Math.ceil(width / step) * channels;
 	const Carrier = previewCarrier(bits);
@@ -190,6 +191,15 @@ async function sampleBands(width: number, height: number, step: number, bits: nu
 	const rows = compressed?.strips.rows ?? previewRows(width * channels);
 	const units = window?.end ?? Math.ceil(height / rows);
 	let min = Infinity, max = -Infinity;
+	function store(part: PreviewPart, y: number) {
+		try {
+			const samples = part.take_data();
+			data.set(samples, Math.ceil(y / step) * stride);
+			releaseBuffer(samples);
+			if (part.min < min) { min = part.min; }
+			if (part.max > max) { max = part.max; }
+		} finally { part.free(); }
+	}
 	for (let i = window?.start ?? 0; i < units;) {
 		let last = i + 1;
 		let offset: number, length: number, counts: Uint32Array;
@@ -204,15 +214,19 @@ async function sampleBands(width: number, height: number, step: number, bits: nu
 			length = Math.min(rows, height - i * rows) * rowBytes;
 			counts = Uint32Array.of(length);
 		}
-		const part = await decode(offset, length, counts, i, rows);
-		try {
-			const samples = part.take_data();
-			data.set(samples, Math.ceil(i * rows / step) * stride);
-			releaseBuffer(samples);
-			if (part.min < min) { min = part.min; }
-			if (part.max > max) { max = part.max; }
-		} finally { part.free(); }
+		store(await decode(offset, length, counts, i, rows), i * rows);
 		i = last;
+		// Once both unsigned limits have been seen, no remaining sample
+		// can change Auto. Seek to each remaining preview row directly.
+		// A one-row band keeps the grid anchored to the original image.
+		if (access === 'seekable' && !compressed && step >= 4
+			&& (bits === 8 || bits === 16) && min === 0 && max === 2 ** bits - 1) {
+			const count = Uint32Array.of(rowBytes);
+			for (let y = Math.ceil(i * rows / step) * step; y < height; y += step) {
+				store(await decode(y * rowBytes, rowBytes, count, y, 1), y);
+			}
+			break;
+		}
 	}
 	return { data, min, max };
 }
@@ -292,14 +306,14 @@ interface FilePreviewInput {
 /** Takes ownership of the decoder input. Recreate the view after each
  * await since unrelated WASM allocations can replace the memory buffer. */
 export async function sampleFilePreview(input: FilePreviewInput, layout: NonNullable<ReturnType<typeof scalarPreviewLayout>>, step: number,
-	fill: (offset: number, length: number, view: () => Uint8Array) => void | Promise<void>, window?: BandWindow) {
+	fill: (offset: number, length: number, view: () => Uint8Array) => void | Promise<void>, access: BandWindow | 'seekable') {
 	try {
 		const memory = input.memory;
 		return await sampleBands(layout.width, layout.height, step, layout.bits, async (offset, length, counts, i, rows) => {
 			const address = input.input_ptr(length);
 			await fill(offset, length, () => new Uint8Array(memory.buffer, address, length));
 			return input.sample(counts, i, rows, step);
-		}, 'strips' in layout ? layout : undefined, window, 'channels' in layout ? layout.channels : 1);
+		}, 'strips' in layout ? layout : undefined, access, 'channels' in layout ? layout.channels : 1);
 	} finally { input.free(); }
 }
 

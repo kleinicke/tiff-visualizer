@@ -261,6 +261,8 @@ class InitialDataMessageHandler implements MessageHandler {
 		});
 		// Sync status bar to reflect current global histogram visibility
 		preview.syncHistogramStatusBar(histogramState.isVisible);
+		// The collection can grow before VS Code has a page to deliver to.
+		if (preview.imageCollection.length > 1) { preview.updateImageCollectionOverlay(); }
 		preview.sendDatasetManifest();
 	}
 }

@@ -19,6 +19,9 @@ export const PREFETCH_MAX_BYTES = 256 * 1024 * 1024;
 // nearly the entire file has been posted. Smaller messages leave time
 // for the viewer and decoder scripts to load between chunks.
 const MIB = 1024 * 1024;
+// Enough to overlap the booting viewer with disk I/O. Stop before a
+// delayed webview can queue an entire large image in the extension host.
+const PUSH_QUEUE_BYTES = 32 * MIB;
 
 type NodeFs = typeof import('fs');
 
@@ -81,6 +84,26 @@ export async function readLocalEnd(resource: vscode.Uri, length: number): Promis
 	} finally { await file.close(); }
 }
 
+// Pin full reads (including retries) and page reads to the revision
+// offered to the viewer. VS Code may round times to whole milliseconds.
+export function sameSourceTime(actual: number, offered?: number): boolean {
+	return !offered || Math.abs(actual - offered) < 1;
+}
+
+function checkSource(initial: import('fs').Stats, size: number, mtime?: number): void {
+	if (initial.size !== size || !sameSourceTime(initial.mtimeMs, mtime)) {
+		throw new Error('the file changed since it was opened');
+	}
+}
+
+// Check before posting the last chunk: only that chunk completes the
+// viewer's buffer. An error discards all pieces from this transfer.
+function checkUnchanged(initial: import('fs').Stats, final: import('fs').Stats): void {
+	if (final.size !== initial.size || final.mtimeMs !== initial.mtimeMs || final.ctimeMs !== initial.ctimeMs) {
+		throw new Error('the file changed while it was read');
+	}
+}
+
 /**
  * Posts bytes `start..size` of `resource` as `sourceChunk` messages tagged
  * with `token`, in file order. Stops quietly once `isCurrent` turns false (a
@@ -94,6 +117,7 @@ export async function pushSource(
 	size: number,
 	start: number,
 	isCurrent: () => boolean,
+	mtime?: number,
 ): Promise<void> {
 	const fs = nodeFs();
 	// Smaller messages let these decoders and the UI start sooner. Keep
@@ -104,6 +128,8 @@ export async function pushSource(
 	const chunkBytes = png ? MIB : smallChunks ? MIB / 2 : size >= 96 * MIB ? 2 * MIB : 8 * MIB;
 	let offset = start;
 	let failed = false;
+	let pending = 0;
+	let resume: (() => void) | undefined;
 	// A refused or rejected post would otherwise cost the page its
 	// five-second stall timeout. Only the first failure is current.
 	const report = async (reason: unknown, at: number) => {
@@ -120,7 +146,19 @@ export async function pushSource(
 		}
 		const handle = await fs.promises.open(resource.fsPath, 'r');
 		try {
+			const initial = mtime === undefined ? undefined : await handle.stat();
+			if (initial) { checkSource(initial, size, mtime); }
 			while (offset < size && !failed && isCurrent()) {
+				// Each chunk size divides the budget. A lost delivery must
+				// not leave a file descriptor open past the viewer's retry.
+				if (pending >= PUSH_QUEUE_BYTES) {
+					await new Promise<void>((resolve, reject) => {
+						const timer = setTimeout(() => reject(new Error('source delivery timed out')), 5000);
+						resume = () => { clearTimeout(timer); resolve(); };
+					});
+					resume = undefined;
+					if (failed || !isCurrent()) { return; }
+				}
 				const bytes = new Uint8Array(Math.min(chunkBytes, size - offset));
 				let filled = 0;
 				while (filled < bytes.length) {
@@ -130,15 +168,17 @@ export async function pushSource(
 					}
 					filled += bytesRead;
 				}
+				if (initial && offset + filled === size) { checkUnchanged(initial, await handle.stat()); }
 				if (failed || !isCurrent()) { return; }
-				// Do not block subsequent reads on the booting webview. A
-				// transfer of ownership can detach the sender's buffer.
+				// Posting can detach the buffer before the next read.
 				const at = offset;
-				const length = bytes.length;
-				void webview.postMessage({ type: 'sourceChunk', token, offset, bytes }).then(posted => {
+				pending += filled;
+				void postDetached(webview, { type: 'sourceChunk', token, offset, bytes }, bytes.buffer).then(posted => {
+					pending -= filled;
 					if (!posted) { void report('the viewer dropped a source chunk', at); }
-				}, error => report(error, at));
-				offset += length;
+					resume?.();
+				});
+				offset += filled;
 			}
 		} finally {
 			await handle.close();
@@ -180,11 +220,7 @@ export async function pushSourceRange(
 		const handle = await fs.promises.open(resource.fsPath, 'r');
 		try {
 			const initial = await handle.stat();
-			// VS Code can report whole milliseconds. Never use a newer
-			// same-size raster with the directory of the file we opened.
-			if (initial.size !== size || (mtime && Math.abs(initial.mtimeMs - mtime) >= 1)) {
-				throw new Error('the file changed since it was opened');
-			}
+			checkSource(initial, size, mtime);
 			while (at < end && isCurrent()) {
 				const bytes = new Uint8Array(Math.min(RANGE_PIECE_BYTES, end - at));
 				for (let filled = 0; filled < bytes.length;) {
@@ -199,11 +235,7 @@ export async function pushSourceRange(
 				if (!isCurrent()) { return; }
 				const count = bytes.length;
 				if (mtime !== undefined && at + count === end) {
-					// The last chunk completes the page in the viewer.
-					const final = await handle.stat();
-					if (final.size !== size || final.mtimeMs !== initial.mtimeMs || final.ctimeMs !== initial.ctimeMs) {
-						throw new Error('the file changed while it was read');
-					}
+					checkUnchanged(initial, await handle.stat());
 					if (!isCurrent()) { return; }
 				}
 				inFlight.push(postDetached(webview, { type: 'sourceRangeChunk', token, id, offset: at, bytes }, bytes.buffer));
@@ -268,6 +300,35 @@ export function startRawPreview(resource: vscode.Uri, size: number, wasm: string
 	return { result, cancel: () => { void worker.terminate(); } };
 }
 
+/** Gather only the visible columns of a wide raw image. Keep the queue
+ * bounded and let every outstanding read finish before the handle closes.
+ * A callback per row avoids creating a promise for every few KiB read. */
+async function readColumns(fs: NodeFs, fd: number, result: Uint8Array, start: number,
+	stride: number, row: number, height: number): Promise<boolean> {
+	let next = 0;
+	let failed = false;
+	const lane = () => new Promise<void>(resolve => {
+		function read(y: number, filled = 0) {
+			try {
+				fs.read(fd, result, y * row + filled, row - filled, start + y * stride + filled, (error, n) => {
+					if (error || !n) { failed = true; }
+					if (failed) { resolve(); }
+					else if (filled + n < row) { read(y, filled + n); }
+					else if (next < height) { read(next++); }
+					else { resolve(); }
+				});
+			} catch {
+				failed = true;
+				resolve();
+			}
+		}
+		if (failed) { resolve(); }
+		else { read(next++); }
+	});
+	await Promise.all(Array.from({ length: Math.min(12, height) }, lane));
+	return !failed;
+}
+
 /** A local detail request can only name a rectangle within the already
  * validated raster. File paths and byte offsets never come from the viewer. */
 export async function readRawRegion(resource: vscode.Uri, layout: RawLayout,
@@ -307,6 +368,13 @@ export async function readRawRegion(resource: vscode.Uri, layout: RawLayout,
 		const row = width * sampleBytes;
 		const start = layout.first + y * stride + x * sampleBytes;
 		const result = new Uint8Array(row * height);
+		// When most of each wide row is off screen the strided span can be
+		// tens of times larger than the requested pixels. For narrower images
+		// sequential reads still cost less than issuing one request per row.
+		if (stride >= 64 * 1024 && row * 4 <= stride && (height - 1) * (stride - row) >= MIB) {
+			return await readColumns(fs, file.fd, result, start, stride, row, height) && await unchanged()
+				? result : undefined;
+		}
 		// Read adjacent rows in bounded batches to avoid a syscall per row.
 		const rows = Math.max(1, Math.floor(4 * 1024 * 1024 / stride));
 		const scratch = row === stride || rows === 1 || height === 1 ? null

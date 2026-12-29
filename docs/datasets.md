@@ -90,14 +90,16 @@ levels, not separate pages. Resolution selection is automatic: opening and
 zooming choose an appropriate level, with original detail loaded over the
 preview when the layout and memory budget allow it.
 
-The read-only strip shows **Preview 1/8 · Detail 1:1**:
+The resolution strip shows the level currently drawn in the viewport.
+Its scale is independent of the display zoom percentage.
 
-- **Preview** is the background image's resolution relative to the original.
-  `1/8` means one preview pixel per eight original pixels along each axis;
-  `1:1` means full resolution. This is separate from the display zoom percentage.
-- **Detail** appears when finer pixels have actually been loaded over the preview.
-  It describes those patches, not necessarily the entire visible image.
-- Hover the strip for the original dimensions and loaded tile information.
+- **Preview 1/8** means one preview pixel spans eight original pixels along
+  each axis.
+- **Detail 1/4** replaces the preview label once finer patches are visible.
+  **Detail 1:1** means those patches show original pixels. Other parts of the
+  view can still be loading. Zoom out to the preview and its label returns.
+- Hover the strip for the original dimensions and, when detail is visible,
+  the number and size of the loaded tiles.
 
 The title and resolution strip share one line. No scale readout is shown when
 the preview is already 1:1. Click the title to collapse additional band or page
@@ -111,9 +113,9 @@ bounded set of detail tiles so the original image need not fit on one canvas.
 
 Cursor positions always use original image coordinates. An overview readout is
 labelled with its reduction; full-resolution values are reported when available.
-Supported single-page grayscale TIFFs without stored overviews generate a
-preview when they exceed the canvas limits. Float32 images also do so above
-130 megapixels. A 100 MP image that fits the canvas keeps the full-resolution
+Supported single-page grayscale and colour TIFFs without stored overviews
+generate a preview when they exceed the canvas limits. Single-channel
+Float32 images also do so above 130 megapixels. A 100 MP image that fits the canvas keeps the full-resolution
 loading path. See the [format notes](./formats.md) for exact pixel reads.
 
 ## CZI

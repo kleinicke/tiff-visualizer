@@ -384,6 +384,19 @@ async function main() {
 		assert.ok(result?.strips);
 		assert.deepEqual(result.strips.data, expected);
 		assert.deepEqual([result.strips.min, result.strips.max], [-17, 126]);
+		// All strips can precede a large trailer. The host checks for
+		// same-size replacements before it sends the final piece, even
+		// when the decoder never reads the trailer itself.
+		const padded = new Uint8Array(raw.length + 1024 * 1024);
+		padded.set(raw);
+		const changed = {
+			bytes: padded, total: padded.length, received: raw.length, error: null,
+			async whenAvailable(end) {
+				if (end > this.received) { throw new Error('the file changed while it was read'); }
+			},
+		};
+		const stale = await tryStreamingStripParallelDecode(changed, wasm, () => {});
+		assert.ok(!stale, 'a failed final chunk invalidates an already decoded raster');
 		const bootstrap = makeStream(raw, 524288);
 		bootstrap.nativeWorker = true;
 		assert.equal(await tryStreamingStripParallelDecode(bootstrap, wasm), null);

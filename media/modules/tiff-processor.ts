@@ -12,9 +12,9 @@ import { TiffWasmProcessor, getWasmModule, getWasmModuleSync } from './tiff-wasm
 import { announceCfaDetection, isDeclaredCfa } from './debayer.js';
 import { fetchSource, largeTiffSource, readParallel, selectedFile, selectedTiffReadStarted, smallTiffSource, takeRemoteHeader, takeSelectedTiff, STREAMED_TIFF_MIN_BYTES } from './selected-file.js';
 import { tryFilePreview, readFileRegion, type ScalarFileLayout } from './file-tiff-preview.js';
-import { readResponseAsStream, decodeTiffStream, tiffMetadataBytes, tiffDirectoriesImageFromSource } from './tiff-stream-prefix.js';
+import { type TiffImageStream, readResponseAsStream, decodeTiffStream, tiffMetadataBytes, tiffDirectoriesImageFromSource } from './tiff-stream-prefix.js';
 import { prewarmStripPool, decodeCompleteTiffStrips, decodeDirectPage, decodeTiffPageStrips, tryParallelTiffDetail, tryParallelTiffPreview, tryStreamingStripParallelDecode, type StripParallelResult } from './strip-parallel-decode.js';
-import { offeredRangeSize, readPushedBytes, readPushedRegion } from './pushed-source.js';
+import { offeredRangeSize, readPushedBytes, readPushedRegion, takePushedTiffStream } from './pushed-source.js';
 import { openGeotiffFallback, TiffRangeSource } from './remote-tiff-source.js';
 import { FileByteSource, MemoryByteSource, TiffRasterReadError } from './tiff-byte-source.js';
 import { RangedTiff, type TiffPart } from './ranged-tiff.js';
@@ -1065,7 +1065,7 @@ export class TiffProcessor {
 			let rawFileToken: string | null = null;
 			let rawFileSize = 0;
 			let fileStrips = null;
-			/** The whole file, when the standalone viewer read it as a stream. */
+			/** The whole file after a streamed read, unless the host supplied a preview. */
 			let streamedSource: ArrayBuffer | null = null;
 			let streamedReadMs = 0;
 			const warmupFor = (globalThis as any).__tiffVisualizerDecoderWarmup?.imageSourceUri;
@@ -1079,13 +1079,34 @@ export class TiffProcessor {
 				(globalThis as any).__tiffVisualizerDecoderWarmup?.releaseImageStream?.();
 			} else {
 				const warmup = (globalThis as any).__tiffVisualizerDecoderWarmup;
-				const stream = warmup?.imageSourceUri === src && !warmup.speculativeDecodeClaimed ? warmup.imageStream : null;
+				const initial = warmup?.imageSourceUri === src && !warmup.speculativeDecodeClaimed ? warmup.imageStream : null;
+				const streamStart = performance.now();
+				const pushed = !initial && this._sourceBufferSrc !== src
+					? takePushedTiffStream(src, STREAMED_TIFF_MIN_BYTES, loadSignal) : null;
+				const stream: TiffImageStream | undefined = initial ?? pushed?.stream;
 				if (stream) {
-					const streamStart = performance.now();
-					const mainWasm = getWasmModuleSync() || await getWasmModule();
-					const decoded = mainWasm
-						? await tryStreamingStripParallelDecode(stream, mainWasm)
-						: null;
+					const decode = async (input: TiffImageStream) => {
+						const mainWasm = getWasmModuleSync() || await getWasmModule();
+						return mainWasm ? tryStreamingStripParallelDecode(input, mainWasm) : null;
+					};
+					let decoded;
+					if (pushed) {
+						try {
+							const result = await decodeTiffStream(pushed, decode);
+							decoded = result.decoded;
+							streamedSource = result.buffer.byteLength ? result.buffer : null;
+							streamedReadMs = result.readEnd - streamStart;
+							streamedMs = result.decodeTailMs;
+						} catch (error) {
+							loadSignal?.throwIfAborted();
+							// The ordinary URI read below can recover a failed push.
+							console.warn('[TIFF] Collection stream unavailable', error);
+						}
+					} else {
+						decoded = await decode(stream);
+						warmup.releaseImageStream?.(decoded ? 'decoded' : undefined);
+						streamedMs = performance.now() - streamStart;
+					}
 					streamed = decoded?.strips ?? null;
 					streamedPreview = decoded?.preview ?? null;
 					if (streamedPreview && stream.rawPreview) {
@@ -1095,8 +1116,6 @@ export class TiffProcessor {
 							fileStrips = { head: stream.rawPreview.head.slice().buffer, size: rawFileSize };
 						}
 					}
-					warmup.releaseImageStream?.(decoded ? 'decoded' : undefined);
-					streamedMs = performance.now() - streamStart;
 					if (loadSignal?.aborted) { throw new DOMException('Load superseded', 'AbortError'); }
 				} else if (!warmup && this._sourceBufferSrc !== src &&
 					// A small browser File can use the cancellable FileReader
@@ -1224,7 +1243,7 @@ export class TiffProcessor {
 			const fetchTime = performance.now() - startTime;
 			console.log(`[TiffProcessor] Fetch time: ${fetchTime.toFixed(2)}ms`);
 			if (!speculative) {
-				if ((streamedSource || scalarLayout) && (streamed || streamedPreview)) {
+				if ((streamedSource || scalarLayout || rawFileToken) && (streamed || streamedPreview)) {
 					PerfTrace.markWithTail('fetch', 'decode-wasm-strip-pool', streamedMs);
 				} else { PerfTrace.mark('fetch'); }
 			}

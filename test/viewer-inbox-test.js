@@ -110,7 +110,7 @@ async function checkBootstrap() {
 	const source = fs.readFileSync(path.join(__dirname, '..', 'src/imagePreview/imagePreview.ts'), 'utf8');
 	const reader = source.slice(source.indexOf('const createStream ='), source.indexOf('const imageBufferPromise ='));
 	const start = new Function('window', 'inbox', 'pushedBytes', 'pushToken', 'hostPushes', 'streamBytes',
-		reader.replace('${RAW_PREVIEW_MIN_BYTES}', '0') + '\nreturn { stream: imageStream, result: readPushed(imageStream) };');
+		reader.replace("${sourceStart === 'raw-preview'}", 'true') + '\nreturn { stream: imageStream, result: readPushed(imageStream) };');
 	const open = (size, ...early) => {
 		const { win, post } = page();
 		new Function('window', VIEWER_INBOX_SCRIPT)(win);

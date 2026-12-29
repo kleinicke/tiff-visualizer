@@ -440,6 +440,19 @@ function testContainerStateBelongsToTheCollectionEntry() {
 		preview._currentImageIndex = 0;
 		preview._webviewEditor = { webview: { asWebviewUri: uri => uri } };
 		preview.ensureLocalResourceRoots = () => {};
+		// Collection messages posted before the webview exists can be lost.
+		// A new page must get its current position even before it takes focus.
+		const { MessageRouter } = require('../out/collection-test/src/imagePreview/messageHandlers.js');
+		const sent = [];
+		preview.previewState = 1; // Visible, not the active editor.
+		preview._manager.appStateManager = { histogramState: { isVisible: false }, metadataVisible: false };
+		preview._webviewEditor.webview.postMessage = message => sent.push(message);
+		preview.syncHistogramStatusBar = () => {};
+		preview.sendDatasetManifest = () => {};
+		new MessageRouter({}, preview).handle({ type: 'get-initial-data' });
+		assert.deepStrictEqual(sent.find(m => m.type === 'updateImageCollectionOverlay')?.data,
+			{ currentIndex: 0, totalImages: 2, show: true }, 'a ready webview must know its collection');
+		delete preview.sendDatasetManifest;
 		preview.updateImageCollectionOverlay = () => {};
 		const messages = [];
 		preview.postViewerMessage = message => messages.push(message);
@@ -509,7 +522,7 @@ async function testRawPreviewHandoff() {
 	source.startRawPreview = () => {
 		const job = { cancelled: false, cancel() { this.cancelled = true; } };
 		job.result = new Promise(resolve => { job.finish = () => resolve({
-			layout: {}, head: new Uint8Array(16), data: Uint8Array.of(7, 42), min: 7, max: 42,
+			layout: { mtimeMs: 123.5 }, head: new Uint8Array(16), data: Uint8Array.of(7, 42), min: 7, max: 42,
 		}); });
 		jobs.push(job);
 		return job;
@@ -593,6 +606,51 @@ async function testRawPreviewHandoff() {
 		await preview.onSourceRequest({ token: latest, offset: 0 });
 		assert.deepStrictEqual(pushes[2], { token: latest, offset: 0 });
 		assert.strictEqual(jobs.length, 3, 'a PNG request never starts a TIFF preview job');
+
+		// The initial open and a later collection switch plan the same file.
+		// A prefetch, a non-TIFF request and a retry each need whole bytes.
+		const { URI } = require('vscode-uri');
+		const prefix = new Uint8Array(38);
+		prefix.set([73, 73, 42, 0, 8, 0, 0, 0, 2]);
+		prefix.set([0, 1, 4, 0, 1, 0, 0, 0, 0, 64], 10);
+		prefix.set([1, 1, 4, 0, 1, 0, 0, 0, 0, 32], 22);
+		const stat = { size: 512 * 1024 * 1024 + 4096, mtime: 123 };
+		preview._manager = {
+			identifyResource: async () => ({ stat, prefix }),
+			getResourceFormatHint: () => undefined,
+		};
+		const large = URI.file('/images/large.tif');
+		const { source: offered } = await preview.sourceOffer(large);
+		assert.equal(offered.size, stat.size);
+		assert.equal(preview._pushableSources.get(offered.token).mtime, stat.mtime);
+		assert.equal(await preview.pushableStat(large, source.PREFETCH_MAX_BYTES), undefined);
+		assert.equal(jobs.length, 3, 'a collection offer alone starts no worker');
+		const request = { token: offered.token, offset: 0 };
+		const delivered = preview.onSourceRequest({ ...request, allowPreview: true });
+		assert.equal(jobs.length, 4, 'request a file preview when switching to an oversized TIFF');
+		jobs.at(-1).finish();
+		await delivered;
+		assert.deepEqual(messages.at(-1).rawPreview.pixels, Uint8Array.of(7, 42));
+		assert.equal(preview._rawFile.token, offered.token);
+		assert.equal(preview._rawFile.resource, large, 'detail requests use the switched file');
+		assert.equal(pushes.length, 3, 'a switched preview replaces the whole-source push');
+		await preview.onSourceRequest(request);
+		assert.deepEqual(pushes.at(-1), request, 'an ordinary read of the same file still receives every byte');
+
+		stat.mtime = 9999;
+		const replacement = await preview.sourceOffer(large);
+		const newer = { token: replacement.source.token, offset: 0 };
+		const refused = preview.onSourceRequest({ ...newer, allowPreview: true });
+		jobs.at(-1).finish();
+		await refused;
+		assert.deepEqual(pushes.at(-1), newer, 'mismatched preview falls back to the revision-checked source');
+		assert.notEqual(preview._rawFile.token, newer.token);
+
+		prefix[31] = 16;
+		const smaller = await preview.sourceOffer(URI.file('/images/wide.tif'));
+		await preview.onSourceRequest({ token: smaller.source.token, offset: 0, allowPreview: true });
+		assert.deepEqual(pushes.at(-1), { token: smaller.source.token, offset: 0 });
+		assert.equal(jobs.length, 5, 'a TIFF that fits at full resolution needs no preview worker');
 		console.log('✅ desktop TIFF previews start with the webview, are pushed once and discarded on replacement');
 	} finally {
 		preview.cancelRawPreview();
