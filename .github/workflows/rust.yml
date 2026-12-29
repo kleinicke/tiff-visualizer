@@ -40,4 +40,4 @@ jobs:
         cargo check --locked -p scientific-image-decoders --all-targets --features heavy-codecs
 
     - name: Rust tests
-      run: cargo test --workspace --exclude jpegxr-wasm --all-features --locked
+      run: cargo test --workspace --all-features --locked

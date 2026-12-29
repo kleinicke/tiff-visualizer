@@ -120,6 +120,23 @@ async function main() {
 		partial++;
 	}
 	assert.ok(partial > 3, 'some cuts keep rows');
+
+	// The last packet of these files ends part way through a byte. Ignoring
+	// those bits accepted an incomplete row and changed the last pixels.
+	for (const name of ['f32', 'gray8', 'rgb8', 'hdr_screenshot']) {
+		const bytes = read(`standalone_${name}.jxr`);
+		const intact = decode(bytes);
+		const cut = decode(bytes.subarray(0, -1));
+		const match = /ends early: (\d+) of (\d+) rows/.exec(cut.metadata.notice);
+		assert.ok(match, `${name}: missing final byte`);
+		const rows = Number(match[1]);
+		assert.equal(Number(match[2]), intact.height);
+		assert.ok(rows > 0 && rows < intact.height, name);
+		const end = rows * intact.width * intact.channels;
+		assert.deepEqual(cut.data.subarray(0, end), intact.data.subarray(0, end), name);
+		assert.ok(cut.data.subarray(end).every(sample => sample === 0), name);
+	}
+
 	const planar = read('jpegxr/bgra32-planar.jxr');
 	const colours = decode(planar.subarray(0, Math.floor(planar.length * 0.8)));
 	assert.equal(colours.metadata.notice, 'The file does not hold its opacity channel');

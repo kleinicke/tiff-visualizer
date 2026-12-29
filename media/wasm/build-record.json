@@ -1,18 +1,18 @@
 {
   "tiff": {
-    "sources": "654e0ea2bf3be27a0fe480ef8d1d605bbbe24a31b84894b7d9362e5dbe7aa287",
+    "sources": "c2998b77bcfb4299f54f427c7767dc01db2ec77cd04e864616f01ada6086748c",
     "files": "ec9f1d8cba23a73a62eae41039450a5539ad70779db57e39dbb03210920072c7"
   },
   "codec": {
-    "sources": "654e0ea2bf3be27a0fe480ef8d1d605bbbe24a31b84894b7d9362e5dbe7aa287",
-    "files": "9d4ced4e53dd407465801ebccf4bffcb6f8d385e3e5c54206890d7e3f9889b7e"
+    "sources": "c2998b77bcfb4299f54f427c7767dc01db2ec77cd04e864616f01ada6086748c",
+    "files": "9974f7ba9a8cbf0d168c314a2fcda57af57cac467b711455b58238cb7a500613"
   },
   "jxl": {
-    "sources": "a0921d96b079367ef35fa10b1ea10bcab17b54db45a9480ee0d3d0b20febe818",
+    "sources": "6d5c37c3bf8f2303555c1f9cc3ccb548775735b415838d044c32b2be34119e01",
     "files": "d1916851610f460c6bc8fffe0b2b6baceca6f66efb936e150c8451c60d92619d"
   },
   "raw": {
-    "sources": "0de1d29e697dfd812b90fa911ea04223fcb9aa030af677f368c45f674614cc9a",
+    "sources": "41fded07c3a339e0838d10d151fd9d34e7ae6badcb65f799ae09d38fe6514588",
     "files": "0b67d3ec41baeaf284e0f2a749f2bb6d126e14f1c51f0e9152b46443ca38e5f6"
   }
 }
