@@ -100,6 +100,8 @@ export interface ImageSettings extends Partial<DisplaySettings> {
 	/** Content-derived registry hint; overrides a missing or misleading suffix. */
 	formatHint?: string;
 	rangedNpy?: boolean;
+	/** Local multipage TIFF. Request one raster at a time, never the entire file. */
+	tiffRangeToken?: string;
 	/** Byte size of the opened file when the host knows it; 0 lets the error view say the file is empty. */
 	sourceSize?: number;
   loadStartTime?: number;

@@ -171,6 +171,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	const originalVscode = nativeBootstrap?.vscode || (window as any).__tiffVisualizerVsCodeApi || acquireVsCodeApi() as { postMessage: (message: any) => any, setState: (state: any) => void, getState: () => any };
 	setPushedSourceChannel(originalVscode);
 	const settingsManager = new SettingsManager();
+	const { tiffRangeToken, src: initialSource, sourceSize: initialSize } = settingsManager.settings;
+	if (tiffRangeToken && initialSource && initialSize) { offerPushedSource(initialSource, tiffRangeToken, initialSize, 0, true); }
 	Object.assign(shownWith, settingsManager.settings.viewSwitches);
 	let rangedNpyUri = settingsManager.settings.rangedNpy ? settingsManager.settings.src : undefined;
 	/** Byte size of the file being loaded, when the host told us; lets the error view name an empty file. */
@@ -4954,7 +4956,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 					}
 					_pendingZoomState = message.zoomState || liveZoom;
 				}
-				if (message.source) { offerPushedSource(message.uri, message.source.token, message.source.size, message.source.mtime); }
+				if (message.source) { offerPushedSource(message.uri, message.source.token, message.source.size, message.source.mtime, !!message.rangedNpy); }
 				switchToNewImage(message.uri, message.resourceUri, {
 					formatHint: message.formatHint,
 					initialDisplay: message.initialDisplay,

@@ -564,6 +564,19 @@ async function testRawPreviewHandoff() {
 			assert.strictEqual(preview._rangePushGeneration, generation);
 			assert.deepStrictEqual(preview._rangePush, { token: 'active', id: 8 });
 		}
+		const originalRange = source.pushSourceRange;
+		try {
+			const ranges = [];
+			source.pushSourceRange = (_webview, resource, size, token, id, offset, length, current, mtime) => {
+				ranges.push([resource.fsPath, size, token, id, offset, length, current(), mtime]);
+			};
+			const token = 'page-only';
+			preview.registerPushableSource(token, { fsPath: 'stack.tif' }, 100000000, 'ranges-only', 5678);
+			await preview.onSourceRequest({ token, offset: 0 });
+			assert.equal(pushes.length, 2, 'a page-only offer cannot send the entire stack');
+			preview.onSourceRangeRequest({ type: 'sourceRangeRequest', token, id: 42, offset: 8192, length: 24000000 });
+			assert.deepEqual(ranges, [['stack.tif', 100000000, token, 42, 8192, 24000000, true, 5678]]);
+		} finally { source.pushSourceRange = originalRange; }
 		const open = preview.getWebviewContents;
 		let release;
 		preview.getWebviewContents = async token => {

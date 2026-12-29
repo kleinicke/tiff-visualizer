@@ -13,10 +13,10 @@ import { announceCfaDetection, isDeclaredCfa } from './debayer.js';
 import { fetchSource, largeTiffSource, readParallel, selectedFile, selectedTiffReadStarted, smallTiffSource, takeRemoteHeader, takeSelectedTiff, STREAMED_TIFF_MIN_BYTES } from './selected-file.js';
 import { tryFilePreview, readFileRegion, type ScalarFileLayout } from './file-tiff-preview.js';
 import { readResponseAsStream, decodeTiffStream, tiffMetadataBytes, tiffDirectoriesImageFromSource } from './tiff-stream-prefix.js';
-import { prewarmStripPool, decodeCompleteTiffStrips, decodeTiffPageStrips, tryParallelTiffDetail, tryParallelTiffPreview, tryStreamingStripParallelDecode, type StripParallelResult } from './strip-parallel-decode.js';
-import { readPushedBytes, readPushedRegion } from './pushed-source.js';
+import { prewarmStripPool, decodeCompleteTiffStrips, decodeDirectPage, decodeTiffPageStrips, tryParallelTiffDetail, tryParallelTiffPreview, tryStreamingStripParallelDecode, type StripParallelResult } from './strip-parallel-decode.js';
+import { offeredRangeSize, readPushedBytes, readPushedRegion } from './pushed-source.js';
 import { openGeotiffFallback, TiffRangeSource } from './remote-tiff-source.js';
-import { FileByteSource, MemoryByteSource } from './tiff-byte-source.js';
+import { FileByteSource, MemoryByteSource, TiffRasterReadError } from './tiff-byte-source.js';
 import { RangedTiff, type TiffPart } from './ranged-tiff.js';
 import { readFileRange } from './ranged-source.js';
 import { PerfTrace } from './perf-trace.js';
@@ -577,7 +577,7 @@ export class TiffProcessor {
 		try {
 			const wasm = getWasmModuleSync() || await getWasmModule();
 			if (!wasm) { return; }
-			const total = selection?.source.size ?? (await readFileRange(src, 0, 1, signal)).total;
+			const total = selection?.source.size ?? offeredRangeSize(src) ?? (await readFileRange(src, 0, 1, signal)).total;
 			tiff = await RangedTiff.open(new FileByteSource(src, total, signal), wasm, signal);
 		} catch (error) {
 			signal?.throwIfAborted();
@@ -635,6 +635,7 @@ export class TiffProcessor {
 			return await this._projectPage(mask ? hideMaskedPixels(decoded, mask) : decoded, pageIndex, undefined, signal);
 		} catch (error) {
 			signal?.throwIfAborted();
+			if (error instanceof TiffRasterReadError) { throw error; }
 			console.warn('[TiffProcessor] Page could not be read:', error);
 			return null;
 		}
@@ -1850,6 +1851,7 @@ export class TiffProcessor {
 		} catch (error) {
 			if ((error as any)?.name === 'AbortError') { throw error; }
 			this.loadSignal?.throwIfAborted();
+			if (error instanceof TiffRasterReadError) { throw error; }
 			// The whole file has no more bytes than its parts, but its decoder can
 			// show an image that is not all there. Too much to try for a huge file.
 			if (/ends early/.test(String((error as any)?.message))
@@ -1965,7 +1967,13 @@ export class TiffProcessor {
 	/** Decode a whole page; geotiff.js reads a remote one that the Rust decoder refuses. */
 	private async _decodeRangedPage(tiff: RangedTiff, pageIndex: number, signal?: AbortSignal): Promise<any> {
 		try {
-			return await this._decodeTiffPart(await tiff.read(pageIndex, null, signal), signal);
+			const source = await tiff.prepare(pageIndex, null, signal);
+			if (source.direct && !this._rangedRemotely) {
+				const result = await decodeDirectPage(source.direct, getWasmModuleSync());
+				signal?.throwIfAborted();
+				if (result) { return 'workers' in result ? fromStripPool(result, true) : result; }
+			}
+			return await this._decodeTiffPart(await source.assemble(), signal);
 		} catch (error) {
 			signal?.throwIfAborted();
 			// geotiff.js numbers only the main chain, and cannot supply missing bytes.
@@ -2005,7 +2013,7 @@ export class TiffProcessor {
 		const wasm = getWasmModuleSync() || await getWasmModule();
 		let decoded: any = null;
 		try {
-			decoded = await decodeTiffPageStrips(part.bytes.buffer, part.bytes, wasm, 0);
+			decoded = await decodeTiffPageStrips(part.bytes.buffer, part.header ?? part.bytes, wasm, 0);
 			if (decoded && 'workers' in decoded) {
 				decoded = fromStripPool(decoded, false);
 			}

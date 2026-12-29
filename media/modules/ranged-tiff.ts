@@ -32,9 +32,23 @@ interface Page {
 
 export interface Rect { x: number; y: number; width: number; height: number }
 
+/** The payload of the rebuilt TIFF, without a second copy of the pixels. */
+export interface TiffPageSource {
+	header: Uint8Array<ArrayBuffer>;
+	total: number;
+	read(offset: number, length: number): Promise<ArrayBuffer>;
+}
+
+interface PageRead {
+	direct?: TiffPageSource;
+	assemble(): Promise<TiffPart>;
+}
+
 /** A TIFF of its own with the blocks around a rectangle of one page. */
 export interface TiffPart extends Rect {
 	bytes: Uint8Array<ArrayBuffer>;
+	/** A rebuilt page stores the directory, values and block index before the pixels. */
+	header?: Uint8Array<ArrayBuffer>;
 }
 
 const MAX_DIRECTORIES = 4096;
@@ -268,10 +282,19 @@ export class RangedTiff {
 	 * result covers whole blocks; its position is in pixels of the page.
 	 */
 	async read(index: number, shown: Rect | null, signal?: AbortSignal): Promise<TiffPart> {
+		return (await this.prepare(index, shown, signal)).assemble();
+	}
+
+	/** Inspect the block index without reading the pixels. The caller may use
+	 * the source ranges directly or ask for an independent TIFF of the page. */
+	async prepare(index: number, shown: Rect | null, signal?: AbortSignal): Promise<PageRead> {
 		const page = this.page(index);
 		const { width, height, blockWidth, blockHeight } = this.stored[index];
 		const { orientation } = page.plan;
-		if (page.plan.scattered && this.source.fileSize) { return this.wholeFile(page, this.source.fileSize, signal); }
+		if (page.plan.scattered && this.source.fileSize) {
+			const length = this.source.fileSize;
+			return { assemble: () => this.wholeFile(page, length, signal) };
+		}
 		const rect = shown && toStored(shown, orientation, { width, height });
 		const column = rect ? Math.floor(rect.x / blockWidth) : 0;
 		const row = rect ? Math.floor(rect.y / blockHeight) : 0;
@@ -299,29 +322,60 @@ export class RangedTiff {
 			this.values(page, signal),
 		]);
 		signal?.throwIfAborted();
-		const head: Uint8Array = this.wasm.remote_tiff_page_head(this.fileHeader, page.ifd, values,
+		const head: Uint8Array<ArrayBuffer> = this.wasm.remote_tiff_page_head(this.fileHeader, page.ifd, values,
 			Uint32Array.of(column, row, columns, rows), counts);
-		const bytes = new Uint8Array(head.length + counts.reduce((sum, count) => sum + count, 0));
-		bytes.set(head);
-		// A block that a sparse file never wrote has no bytes to ask for.
-		const slices: Slice[] = [];
-		const targets: number[] = [];
-		let at = head.length;
-		counts.forEach((length, block) => {
-			if (length) { slices.push({ offset: offsets[block], length }); targets.push(at); at += length; }
-		});
-		await Promise.all(mergeSlices(slices).map(async request => {
-			const [data] = await this.source.fetch([request], signal);
-			const part = new Uint8Array(data);
-			if (part.length !== request.length) { throw new Error('the TIFF image data ends early'); }
-			for (const member of request.members) {
-				const start = slices[member].offset - request.offset;
-				bytes.set(part.subarray(start, start + slices[member].length), targets[member]);
-			}
-		}));
-		const x = column * blockWidth, y = row * blockHeight;
-		const part = { x, y, width: Math.min(width - x, columns * blockWidth), height: Math.min(height - y, rows * blockHeight) };
-		return { bytes, ...toShown(part, orientation, { width, height }) };
+		// A direct read is possible only when the physical blocks have exactly
+		// the same order and spacing as their offsets in the rebuilt directory.
+		let contiguous = !shown;
+		let total = head.length;
+		const origin = offsets[0] - head.length;
+		for (let block = 0; block < counts.length; block++) {
+			if (!counts[block] || offsets[block] !== total + origin) { contiguous = false; }
+			total += counts[block];
+		}
+		const direct = contiguous && total - head.length >= 8 * 1024 * 1024
+			? this.pageSource(head, total, origin, signal) : undefined;
+
+		const assemble = async () => {
+			const bytes = new Uint8Array(total);
+			bytes.set(head);
+			// A block that a sparse file never wrote has no bytes to ask for.
+			const slices: Slice[] = [];
+			const targets: number[] = [];
+			let at = head.length;
+			counts.forEach((length, block) => {
+				if (length) { slices.push({ offset: offsets[block], length }); targets.push(at); at += length; }
+			});
+			await Promise.all(mergeSlices(slices).map(async request => {
+				const [data] = await this.source.fetch([request], signal);
+				const part = new Uint8Array(data);
+				if (part.length !== request.length) { throw new Error('the TIFF image data ends early'); }
+				for (const member of request.members) {
+					const start = slices[member].offset - request.offset;
+					bytes.set(part.subarray(start, start + slices[member].length), targets[member]);
+				}
+			}));
+			const x = column * blockWidth, y = row * blockHeight;
+			const part = { x, y, width: Math.min(width - x, columns * blockWidth), height: Math.min(height - y, rows * blockHeight) };
+			return { bytes, header: bytes.subarray(0, head.length), ...toShown(part, orientation, { width, height }) };
+		};
+		return { direct, assemble };
+	}
+
+	private pageSource(header: Uint8Array<ArrayBuffer>, total: number, origin: number, signal?: AbortSignal): TiffPageSource {
+		return {
+			header, total,
+			read: async (start, length) => {
+				signal?.throwIfAborted();
+				if (start < header.length || length <= 0 || start + length > total) { throw new RangeError('Outside the TIFF page'); }
+				const pushed = start === header.length && start + length === total
+					? this.source.pushRaster?.(start + origin, length, signal) : null;
+				const buffer = pushed ? await pushed : (await this.source.fetch([{ offset: start + origin, length }], signal))[0];
+				if (buffer.byteLength !== length) { throw new Error('the TIFF image data ends early'); }
+				signal?.throwIfAborted();
+				return buffer;
+			},
+		};
 	}
 
 	/** The complete file, with the page as its first one. */

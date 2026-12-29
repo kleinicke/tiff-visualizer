@@ -76,7 +76,7 @@ function canUseNativeFirstPaint(settings: ImageSettings, surfaceMode: 'editor' |
 const STREAMED_TIFF_MIN_BYTES = 8 * 1024 * 1024;
 // An unsigned byte per pixel already exceeds the canvas at this size.
 const RAW_PREVIEW_MIN_BYTES = 16_384 * 16_384;
-type SourceStart = 'immediate' | 'raw-preview' | 'on-request';
+type SourceStart = 'immediate' | 'raw-preview' | 'on-request' | 'ranges-only';
 let modulePreloadMapLoad: Promise<Record<string, string[]>> | undefined;
 
 export class ImagePreview extends MediaPreview {
@@ -152,7 +152,7 @@ export class ImagePreview extends MediaPreview {
 	private _openTimestamp: number = 0;
 	private _latestRenderToken?: string;
 	/** The sources the page may still request (its first image, recent switches), by token. */
-	private readonly _pushableSources = new Map<string, { resource: vscode.Uri; size: number; start: SourceStart }>();
+	private readonly _pushableSources = new Map<string, { resource: vscode.Uri; size: number; start: SourceStart; mtime?: number }>();
 	private _sourcePushGeneration = 0;
 	/** The byte-range push in progress (a PSD's layer section); a newer request or page stops it. */
 	private _rangePushGeneration = 0;
@@ -1467,6 +1467,7 @@ export class ImagePreview extends MediaPreview {
 			remoteTiffUrl,
 			formatHint,
 			rangedNpy: false,
+			tiffRangeToken: undefined as string | undefined,
 			folder: folderUri.toString(),
 			version: version,
 			surfaceMode: this._surfaceMode, // 'layers' = dedicated Layers window
@@ -1569,6 +1570,10 @@ export class ImagePreview extends MediaPreview {
 				streamSourceBytes = isTiff && !packed && size >= STREAMED_TIFF_MIN_BYTES ? size : 0;
 				if (pushable && await this.opensInRanges(this.resource, size, prefix)) {
 					extendedSettings.rangedNpy = true;
+					if (isTiff) {
+						this.registerPushableSource(nonce, this.resource, size, 'ranges-only', stat.mtime);
+						extendedSettings.tiffRangeToken = nonce;
+					}
 					warmSourceRead = false;
 					streamSourceBytes = 0;
 				}
@@ -2069,7 +2074,7 @@ export class ImagePreview extends MediaPreview {
 			// Push the page's source while it boots; its inbox keeps the chunks
 			// until the bootstrap listens (shared/viewer-inbox.ts).
 			const source = this._pushableSources.get(token);
-			if (source && source.start !== 'on-request') {
+			if (source && source.start !== 'on-request' && source.start !== 'ranges-only') {
 				void this.onSourceRequest({ token, offset: 0, allowPreview: true });
 			}
 		} catch (error) {
@@ -2092,7 +2097,7 @@ export class ImagePreview extends MediaPreview {
 		const token = typeof message.token === 'string' ? message.token : '';
 		const source = this._pushableSources.get(token);
 		const offset = message.offset;
-		if (!source || typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 || offset >= source.size) { return; }
+		if (!source || source.start === 'ranges-only' || typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 || offset >= source.size) { return; }
 		const generation = ++this._sourcePushGeneration;
 		const current = () => generation === this._sourcePushGeneration && this.previewState !== PreviewState.Disposed;
 		const allowPreview = message.allowPreview === true && !offset && source.start === 'raw-preview';
@@ -2118,10 +2123,10 @@ export class ImagePreview extends MediaPreview {
 
 	/**
 	 * Pushes part of a source the page may request (`sourceRangeRequest`): a
-	 * PSD's layer and mask section, which Layers decodes from. It runs beside
+	 * PSD layer section or a contiguous TIFF raster. It runs beside
 	 * the whole-file pushes; each range request or `sourceRangeCancel`
 	 * replaces the range push before it. A request the host cannot serve is
-	 * answered with an error, so the viewer reads the whole file at once.
+	 * answered with an error, so a stale token cannot strand the viewer.
 	 */
 	private onSourceRangeRequest(message: { type?: unknown; token?: unknown; id?: unknown; offset?: unknown; length?: unknown }): void {
 		const token = typeof message.token === 'string' ? message.token : '';
@@ -2139,14 +2144,14 @@ export class ImagePreview extends MediaPreview {
 			|| !Number.isSafeInteger(offset) || !Number.isSafeInteger(length)
 			|| offset < 0 || length < 1 || offset + length > source.size) {
 			void this.postViewerMessage({ type: 'sourceRangeChunk', token, id, offset: typeof offset === 'number' ? offset : 0,
-				error: 'no such source range' }).then(undefined, () => { /* The page has gone away. */ });
+				error: 'no such source range', expired: !source }).then(undefined, () => { /* The page has gone away. */ });
 			return;
 		}
 		// A late request from a replaced page cannot cancel a valid one.
 		const generation = ++this._rangePushGeneration;
 		this._rangePush = { token, id };
 		const current = () => generation === this._rangePushGeneration && this.previewState !== PreviewState.Disposed;
-		void pushSourceRange(webview, source.resource, source.size, token, id, offset, length, current);
+		void pushSourceRange(webview, source.resource, source.size, token, id, offset, length, current, source.mtime);
 	}
 
 	/** Reads a range of an image that is open here; the page cannot send the host anywhere else. */
@@ -2165,8 +2170,8 @@ export class ImagePreview extends MediaPreview {
 		}
 	}
 
-	private registerPushableSource(token: string, resource: vscode.Uri, size: number, start: SourceStart = 'immediate'): void {
-		this._pushableSources.set(token, { resource, size, start });
+	private registerPushableSource(token: string, resource: vscode.Uri, size: number, start: SourceStart = 'immediate', mtime?: number): void {
+		this._pushableSources.set(token, { resource, size, start, mtime });
 		// The page's first image, the latest switch and prefetch are all it can still ask for.
 		for (const oldest of this._pushableSources.keys()) {
 			if (this._pushableSources.size <= 4) { break; }
@@ -2213,13 +2218,15 @@ export class ImagePreview extends MediaPreview {
 		return isNpyStack(prefix ?? await readLocalPrefix(resource, 4096), size);
 	}
 
-	/** Offers a collection image for pushing, when it is local and read whole. */
+	/** Offers local collection images for a whole push or, for TIFF stacks, page reads. */
 	private async sourceOffer(resource: vscode.Uri) {
 		const stat = await this.pushableStat(resource);
-		if (!stat || stat.rangedNpy) { return { source: undefined, rangedNpy: stat?.rangedNpy }; }
+		if (!stat || (stat.rangedNpy && resolveFormat(resource.path, this._manager.getResourceFormatHint(resource))?.kind !== 'tiff')) {
+			return { source: undefined, rangedNpy: stat?.rangedNpy };
+		}
 		const token = getNonce();
-		this.registerPushableSource(token, resource, stat.size);
-		return { source: { token, size: stat.size, mtime: stat.mtime }, rangedNpy: false };
+		this.registerPushableSource(token, resource, stat.size, stat.rangedNpy ? 'ranges-only' : 'immediate', stat.rangedNpy ? stat.mtime : undefined);
+		return { source: { token, size: stat.size, mtime: stat.mtime }, rangedNpy: stat.rangedNpy };
 	}
 
 	/** Size and mtime of a local, whole-read file worth pushing (1 MB to `maxBytes`). */

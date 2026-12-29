@@ -216,6 +216,63 @@ async function main() {
 		delete global.__tiffVisualizerDecoderWarmup;
 	}
 
+	// A local multipage TIFF has an offer for individual pages only.
+	{
+		const { offeredRangeSize, isSourceOffered } = await import('../out/media/modules/pushed-source.js');
+		const { FileByteSource, TiffRasterReadError } = await import('../out/media/modules/tiff-byte-source.js');
+		const length = 16 * 1024 * 1024, size = 2 * length + 4096;
+		const source = new FileByteSource('stack', size);
+		let reads = 0;
+		source.read = async (start, count) => {
+			assert.deepEqual([start, count], [4096, length]);
+			reads++;
+			return new ArrayBuffer(count);
+		};
+		offerPushedSource('stack', 'pages', size, 1, true);
+		assert.equal(offeredRangeSize('stack'), size);
+		assert.equal(offeredRangeSize('other'), undefined);
+		assert.equal(isSourceOffered('stack'), false);
+		assert.equal(takePushedSource('stack'), null);
+		assert.equal(source.pushRaster(4096, 1024), null, 'small page uses the ordinary range reader');
+		const controller = new AbortController();
+		const aborted = source.pushRaster(4096, length, controller.signal);
+		const first = requests.pop();
+		assert.equal(source.pushRaster(4096, length), null, 'two pushes would cancel each other');
+		controller.abort();
+		await assert.rejects(aborted, { name: 'AbortError' });
+		assert.equal(requests.pop().type, 'sourceRangeCancel');
+
+		const page = source.pushRaster(4096, length);
+		const request = requests.pop();
+		assert.deepEqual({ ...request, id: 0 }, { type: 'sourceRangeRequest', token: 'pages', id: 0, offset: 4096, length });
+		const chunk = (id, offset, bytes) => post({ type: 'sourceRangeChunk', token: 'pages', id, offset, bytes });
+		chunk(first.id, 4096, Uint8Array.of(99));
+		chunk(request.id, 4096, Uint8Array.of(5, 6));
+		const tail = new Uint8Array(length - 2);
+		tail[tail.length - 1] = 7;
+		chunk(request.id, 4098, tail);
+		const result = new Uint8Array(await page);
+		assert.deepEqual([result.length, result[0], result[1], result[length - 1]], [length, 5, 6, 7]);
+
+		const error = (id, expired) => post({ type: 'sourceRangeChunk', token: 'pages', id, offset: 4096, expired, error: 'unavailable' });
+		const changed = source.pushRaster(4096, length);
+		error(requests.pop().id, false);
+		await assert.rejects(changed, TiffRasterReadError);
+		const partial = source.pushRaster(4096, length);
+		const current = requests.pop();
+		chunk(current.id, 4096, Uint8Array.of(1));
+		error(current.id, true);
+		await assert.rejects(partial, TiffRasterReadError);
+		assert.equal(reads, 0, 'a page must not mix two revisions');
+
+		const missing = source.pushRaster(4096, length);
+		error(requests.pop().id, true);
+		assert.equal((await missing).byteLength, length);
+		assert.equal(reads, 1, 'a token evicted before the first byte retries only the page');
+		assert.equal(source.pushRaster(4096, length), null, 'do not reuse an evicted token');
+		await source.close();
+	}
+
 	console.log('Pushed source: assembles, ignores stale chunks, fails on errors, yields to newer switches and aborts, resumes after a stall; prefetches serve their switch; byte ranges arrive in order or fail');
 }
 

@@ -158,8 +158,7 @@ const RANGE_PIECES_IN_FLIGHT = 4;
  * `id`, in file order: 1 MB pieces, at most four awaiting delivery. Each
  * piece's buffer is detached once VS Code has taken it, so the extension
  * host keeps none of the bytes. Stops quietly once `isCurrent` turns false;
- * any failure is posted as a chunk with an `error`, after which the viewer
- * reads the whole file instead.
+ * any failure is posted as a chunk with an `error`.
  */
 export async function pushSourceRange(
 	webview: vscode.Webview,
@@ -170,6 +169,7 @@ export async function pushSourceRange(
 	offset: number,
 	length: number,
 	isCurrent: () => boolean,
+	mtime?: number,
 ): Promise<void> {
 	const fs = nodeFs();
 	const end = offset + length;
@@ -179,7 +179,12 @@ export async function pushSourceRange(
 		if (!fs) { throw new Error('no filesystem access'); }
 		const handle = await fs.promises.open(resource.fsPath, 'r');
 		try {
-			if ((await handle.stat()).size !== size) { throw new Error('the file changed since it was opened'); }
+			const initial = await handle.stat();
+			// VS Code can report whole milliseconds. Never use a newer
+			// same-size raster with the directory of the file we opened.
+			if (initial.size !== size || (mtime && Math.abs(initial.mtimeMs - mtime) >= 1)) {
+				throw new Error('the file changed since it was opened');
+			}
 			while (at < end && isCurrent()) {
 				const bytes = new Uint8Array(Math.min(RANGE_PIECE_BYTES, end - at));
 				for (let filled = 0; filled < bytes.length;) {
@@ -193,6 +198,14 @@ export async function pushSourceRange(
 				}
 				if (!isCurrent()) { return; }
 				const count = bytes.length;
+				if (mtime !== undefined && at + count === end) {
+					// The last chunk completes the page in the viewer.
+					const final = await handle.stat();
+					if (final.size !== size || final.mtimeMs !== initial.mtimeMs || final.ctimeMs !== initial.ctimeMs) {
+						throw new Error('the file changed while it was read');
+					}
+					if (!isCurrent()) { return; }
+				}
 				inFlight.push(postDetached(webview, { type: 'sourceRangeChunk', token, id, offset: at, bytes }, bytes.buffer));
 				at += count;
 			}

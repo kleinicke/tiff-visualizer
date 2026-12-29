@@ -114,11 +114,13 @@ function assembleTiles(buffer: ArrayBuffer, layout: NonNullable<ReturnType<typeo
 export function nativeTiffRaster(
 	buffer: ArrayBuffer, metadata: Uint8Array, plan: any,
 	readTags: (bytes: Uint8Array) => any, started: number,
-	swap?: SwapBytes, pageIndex?: number,
+	swap?: SwapBytes, pageIndex?: number, payloadOffset = 0,
 ) {
-	const layout = nativeTiffLayout(plan, buffer.byteLength, !!swap);
+	const layout = nativeTiffLayout(plan, buffer.byteLength + payloadOffset, !!swap);
 	if (!layout) { return null; }
-	const { Carrier, width, height, channels, photo, bits, format, first, length, byteLength, rows, counts, tileWidth, tileLength } = layout;
+	const { Carrier, width, height, channels, photo, bits, format, length, byteLength, rows, counts, tileWidth, tileLength } = layout;
+	const first = layout.first - payloadOffset;
+	if (payloadOffset && (first !== 0 || byteLength !== buffer.byteLength || tileWidth || layout.scattered)) { return null; }
 	const tags = readTags(metadata);
 	try {
 		if ((pageIndex === undefined && tags.page_count !== 1) || tags.photometric_interpretation !== photo) { return null; }

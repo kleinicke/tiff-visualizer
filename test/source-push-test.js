@@ -363,6 +363,22 @@ async function main() {
 			await pushSourceRange(changed, resource, bytes.length + 1, 'range', 5, 0, 10, () => true);
 			assert.equal(changed.messages.length, 1);
 			assert.match(changed.messages[0].error, /changed/);
+			// A range-only TIFF offer belongs to one revision, even when the
+			// source is overwritten with another image of the same size.
+			const mtime = fs.statSync(resource.fsPath).mtimeMs;
+			const replaced = recordingWebview();
+			await pushSourceRange(replaced, resource, bytes.length, 'page', 8, 0, length, () => true, mtime - 2000);
+			assert.equal(replaced.messages.length, 1);
+			assert.match(replaced.messages[0].error, /changed/);
+			const midway = [];
+			await pushSourceRange({ postMessage: async message => {
+				midway.push(message);
+				if (midway.length === 1) { fs.utimesSync(resource.fsPath, new Date(), new Date(mtime - 5000)); }
+				return true;
+			} }, resource, bytes.length, 'page', 9, 0, 2 * 1024 * 1024, () => true, Math.floor(mtime));
+			assert.equal(midway.length, 2);
+			assert.equal(midway[0].offset, 0);
+			assert.match(midway[1].error, /changed/);
 			// A replaced request stops without an error.
 			const stopped = recordingWebview();
 			await pushSourceRange(stopped, resource, bytes.length, 'range', 6, 0, length, () => stopped.messages.length < 2);

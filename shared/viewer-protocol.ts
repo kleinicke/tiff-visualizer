@@ -56,7 +56,7 @@ export type HostToViewerMessage = AutomationRequest | MessageMap<{
     npyStats?: { float: boolean; uint: boolean };
     /** Known before decoding when the header determines the display format. */
     initialDisplay?: Pick<ImageSettings, 'normalization' | 'gamma' | 'brightness' | 'rgbAs24BitGrayscale' | 'scale24BitFactor' | 'normalizedFloatMode' | 'displayColormap'>;
-    /** The host pushes this local file on a `sourceRequest` carrying `token`. */
+    /** The host pushes this local file by token. Ranged TIFFs accept only `sourceRangeRequest`. */
     source?: { token: string; size: number; mtime: number } };
   /** The collection's next image, pushed on request once the current one has loaded. */
   prefetchSource: { uri: string; token: string; size: number; mtime: number };
@@ -74,7 +74,7 @@ export type HostToViewerMessage = AutomationRequest | MessageMap<{
     rawPreview?: { head: Uint8Array; pixels: Uint8Array; min: number; max: number } };
   rawRegion: { token: string; id: number; bytes?: Uint8Array };
   /** A byte range of a pushed source, in file order; consumed by pushed-source.ts. */
-  sourceRangeChunk: { token: string; id: number; offset: number; bytes?: Uint8Array; error?: string };
+  sourceRangeChunk: { token: string; id: number; offset: number; bytes?: Uint8Array; error?: string; expired?: boolean };
 }>;
 
 export type ViewerToHostMessage = MessageMap<{

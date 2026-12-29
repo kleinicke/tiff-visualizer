@@ -13,6 +13,59 @@ Machine caveat: M1 Pro, 16 GB, heavy swap, and background load averages of
 end-to-end times. Long single-window runs get throttled (see the practical
 notes); compare batched runs only.
 
+## Opening one page of a large local TIFF, 29 December 2026
+
+A rebuilt page keeps the directory and its values ahead of the image
+blocks. The decoder can plan strips and read tags from that prefix.
+JPEG and JPEG 2000 still need the encoded blocks for inspection. When
+blocks are contiguous and in directory order, workers read their own
+ranges directly, avoiding a second copy of the encoded page. An eligible
+uncompressed raster can serve as the sample array itself. For local
+VS Code files the host can send just that raster in 1 MiB pieces, up to
+four in flight. A failed transfer must never trigger a whole-stack retry.
+Scattered pages, crops and sparse files retain their existing assembly path.
+
+Median warm time to a visible first frame in milliseconds, before → after,
+compared with `1c6b4349`. VS Code 1.151 ran 16 warm opens per build per
+file. Chromium and the JetBrains Java host with Chromium ran 12 each,
+alternating builds. JetBrains figures exclude IDE startup.
+
+| Two-page TIFF unless noted | VS Code | Browser | JetBrains host |
+| --- | ---: | ---: | ---: |
+| Float32, uncompressed | 508 → 381.5 | 248.5 → 227 | 431.5 → 292.5 |
+| Float32, ImageJ uncompressed | 570.5 → 390 | 299 → 203 | 375.5 → 292.5 |
+| Float32, PackBits | 661.5 → 524.5 | 328.5 → 212 | 534 → 377.5 |
+| Float32, LZW | 416 → 359 | 222.5 → 169 | 337 → 299.5 |
+| Float32, Deflate strips | 385 → 368.5 | 211 → 173.5 | 368 → 307.5 |
+| Float32, Deflate tiles | — | 215.5 → 170 | 340 → 306.5 |
+| RGB8, uncompressed | 269.5 → 235.5 | 108 → 103 | 272.5 → 226 |
+| RGB8, LZW | 301 → 263 | 130 → 121 | 268 → 254.5 |
+| Single-page uncompressed control | 349.5 → 333.5 | 186.5 → 218 | 265 → 267.5 |
+
+The M1 Pro was busy. The one-minute load average at VS Code start
+varied from 6 to 51 on ten cores. Treat small changes as inconclusive.
+On the last four sessions alone, uncompressed float took 461 → 368.5 ms,
+ImageJ 548.5 → 393 ms and PackBits 661.5 → 505 ms. The single-page
+control took 335 → 353 ms. First opens varied too much for a claim.
+
+To reproduce, write the codec matrix's `depth_f32_none_rows16.tif`
+and its vertical flip as two 5120 × 5120 planes with 16 rows per
+strip. Use tifffile's ImageJ mode with axes ZYX for the contiguous
+stack. Use `tiffcp -L` with `-c packbits -r 32`, `-c lzw:3 -r 16`
+or `-c zip:3 -t -w 256 -l 256`. Use the matrix's
+`depth_multipage_f32_deflate.tif` for stripped Deflate. Repeat the
+two-page setup with `photo_rgb8_none_rows16.tif` and `-c lzw:1 -r 32`.
+Run `ITER=5 BATCH=3 node scripts/benchmark-vscode.mjs` with `BENCH_DIR`
+pointing at the eight timed files, in ABBA BAAB session order. Discard
+each file's first open in each session.
+
+All 470 comparable page and crop decodes matched the full-page path
+on sample bytes and metadata, including 62 direct reads. The browser
+matched both before and after a gamma change on ten files, twice each.
+In VS Code, `SCENARIO=pages PAGE_STEPS=1 TIFF_PERF_CAPTURE=1` and
+`SCENARIO=collection TIFF_PERF_CAPTURE=1` matched all 24 captures on
+12 smaller two-page files, including BigTIFF and big-endian float.
+
 ## Projecting a stack and changing slices, 28 December 2026
 
 A maximum or minimum now keeps the precision of the winning sample even
