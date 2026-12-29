@@ -241,6 +241,33 @@ async function main() {
 			}
 		}
 
+		// Keep the complete RGBA raster in its native order on both routes.
+		// Alpha extremes must not set the range passed to Auto.
+		for (const bits of [8, 16]) {
+			const max = 2 ** bits - 1;
+			const { bytes } = require('./lib/color-tiff.js').colorTiff({
+				bits, channels: 4, width: 699, height: 403,
+				sampleAt: (x, y, c) => c === 3 ? (x % 2 ? max : 0) : 33 + (x + y + c) % 127,
+			});
+			let expected;
+			for (const preferParallelTiff of [false, true]) {
+				const buffer = bytes.slice().buffer;
+				const { ok, result, error, sourceBuffer } = await request(worker, {
+					id: id++, format: 'tiff', buffer,
+					options: { preferParallelTiff, rangeFormats: ['tiff-int', 'tiff-uint16'], returnSource: true },
+				}, [buffer]);
+				assert.ok(ok, error);
+				assert.deepEqual(new Uint8Array(sourceBuffer), bytes);
+				assert.deepEqual(result.rasters, []);
+				assert.equal(result.data.length, 699 * 403 * 4);
+				if (preferParallelTiff) {
+					assert.equal(result.data.buffer, sourceBuffer);
+					assert.deepEqual([result.min, result.max], [33, 159]);
+					assert.deepEqual(result.data, expected);
+				} else { expected = result.data; }
+			}
+		}
+
 		// Compare worker responses including all metadata and typed samples.
 		// Disabling speculative routing forces the ordinary Rust decoder.
 		for (const [file, direct, tiled] of [

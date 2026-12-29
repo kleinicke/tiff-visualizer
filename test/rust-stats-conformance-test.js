@@ -109,10 +109,35 @@ async function main() {
 
 	console.log('🧪 Running Rust/WASM image-stats conformance tests...\n');
 
-	const { finiteRange } = await import(moduleUrl('finite-range.js'));
+	const { finiteRange, rgbaRange } = await import(moduleUrl('finite-range.js'));
 	const { scalarRange } = await import(moduleUrl('scalar-range.js'));
 	const compiled = await import(moduleUrl('../wasm/tiff-wasm.js'));
 	await compiled.default({ module_or_path: fs.readFileSync(wasmBin) });
+	test('packed RGBA ranges skip alpha, masked samples and nodata in offset views', () => {
+		for (const Carrier of [Uint8Array, Uint16Array]) {
+			const n = (1 << 20) + 12;
+			const data = new Carrier(n + 23).subarray(7, n + 7);
+			data.fill(50);
+			data[1] = 18;
+			data[3] = 0;
+			data[n - 2] = 117;
+			data[n - 1] = Carrier === Uint8Array ? 255 : 65535;
+			const expected = { min: 18, max: 117 };
+			let calls = 0;
+			const scan = (bytes, bits) => {
+				assert.ok(bytes.byteLength <= 512 * 1024);
+				calls++;
+				return compiled.tiff_rgba_range(bytes, bits);
+			};
+			assert.deepStrictEqual(rgbaRange(data, undefined, scan), expected);
+			assert.equal(calls, Carrier === Uint8Array ? 3 : 5);
+			assert.deepStrictEqual(rgbaRange(data), expected);
+			assert.deepStrictEqual(rgbaRange(data, 18, scan), { min: 50, max: 117 });
+			assert.deepStrictEqual(rgbaRange(data, 117, scan), { min: 18, max: 50 });
+		}
+		assert.deepStrictEqual(rgbaRange(Float32Array.of(3, 5, NaN, 255, 7, Infinity, -Infinity, 0)), { min: 3, max: 7 });
+		assert.deepStrictEqual(rgbaRange(Uint8Array.of(5, 5, 5, 0), 5), { min: Infinity, max: -Infinity });
+	});
 	test('large native planes share the worker range without losing signed zeros or nodata', () => {
 		const n = (1 << 20) + 3;
 		for (const Carrier of [Float32Array, Uint16Array, Uint8Array]) {

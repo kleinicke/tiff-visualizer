@@ -10100,6 +10100,24 @@ export function tiff_region_decode_available(data, page_index) {
 }
 
 /**
+ * The same RGB range for native TIFF views as for decoded blocks.
+ * @param {Uint8Array | number[]} data
+ * @param {number} bits
+ * @returns {Float64Array}
+ */
+export function tiff_rgba_range(data, bits) {
+    const val2 = +bits;
+    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.tiff_rgba_range(ptr0, len0, val2);
+    var v3 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+    return v3;
+}
+
+/**
  * Tags and page count for a strip-parallel decode. Parses the IFD only — the
  * pixels come from `decode_tiff_float_strip_range` on the worker pool.
  * @param {Uint8Array | number[]} data

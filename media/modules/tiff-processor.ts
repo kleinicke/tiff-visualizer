@@ -36,7 +36,7 @@ import { loadGeoTiff } from './lazy-vendor-loader.js';
 import { tiffFormatTypeFor, tiffNeedsFloatCarrier, tiffTypeMax, tiffTypeMin, type PaletteIndexPlane, type TiffExactSamples } from './tiff-format-utils.js';
 import { isPackedTiffRgb } from './native-tiff.js';
 import { projectPlanes, type PlaneProjection } from './plane-projection.js';
-import { finiteRange, mergeRanges } from './finite-range.js';
+import { finiteRange, mergeRanges, rgbaRange } from './finite-range.js';
 import { HeldRange } from './held-range.js';
 export { tiffFormatTypeFor, tiffNeedsFloatCarrier, tiffTypeMax, tiffTypeMin } from './tiff-format-utils.js';
 
@@ -1672,7 +1672,7 @@ export class TiffProcessor {
 		if (isPackedTiffRgb(samplesPerPixel, wasmResult.photometricInterpretation, sampleFormat, bitsPerSample)
 			&& (wasmResult.masked || wasmResult.data instanceof Uint8Array || wasmResult.data instanceof Uint16Array)) {
 			// No duplicate channel buffers. The histogram, renderer and picker
-			// all accept the same interleaved RGB samples.
+			// all accept the same interleaved RGB or RGBA samples.
 			rasters = [];
 		} else if (wasmResult.rasters) {
 			rasters = wasmResult.rasters;
@@ -2095,7 +2095,7 @@ export class TiffProcessor {
 			: sampleFormat;
 		PerfTrace.mark('raster-copy-skipped');
 		const packedRgb = rastersCopy.length === 0 ? this.rawTiffData?.data : undefined;
-		const channels = packedRgb ? 3 : rastersCopy.length;
+		const channels = packedRgb ? image.getSamplesPerPixel() : rastersCopy.length;
 
 		const showNorm = Array.isArray(renderSampleFormat) ? renderSampleFormat.includes(3) : renderSampleFormat === 3;
 		// Signed integer samples and wide (>16-bit) unsigned integer samples are
@@ -2148,9 +2148,9 @@ export class TiffProcessor {
 				const sixteenBit = bitsPerSample > 8;
 				let min = Infinity, max = -Infinity;
 				for (let i = 0; i < width * height; i++) {
-					const r = packedRgb ? packedRgb[3 * i] : rastersCopy[0][i];
-					const g = packedRgb ? packedRgb[3 * i + 1] : rastersCopy[1][i];
-					const b = packedRgb ? packedRgb[3 * i + 2] : rastersCopy[2][i];
+					const r = packedRgb ? packedRgb[channels * i] : rastersCopy[0][i];
+					const g = packedRgb ? packedRgb[channels * i + 1] : rastersCopy[1][i];
+					const b = packedRgb ? packedRgb[channels * i + 2] : rastersCopy[2][i];
 					if (r === nodata || g === nodata || b === nodata ||
 						!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) { continue; }
 					const combined = isFloat ? packFloatRgb24(r, g, b) : packRgb24(r, g, b, sixteenBit);
@@ -2158,6 +2158,8 @@ export class TiffProcessor {
 					if (combined > max) { max = combined; }
 				}
 				stats = { min, max };
+			} else if (packedRgb && channels === 4) {
+				stats = rgbaRange(packedRgb, nodata, getWasmModuleSync()?.tiff_rgba_range);
 			} else if (packedRgb) {
 				stats = finiteRange(packedRgb, nodata, getWasmModuleSync()?.scalarRange);
 			} else {

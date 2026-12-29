@@ -1,10 +1,10 @@
 import { releaseBuffer } from './release-buffer.js';
 import { swapSamples, type SwapBytes } from './swap-samples.js';
 
-/** Ordinary integer RGB has no independently selectable data bands or alpha.
+/** Ordinary integer RGB and RGBA have no independently selectable data bands.
  * Keep only the interleaved buffer shared by rendering and sample consumers. */
 export function isPackedTiffRgb(channels: number, photo: number, format: number, bits: number) {
-	return channels === 3 && photo === 2 && format === 1 && (bits === 8 || bits === 16);
+	return (channels === 3 || channels === 4) && photo === 2 && format === 1 && (bits === 8 || bits === 16);
 }
 
 /**
@@ -12,7 +12,7 @@ export function isPackedTiffRgb(channels: number, photo: number, format: number,
  * preview needs contiguous little-endian bands. A complete raster can also
  * assemble separate strips or padded tiles and swap byte order afterwards.
  */
-export function nativeTiffLayout(plan: any, sourceLength: number, wholeRaster = false, rgbaPreview = false) {
+export function nativeTiffLayout(plan: any, sourceLength: number, wholeRaster = false) {
 	if (!plan || plan.compression !== 1 || plan.predictor !== 1
 		|| plan.orientation !== 1 || plan.planar_configuration !== 1
 		|| (!wholeRaster && (!plan.little_endian || plan.tile_width))
@@ -21,10 +21,7 @@ export function nativeTiffLayout(plan: any, sourceLength: number, wholeRaster = 
 	const format = plan.sample_format;
 	const channels = plan.channels;
 	const photo = plan.photometric_interpretation;
-	// Only the preview sampler accepts alpha here. A full-size RGBA decode
-	// also has to expose the separate data bands and their metadata.
-	const rgba = rgbaPreview && channels === 4 && photo === 2 && format === 1 && (bits === 8 || bits === 16);
-	if (!(channels === 1 && photo <= 1) && !rgba && !isPackedTiffRgb(channels, photo, format, bits)) { return null; }
+	if (!(channels === 1 && photo <= 1) && !isPackedTiffRgb(channels, photo, format, bits)) { return null; }
 	const Carrier = format === 1 && bits === 8 ? Uint8Array
 		: format === 1 && bits === 16 ? Uint16Array
 			: format === 3 && bits === 32 ? Float32Array : null;
@@ -278,7 +275,7 @@ export function scalarPreviewLayout(plan: any, size: number, prefix: {
 }, color = false) {
 	const start = prefix.tailOffset ? prefix.headerBytes : prefix.needed;
 	const end = prefix.tailOffset || size;
-	const raw = nativeTiffLayout(plan, size, false, color);
+	const raw = nativeTiffLayout(plan, size);
 	if (!raw) { return compressedPreviewLayout(plan, start, end); }
 	if ((raw.channels !== 1 && !color) || raw.first < start || raw.first + raw.byteLength > end) { return null; }
 	const { first, width, height, bits, byteLength, channels } = raw;

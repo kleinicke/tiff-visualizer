@@ -22,6 +22,7 @@ declare module '*/wasm/tiff-wasm.js' {
     export function projection_sum_f32(values: Float64Array, plane: Float32Array, missing: Uint32Array): boolean;
     export function projection_finish_f64(values: Float64Array, missing: Uint32Array, planes: number, mean: boolean): number;
     export function projection_sum_f64(values: Float64Array, plane: Float64Array, missing: Uint32Array): boolean;
+    export function tiff_rgba_range(data: Uint8Array, bits: number): Float64Array;
     export function scalar_range_u16(data: Uint16Array): Float64Array;
     export function scalar_range_u8(data: Uint8Array): Float64Array;
     export const decode_czi_fast: any;

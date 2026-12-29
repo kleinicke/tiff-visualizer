@@ -171,9 +171,8 @@ test('a released stack of small compressed pages reads later pages by byte range
   expect(Math.max(...reads)).toBeLessThan(file.length / 2);
 });
 
-// The automatic range of LZMA and LERC files has always covered every stored
-// sample, alpha included and unrounded. It decides what the picture looks
-// like, so a page decoded by one pool worker may not report another one.
+// The first page and pages decoded by one pool worker must agree on
+// the display range. Keep alpha in the picker and out of RGB contrast.
 test('a small LZMA stack keeps its automatic range on every page', async ({ page }) => {
   await captureMessages(page);
   await page.addInitScript(() => {
@@ -189,11 +188,15 @@ test('a small LZMA stack keeps its automatic range on every page', async ({ page
     await expect(page.locator('body')).toHaveClass(/ready/);
   };
   await open('lzma_rgba_u16_pages.tif');
-  await expect.poll(range).toEqual([100, 60000]);
-  for (const index of [1, 2]) {
-    await page.keyboard.press('BracketRight');
-    await expect.poll(async () => (await pixel(page, 0, 0))[3]).toBe(60000 + index);
-    await expect.poll(range).toEqual([100 + index * 10, 60000 + index]);
+  // Each 8 x 8 page has an RGB ramp and constant high alpha.
+  let current = 0;
+  for (const index of [0, 1, 2, 1, 0]) {
+    if (index !== current) await page.keyboard.press(index > current ? 'BracketRight' : 'BracketLeft');
+    current = index;
+    const min = 100 + index * 10, max = min + 63, alpha = 60000 + index;
+    await expect.poll(() => pixel(page, 0, 0)).toEqual([min, min, min, alpha]);
+    expect(await pixel(page, 7, 7)).toEqual([max, max, max, alpha]);
+    await expect.poll(range).toEqual([min, max]);
   }
   // float32 rounds these samples; the range is of the stored ones.
   await open('lzma_i32_pages.tif');

@@ -18,7 +18,7 @@ import { takeTiffExactSamples, takeTiffPageNotes, type TiffExactSamples, type Ti
 // `media/wasm/` and the payload resolve to `media/wasm/wasm/…` (404).
 // Importing the module does not instantiate wasm; `init()` below does.
 import initTiffWasm, {
-	initSync, reset_instance,
+	initSync, reset_instance, tiff_rgba_range,
 	heic_plan, image_details, yuv_rows_to_rgb16, linear_rgb_to_srgb, hdr_to_display, hdr_pixel_nits, decode_czi_fast, decode_dicom_fast, dicom_tags, dicom_tag_value, decode_lif_fast, decode_nd2_fast, decode_sdt_fast, SdtViews, label_components_fast, fill_mask_holes_fast, distance_transform_fast, gaussian_blur_fast, subtract_background_fast, decode_fits_plane, gunzip, decode_netcdf_fast, decode_npy_display_fast, decode_numpy_selected, VolumeDataset,
     decode_sgi_fast, decode_pfm_display_fast, decode_ppm_display_fast, decode_tiff, decode_tiff_page,
     demosaic, develop_mosaic_rows, extract_exif_tags, jpeg_damage_note, decode_jpeg_samples, tiff_page_count, tiff_page_directory,
@@ -84,7 +84,7 @@ async function initWasm(): Promise<any> {
     remote_tiff_stack_planes, remote_tiff_stack_planes_held,
                 decode_sgi_fast, decode_pfm_display_fast, decode_ppm_display_fast, decode_npy_display_fast, decode_numpy_selected, VolumeDataset, decode_fits_plane, gunzip,
 				decode_netcdf_fast, decode_dicom_fast, dicom_tags, dicom_tag_value, decode_czi_fast, decode_nd2_fast, decode_lif_fast, decode_sdt_fast, SdtViews,
-                compute_image_stats_f32, compute_image_stats_u8, compute_image_stats_u16, scalarRange,
+                compute_image_stats_f32, compute_image_stats_u8, compute_image_stats_u16, scalarRange, tiff_rgba_range,
                 ...(hasProjection ? projection : undefined),
                 label_components_fast, fill_mask_holes_fast, distance_transform_fast, gaussian_blur_fast, subtract_background_fast,
                 build_histogram_fast, auto_threshold_bin_fast, global_threshold_mask_fast,

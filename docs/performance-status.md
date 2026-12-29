@@ -13,6 +13,73 @@ Machine caveat: M1 Pro, 16 GB, heavy swap, and background load averages of
 end-to-end times. Long single-window runs get throttled (see the practical
 notes); compare batched runs only.
 
+## Packed RGBA TIFFs, 29 December 2026
+
+The renderer, histogram and picker can read 8- and 16-bit integer RGB
+plus alpha directly from the interleaved pixels. Keeping a second set of
+four planes doubled raster storage. Contiguous uncompressed pixels can
+now share the input buffer. Scattered strips, padded tiles and swapped
+16-bit samples still need assembly or conversion. The decoder checks
+layout and byte counts first. Grayscale data bands keep their selectors.
+
+Warm median time to the visible image in ms against `33aa3455`. VS Code
+1.151 ran `scripts/benchmark-vscode.mjs` in eight sessions (ABBA BAAB),
+five opens per file per session, 16 warm measurements per build. All 520
+opens finished without a fallback. The website and Java ViewerServer each
+ran 338 opens in Chromium, 12 warm pairs per file, measured through a GPU
+fence. The server test excludes IDE startup. Background load varied, so
+read the small differences against the unchanged three-channel control.
+
+| TIFF | VS Code | Website | JetBrains host |
+| --- | ---: | ---: | ---: |
+| 4096² RGBA8 raw | 265.5 → 217.5 | 205.5 → 128.5 | 284.5 → 206.5 |
+| 3584² RGBA16 raw | 345 → 235 | 253 → 160 | 301.5 → 224.5 |
+| Raw big-endian tiles | 392.5 → 291.5 | 246 → 182.5 | 356.5 → 259 |
+| PackBits strips | 368 → 286.5 | 246.5 → 184.5 | 337.5 → 256.5 |
+| PackBits big-endian tiles | 388.5 → 287.5 | 271.5 → 197 | 353 → 258 |
+| Deflate strips | 218 → 195.5 | 154.5 → 104 | 256.5 → 228 |
+| Deflate tiles | 198 → 197 | 137.5 → 102.5 | 255 → 225 |
+| LZW strips | 218 → 199 | 139 → 113 | 269 → 228 |
+| Rotated big-endian LZW | 324.5 → 226 | 223 → 148 | 346 → 262 |
+| 3584² RGB16 raw control | 208 → 199.5 | 128.5 → 134 | 211.5 → 210.5 |
+
+The 16-bit files share a 3584 × 3584 colour ramp spanning 10922–50242
+and alpha values of 0, 32767 and 65535. Use 16-row strips, `tiffcp`
+with `-c zip:2`, `-c lzw:2` or `-c packbits`, 256² raw tiles, 128²
+Deflate tiles and 256 × 128 PackBits tiles. The rotated variant has
+orientation 6. The raw RGBA16 image arrived sooner in all 40 warm pairs
+across the three hosts. Both PackBits layouts improved in 15 of 16
+VS Code pairs. Tiled Deflate in VS Code was flat.
+
+In a separate trial, overlapping reads with PackBits decompression saved
+22 ms on the 98 MiB RGBA16 strips and 23 ms on the tiles in VS Code.
+Streaming 100 MiB RGBA8 added 20 ms on strips and 7 ms on tiles there.
+Only 16-bit RGBA joins RGB16 and float32 under the existing PackBits
+thresholds.
+
+A separate 64-open VS Code run measured webview backing storage after
+garbage collection via CDP `Runtime.getHeapUsage` (four measurements per
+build and file). The 98 MiB RGBA16 raster went from 198 to 100 MiB on
+raw, swapped raw tiles, LZW and both PackBits layouts. Raw RGBA8 went
+from 130 to 66 MiB and a 4032 × 3024 RGBA8 photo from 95 to 48.5 MiB.
+The RGB16 control stayed at 75.5 MiB. This measures retained buffers in
+one webview. GPU and process memory are outside the measurement.
+
+Alpha used to set the initial Auto range on some compressed files.
+Switching to RGB24 and back changed the contrast. The decoder and viewer
+now measure the three colour channels, preserving the original fourth
+sample. A 3-page LZMA fixture has RGB 100–163 and alpha 60000 on page
+one. Its first render now matches the uncompressed equivalent and the
+render after switching modes. `test/web/tiff-page-ranges.spec.ts`
+checks both ends of each ramp and the alpha values in both page directions.
+
+Decoded samples and metadata matched across 58 generated layouts
+(1,712,454,329 sample bytes). Of 510 full-resolution frame comparisons
+on 51 files, 28 changed as expected and matched uncompressed references.
+Another 160 captures checked larger images for repeatability, including
+100 comparisons between equivalent encodings. Each file was opened twice
+and captured at load, Auto, RGB24, Auto again and gamma adjustment.
+
 ## PNG sample decoding, 29 December 2026
 
 A native PNG preview can appear while the worker is still decoding the

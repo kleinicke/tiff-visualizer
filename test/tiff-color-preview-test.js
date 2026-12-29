@@ -4,7 +4,7 @@
  *
  *   - the bounded preview equals the serial `decode_tiff_preview`, and both
  *     hold the file's own pixels on the preview grid, all channels of each;
- *   - the reported range covers every sample of the image, on the grid or not;
+ *   - the reported colour range covers RGB on and off the grid, excluding alpha;
  *   - detail regions and single-pixel picks return the stored samples;
  *   - JPEG blocks stored as YCbCr match the whole-image decoder's RGB.
  *
@@ -145,6 +145,35 @@ async function main() {
 				}
 			}
 		}
+	}
+
+	// The preview and full-size strip pool must agree on contrast. Only
+	// alpha reaches either end of the type range. Put RGB extrema off-grid.
+	for (const bits of [8, 16]) {
+		const max = 2 ** bits - 1;
+		const sampleAt = (x, y, c) => {
+			if (c === 3) { return x % 2 ? max : 0; }
+			if (x === 7 && y === 1 && c === 1) { return 11; }
+			if (x === 9 && y === 2 && c === 2) { return max - 9; }
+			return 40 + (x + y + c) % 120;
+		};
+		for (const compression of [1, 8]) {
+			const { bytes } = colorTiff({ bits, channels: 4, compression, sampleAt, height: 7, stripRows: 2 });
+			await checkPreviewAgainst(wasm, modules, `RGBA${bits} range ${compression}`, bytes, sampleAt, [11, max - 9],
+				[{ x: 7, y: 1, width: 4, height: 2 }], compression === 1);
+			cases++;
+		}
+		const width = 1511, height = 1341;
+		const { bytes } = colorTiff({ bits, channels: 4, width, height, compression: 8, predictor: 2, sampleAt });
+		const serial = wasm.decode_tiff(bytes);
+		assert.deepEqual([serial.min_value, serial.max_value], [11, max - 9]);
+		const result = await modules.tryStripParallelDecode(bytes, wasm);
+		assert.ok(result, 'compressed RGBA should use the strip pool');
+		assert.equal(result.planes, undefined, 'the strip pool should keep only the packed RGBA image');
+		assert.deepEqual([result.min, result.max], [11, max - 9]);
+		assert.deepEqual(new Uint8Array(result.data.buffer), serial.take_data_as_u8());
+		serial.free();
+		cases++;
 	}
 
 	// One raw strip over the 8 MP block limit still permits bounded reads.

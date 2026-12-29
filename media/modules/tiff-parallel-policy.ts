@@ -72,9 +72,11 @@ export function shouldUseParallelTiffPlan(plan: any, encodedBytes = Infinity, st
 	// bands. The same split lost time at 32 MiB and broke even at 64 MiB.
 	if (plan?.compression === TIFF_COMPRESSION_PACKBITS) {
 		const scalarFloat = plan.channels === 1 && plan.sample_format === 3 && plan.bits_per_sample === 32;
-		const rgb16 = plan.channels === 3 && plan.sample_format === 1 && plan.bits_per_sample === 16
+		// Splitting 100 MiB RGBA8 added time in VS Code. RGBA16, like
+		// RGB16, benefited from overlapping the read with decompression.
+		const color16 = (plan.channels === 3 || plan.channels === 4) && plan.sample_format === 1 && plan.bits_per_sample === 16
 			&& plan.photometric_interpretation === 2;
-		return streaming && (scalarFloat || rgb16) && plan.orientation === 1 && plan.planar_configuration === 1
+		return streaming && (scalarFloat || color16) && plan.orientation === 1 && plan.planar_configuration === 1
 			&& plan.predictor === 1 && units >= MIN_PARALLEL_TIFF_STRIPS && width > 0 && height > 0
 			&& decodedByteEstimate(plan) >= 80 * 1024 * 1024 && encodedBytes >= 32 * 1024 * 1024;
 	}

@@ -894,7 +894,7 @@ export async function tryParallelTiffPreview(
 		} catch { return null; }
 		if (!header) { return null; }
 		if (plan.compression === 1 && typeof wasm.decode_tiff_preview_range === 'function') {
-			const raw = nativeTiffLayout(plan, stream?.total ?? bytes.byteLength, false, true);
+			const raw = nativeTiffLayout(plan, stream?.total ?? bytes.byteLength);
 			if (raw) {
 				return await decodeRawPreview(buffer, bytes, plan, raw, header, wasm, reduction, planStart, stream, onDispatched);
 			}
@@ -1551,9 +1551,9 @@ export async function decodeTiffPageStrips(buffer: ArrayBuffer, metadata: Uint8A
 		if (offsets.some((offset, i) => offset + counts[i] > buffer.byteLength)) { return null; }
 		const decoded = await decodeStripPlan(new Uint8Array(buffer), metadata, wasm, plan, started, undefined, undefined, pageIndex, 1);
 		if (!decoded) { return null; }
-		// Keep the range such a page has always had. For the extended codecs it
-		// covers every stored sample, alpha included and unrounded; for the
-		// others the viewer computes it, without alpha.
+		// Keep the decoder range for extended codecs. The integer RGBA
+		// range excludes alpha. Preserve unrounded extrema for wide data.
+		// Other codecs leave the range to the viewer.
 		if (!EXTENDED_TIFF_COMPRESSIONS.has(plan.compression)) { return { ...decoded, min: NaN, max: NaN }; }
 		return decoded.exactData ? { ...decoded, ...finiteRange(decoded.exactData) } : decoded;
 	} finally { plan.free(); }
