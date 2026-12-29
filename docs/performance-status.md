@@ -13,6 +13,66 @@ Machine caveat: M1 Pro, 16 GB, heavy swap, and background load averages of
 end-to-end times. Long single-window runs get throttled (see the practical
 notes); compare batched runs only.
 
+## Floating-point TIFF predictors and EXR, 29 December 2026
+
+A single-channel TIFF with floating-point prediction (Predictor 3)
+recovers the bytes of each row by taking a running sum. EXR ZIP and RLE
+need the same operation with a bias. The SIMD path now shifts lanes using
+contiguous shuffle indices and computes four 16-byte sums per group.
+Only the carry between vectors is serial. The scalar tail and the
+multi-channel predictor are unchanged.
+
+Warm medians in ms against `f68faf00`. The decoder column times one WASM
+instance processing prepacked ranges. It excludes file reads, packing,
+scheduling and rendering. The other columns include those stages. VS Code 1.151 uses the visible time in the viewer log.
+Website and JetBrains use a GPU fence and the next frame in Chromium.
+The JetBrains run uses the Java ViewerServer and excludes IDE startup.
+
+| Image | Decoder | VS Code | Website | JetBrains host |
+| --- | ---: | ---: | ---: | ---: |
+| Deflate strips | 183.51 → 178.26 | 217 → 208.5 | 147 → 165 | 239.5 → 235.5 |
+| Deflate tiles | 162.48 → 155.81 | 222.5 → 211 | 143 → 128 | 229 → 228.5 |
+| LZW strips | 126.07 → 120.18 | 226.5 → 225.5 | 157.5 → 156.5 | 311.5 → 289 |
+| LZW tiles | 136.06 → 130.22 | 225 → 225 | 145 → 134 | 295 → 261.5 |
+| Zstd tiles | 104.99 → 100.64 | 223 → 219 | 120.5 → 135.5 | 243 → 244.5 |
+| Zstd float64 | — | 223.5 → 222 | 134.5 → 140.5 | 245 → 244.5 |
+| EXR ZIP | 266.46 → 259.83 | 252.5 → 250.5 | 145.5 → 147 | 258 → 255 |
+| 105 MP TIFF | — | 583.5 → 552.5 | 506.5 → 540.5 | 396.5 → 391 |
+| 419 MP TIFF | 1611.94 → 1525.05 | 578 → 559.5 | 394.5 → 383.5 | 453.5 → 444 |
+| Raw control | — | 233 → 232.5 | 160.5 → 163 | 223.5 → 226 |
+
+The 419 MP image opens at 1/8 resolution. It reached the screen sooner
+in 15 of 20 warm VS Code pairs, 14 of 16 website pairs and 13 of 16
+JetBrains pairs. The 105 MP image opens at full resolution. Its results
+varied, as did those for the smaller files. The faster decoder alone
+does not predict the time to the first image.
+
+First opens were noisy. In eight pairs of fresh VS Code profiles the
+tiled LZW decode took 92.5 → 131 ms, slower in every pair. With both
+builds run from the same directory and worker tracing enabled, 16 new
+pairs gave 99 → 96 ms, faster in ten pairs. The slowest worker finished
+sooner in 12. In another 16 pairs, each in a fresh Chromium process with
+the file and decoder bytes in memory, WASM compilation took 4.16 → 4.02 ms
+and the slowest worker 44.46 → 39.56 ms. The decoded 100 MiB raster was
+identical across all 64 LZW strip and tile runs in Chromium. There is no
+consistent first-open speedup.
+
+For the decoder comparison, save the old `media/wasm` directory, compile
+the new build and run `RANGE_MIB=10 ITER=13 node scripts/benchmark-tiff-ranges.mjs
+<old-media-wasm> <files...>` on 5120 × 5120 float images from the codec
+matrix. For the 20480 × 20480, 64-row Deflate TIFF use `PREVIEW=8 ITER=7`
+with the same range size. The EXR row uses the same batching and run order
+with `decode_exr_zip_f32_blocks`. Alternate builds for each range and run,
+exclude the first pass, compare every output byte and check the preview
+extrema. For the host runs use `BATCH=0 ITER=6` in eight VS Code sessions
+(ABBA BAAB) and 17 interleaved opens per build in each browser host.
+
+Forty complete RGBA readbacks matched between builds across ten files
+at default settings and with gamma and brightness adjusted. Compare
+fresh browser launches in the same order. On this machine the first
+gamma render and later renders of one Deflate image differ by one
+shade at 28 of 26,214,400 pixels even with two copies of the old build.
+
 ## Packed RGBA TIFFs, 29 December 2026
 
 The renderer, histogram and picker can read 8- and 16-bit integer RGB
