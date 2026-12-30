@@ -2489,10 +2489,9 @@ mod tests {
 
     #[test]
     fn attach_read_and_read_is_fill_original_pre_object_packet_buffer() {
-        let alloc_size = PACKETLENGTH * 2 + std::mem::size_of::<tagBitIOInfo>();
-        let mut backing = vec![0usize; alloc_size.div_ceil(std::mem::size_of::<usize>())];
-        let base = backing.as_mut_ptr().cast::<u8>();
-        let pio = unsafe { base.add(PACKETLENGTH * 2).cast::<tagBitIOInfo>() };
+        let mut block = BitIoBlock::default();
+        let base = block.packet.as_mut_ptr();
+        let pio = std::ptr::addr_of_mut!(block.io);
         let mut input = vec![0_u8; PACKETLENGTH * 3];
 
         for (idx, byte) in input.iter_mut().enumerate() {
@@ -2500,19 +2499,7 @@ mod tests {
         }
 
         unsafe {
-            std::ptr::write(
-                pio,
-                tagBitIOInfo {
-                    uiShadow: 0,
-                    uiAccumulator: 0,
-                    cBitsUsed: 99,
-                    iMask: 0,
-                    pbStart: std::ptr::null_mut(),
-                    pbCurrent: std::ptr::null_mut(),
-                    pWS: None,
-                    offRef: 0,
-                },
-            );
+            (*pio).cBitsUsed = 99;
             let mut stream = create_ws_memory_owned(Some(&mut input));
             let stream_ptr: *mut WMPStream = &mut *stream;
             assert!(attach_is_read(pio, stream_ptr).is_ok());
@@ -2579,10 +2566,9 @@ mod tests {
             1
         ));
         let mut input = vec![0_u8; PACKETLENGTH * 2 + 3];
-        let alloc_size = PACKETLENGTH * 2 + std::mem::size_of::<tagBitIOInfo>();
-        let mut backing = vec![0usize; alloc_size.div_ceil(std::mem::size_of::<usize>())];
-        let base = backing.as_mut_ptr().cast::<u8>();
-        let pio = unsafe { base.add(PACKETLENGTH * 2).cast::<tagBitIOInfo>() };
+        let mut block = BitIoBlock::default();
+        let base = block.packet.as_mut_ptr();
+        let pio = std::ptr::addr_of_mut!(block.io);
 
         for (idx, byte) in input.iter_mut().enumerate() {
             *byte = (idx & 0xff) as u8;
@@ -2590,19 +2576,6 @@ mod tests {
         std::fs::write(&path, &input).expect("temporary packet input should be written");
 
         unsafe {
-            std::ptr::write(
-                pio,
-                tagBitIOInfo {
-                    uiShadow: 0,
-                    uiAccumulator: 0,
-                    cBitsUsed: 0,
-                    iMask: 0,
-                    pbStart: std::ptr::null_mut(),
-                    pbCurrent: std::ptr::null_mut(),
-                    pWS: None,
-                    offRef: 0,
-                },
-            );
             let mut stream = create_ws_file_owned(path.as_path(), WsFileMode::Read)
                 .expect("file stream creation should succeed");
             assert!(attach_is_read(pio, &mut *stream).is_ok());
@@ -2622,40 +2595,27 @@ mod tests {
 
     #[test]
     fn detach_is_read_flushes_to_byte_restores_stream_position_and_clears_stream() {
-        let alloc_size = PACKETLENGTH * 2 + std::mem::size_of::<tagBitIOInfo>();
-        let mut backing = vec![0usize; alloc_size.div_ceil(std::mem::size_of::<usize>())];
-        let base = backing.as_mut_ptr().cast::<u8>();
-        let pio = unsafe { base.add(PACKETLENGTH * 2).cast::<tagBitIOInfo>() };
-        let mut input = vec![0_u8; PACKETLENGTH * 2];
-        let mut pos = usize::MAX;
-
-        for (idx, byte) in input.iter_mut().enumerate() {
-            *byte = (idx & 0xff) as u8;
-        }
-
-        unsafe {
-            std::ptr::write(
-                pio,
-                tagBitIOInfo {
-                    uiShadow: 0,
-                    uiAccumulator: 0,
-                    cBitsUsed: 0,
-                    iMask: 0,
-                    pbStart: std::ptr::null_mut(),
-                    pbCurrent: std::ptr::null_mut(),
-                    pWS: None,
-                    offRef: 0,
-                },
-            );
-            let mut stream = create_ws_memory_owned(Some(&mut input));
-            let stream_ptr: *mut WMPStream = &mut *stream;
-            assert!(attach_is_read(pio, stream_ptr).is_ok());
-            assert!(detach_is_read(pio).is_ok());
-            assert!((*pio).pWS.is_none());
-            assert!(get_pos_ws_memory(&mut *stream, &mut pos).is_ok());
-            let cb_remain = ((*pio).pbStart as usize + PACKETLENGTH * 2)
-                .wrapping_sub((*pio).pbCurrent as usize + ((*pio).cBitsUsed / 8) as usize);
-            assert_eq!(pos, (*pio).offRef.wrapping_sub(cb_remain));
+        // The packet mask clears an address bit on every flush, including
+        // a zero-bit flush. Use the same aligned ring as the decoder.
+        let mut block = BitIoBlock::default();
+        let pio = std::ptr::addr_of_mut!(block.io);
+        let input = vec![0x55; PACKETLENGTH * 3];
+        let start = 17;
+        for bits in [0, 3, 8, 11, 16, PACKETLENGTH * 8 - 1, PACKETLENGTH * 16 + 3] {
+            unsafe {
+                let mut stream = create_ws_memory_read_owned(&input);
+                set_pos_ws_memory(&mut stream, start).unwrap();
+                attach_is_read(pio, &mut *stream).unwrap();
+                for _ in 0..bits / 16 {
+                    get_bit16_s(pio, 16);
+                }
+                get_bit16_s(pio, (bits % 16) as u32);
+                detach_is_read(pio).unwrap();
+                assert!((*pio).pWS.is_none());
+                let mut pos = usize::MAX;
+                get_pos_ws_memory(&mut stream, &mut pos).unwrap();
+                assert_eq!(pos, start + bits.div_ceil(8), "consumed {bits} bits");
+            }
         }
     }
 
