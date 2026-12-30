@@ -102,14 +102,24 @@ async function main() {
 
 	// The Explorer entries name every extension, so a new format reaches them too.
 	{
-		const listed = packageJson.contributes.menus['visualizer.submenu'].filter(item => /resourceFilename =~/.test(item.when) && item.command !== 'tiffVisualizer.openZarrFolder');
+		const menu = packageJson.contributes.menus['visualizer.submenu'];
+		const listed = menu.filter(item => /resourceFilename =~/.test(item.when) && item.command !== 'tiffVisualizer.openZarrFolder');
 		assert.equal(listed.length, 2, 'Add Image to Visualizer Collection, Add Image as Layer');
-		for (const { title, when } of listed) {
+		// A folder named scan.tif should offer the folder action just once.
+		const folders = menu.filter(item => item.command === 'tiffVisualizer.browseAndAddToCollection' && item.when.startsWith('explorerResourceIsFolder && '));
+		assert.equal(folders.length, 1, 'one collection action for folders');
+		const raw = menu.find(item => item.command === 'tiffVisualizer.openRawFile');
+		assert.ok(raw.when.startsWith('!explorerResourceIsFolder && '), 'raw data is opened from a file');
+		const zarr = menu.find(item => item.command === 'tiffVisualizer.openZarrFolder');
+		assert.ok(zarr.when.includes('explorerResourceIsFolder && resourceExtname'), 'a .zarr path is a folder');
+		assert.ok(zarr.when.includes('!explorerResourceIsFolder && resourceFilename'), 'Zarr metadata is a file');
+		for (const { command, when } of listed) {
+			assert.ok(when.startsWith('!explorerResourceIsFolder && '), command + ' needs an image file');
 			const pattern = new RegExp(/resourceFilename =~ \/(.*?)\/i/.exec(when)[1], 'i');
 			// A Zarr dataset is a folder, which has a command of its own.
 			const missing = [...allExtensions(), ...COMPOUND_EXTENSIONS].filter(extension => extension !== 'zarr' && !pattern.test(`image.${extension}`));
-			assert.deepStrictEqual(missing, [], `"${title}" is missing for: ${missing.join(', ')}`);
-			for (const name of ['a.ppg', 'a.txt', 'a.gz', 'tif']) { assert.ok(!pattern.test(name), `"${title}" is not offered for ${name}`); }
+			assert.deepStrictEqual(missing, [], `"${command}" is missing for ${missing.join(', ')}`);
+			for (const name of ['a.ppg', 'a.txt', 'a.gz', 'tif']) { assert.ok(!pattern.test(name), `"${command}" is not offered for ${name}`); }
 		}
 		console.log('✅ the Explorer entries cover every extension');
 		count++;
