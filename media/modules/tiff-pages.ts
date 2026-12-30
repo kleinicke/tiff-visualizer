@@ -16,6 +16,7 @@
  * was chosen for display speed.
  */
 
+import { CANVAS_SAFE_AXIS } from './canvas-limits.js';
 import { omeCoordinatesToIfd, omeIfdToCoordinates, type OmeMetadata } from './ome-tiff.js';
 
 export type TiffPageKind = 'image' | 'overview' | 'mask';
@@ -92,7 +93,7 @@ export function levelsForPage(directory: TiffPageEntry[], pageIndex: number): Ti
 	if (!page) { return []; }
 	const overviews = directory
 		.filter(entry => entry.kind === 'overview' && entry.parent === page.index)
-		.sort((a, b) => b.width - a.width);
+		.sort((a, b) => b.width - a.width || b.height - a.height);
 	return [page, ...overviews];
 }
 
@@ -139,15 +140,21 @@ export function levelForDisplayWidth(
 	displayWidth: number,
 	oversample = 1.0,
 ): TiffPageEntry | null {
-	const levels = levelsForPage(directory, pageIndex);
+	return levelForDisplaySize(levelsForPage(directory, pageIndex), displayWidth * oversample, 0);
+}
+
+/** At zoom time both dimensions are known. Several portrait levels can have the same rounded width. */
+export function levelForDisplaySize(
+	levels: readonly TiffPageEntry[],
+	displayWidth: number,
+	displayHeight: number,
+): TiffPageEntry | null {
 	if (levels.length === 0) { return null; }
 	if (!Number.isFinite(displayWidth) || displayWidth <= 0) { return levels[0]; }
-	const needed = displayWidth * oversample;
-	// levels[0] is full resolution and the rest descend, so the last entry that
-	// still covers `needed` is the cheapest acceptable one.
+	// Levels descend from full resolution. Keep the cheapest one covering both axes.
 	let chosen = levels[0];
 	for (const level of levels) {
-		if (!level.cacheFallback && level.width >= needed) { chosen = level; }
+		if (!level.cacheFallback && level.width >= displayWidth && level.height >= displayHeight) { chosen = level; }
 	}
 	return chosen;
 }
@@ -279,8 +286,21 @@ export function levelLabel(level: TiffPageEntry): string {
 	return `${scale} · ${level.width}x${level.height}`;
 }
 
-/** Intermediate display tiles for generated previews; never decode these as TIFF IFDs. */
+/** Stored strips can fit the pixel budget but be too long for a canvas to draw. */
 export function scenePageDirectory(directory: TiffPageEntry[], fileBacked = false): TiffPageEntry[] {
+	const levels = withGeneratedLevels(directory, fileBacked);
+	// Split only the display grid. The decoder still needs the file's block sizes.
+	const oversized = (level: TiffPageEntry) => Math.min(level.width, level.blockWidth) > CANVAS_SAFE_AXIS
+		|| Math.min(level.height, level.blockHeight) > CANVAS_SAFE_AXIS;
+	// A single-level image paints into one backing canvas. Keep its native reads intact.
+	if (!levels.some(oversized) || !isPyramidal(levels)) { return levels; }
+	return levels.map(level => oversized(level)
+		? { ...level, blockWidth: Math.min(level.blockWidth, 2048), blockHeight: Math.min(level.blockHeight, 2048) }
+		: level);
+}
+
+/** Intermediate display tiles for generated previews; never decode these as TIFF IFDs. */
+function withGeneratedLevels(directory: TiffPageEntry[], fileBacked: boolean): TiffPageEntry[] {
 	const base = directory.find(level => level.generated);
 	const source = base && directory.find(level => level.index === base.parent);
 	if (!base || !source || source.blockWidth <= 0 || source.blockHeight <= 0) { return directory; }

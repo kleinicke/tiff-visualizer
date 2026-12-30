@@ -28,7 +28,7 @@ import { SettingsManager, webviewStateMatchesVersions, withWebviewStateVersions 
 import type { ImageSettings } from './modules/settings-manager.js';
 import type { CanvasBands, DeferredRenderOptions } from './modules/types.js';
 import { tiffFormatTypeFor, tiffTypeMax, tiffNeedsFloatCarrier } from './modules/tiff-format-utils.js';
-import { scheduleDetailAfterGesture, groupStripColumns, scenePageDirectory, imagePages, isPyramidal, levelForDisplayWidth, levelLabel, levelsForPage, pageOwningIfd } from './modules/tiff-pages.js';
+import { scheduleDetailAfterGesture, groupStripColumns, scenePageDirectory, imagePages, isPyramidal, levelForDisplaySize, levelLabel, levelsForPage, pageOwningIfd } from './modules/tiff-pages.js';
 import { planRegionForView, snapToBlocks, visibleImageRect } from './modules/viewport-tiles.js';
 import { FULL_RESOLUTION_PIXEL_BUDGET } from './modules/tiff-pages.js';
 import type { Rect } from './modules/viewport-tiles.js';
@@ -36,7 +36,7 @@ import { bandDescription } from './modules/gdal-metadata.js';
 import { nanIsTransparent, nextNanColor as nextNanColor_, resolveNanColor } from './modules/nan-color.js';
 import type { TiffPageEntry } from './modules/tiff-pages.js';
 import { PngProcessor } from './modules/png-processor.js';
-import { MAX_CANVAS_AREA } from './modules/canvas-limits.js';
+import { CANVAS_SAFE_AXIS, MAX_CANVAS_AREA } from './modules/canvas-limits.js';
 import { TgaProcessor } from './modules/tga-processor.js';
 import { WebImageProcessor } from './modules/web-image-processor.js';
 import { CameraRawProcessor } from './modules/camera-raw-processor.js';
@@ -1760,8 +1760,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	 * own to ask. `canvasCanHold` still probes for the cases past these, which
 	 * differ between platforms and hosts.
 	 */
-	const CANVAS_SAFE_AXIS = 16384;
-	const CANVAS_SAFE_AREA = 16384 * 16384;
+	const CANVAS_SAFE_AREA = CANVAS_SAFE_AXIS * CANVAS_SAFE_AXIS;
 	/** An ImageData's backing store is one typed array: 2^31-1 bytes at most. */
 	const IMAGE_DATA_MAX_BYTES = 2 ** 31 - 1;
 	/**
@@ -7855,10 +7854,11 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		const levels = levelsForPage(directory, page);
 		const base = directory.find((entry: TiffPageEntry) => entry.index === provider.pageIndex);
 		const elementRect = scene.element.getBoundingClientRect();
-		const target = levelForDisplayWidth(directory, page, elementRect.width * (window.devicePixelRatio || 1));
+		const density = window.devicePixelRatio || 1;
+		const target = levelForDisplaySize(levels, elementRect.width * density, elementRect.height * density);
 		if (!base || !target) { return; }
 		const streamingBase = provider.isProgressiveRemoteBase && target.index === base.index;
-		if (target.width <= base.width && !streamingBase) {
+		if (target.reduction >= base.reduction && !streamingBase) {
 			// Retained detail is the bridge across a gesture, not a permanent
 			// patchwork. Once the overview is the chosen level, converge to it.
 			_pyramidPatchRegion = null;
@@ -7889,7 +7889,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// If a HiDPI view exceeds the cache, use the next finest affordable
 		// detail level. Keep resident tiles until their replacement has painted.
 		const wanted = streamingBase ? target : levels.find(level =>
-			level.width <= target.width && level.width > base.width && scene.canRetain(level, atLevel(level)));
+			level.reduction >= target.reduction && level.reduction < base.reduction && scene.canRetain(level, atLevel(level)));
 		if (!wanted) { return; }
 		const visibleInLevel = atLevel(wanted);
 		const patchRect = snapToBlocks(visibleInLevel, {

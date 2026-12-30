@@ -74,8 +74,11 @@ async function useSwitches(port, folder) {
 		const openMenu = async expected => {
 			let text;
 			for (const deadline = Date.now() + 20_000; Date.now() < deadline; await sleep(200)) {
-				// Without the wait for a steady picture: a window under xvfb may draw no animation frames.
-				await picture.click({ button: 'right', force: true });
+				// Toggling HDR can replace the native image with a canvas during the click.
+				// Click the picture's position so the new surface receives the event too.
+				const box = await picture.boundingBox();
+				if (!box) continue;
+				await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { button: 'right' });
 				text = await item.innerText({ timeout: 2_000 }).catch(() => undefined);
 				if (text?.startsWith('✓') === expected) return;
 				await page.keyboard.press('Escape');

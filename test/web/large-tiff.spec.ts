@@ -339,6 +339,72 @@ test('one raw RGBA strip over 8 MP keeps its detail and four original samples', 
   }
 });
 
+test('a single-column TIFF resolves detail along its long axis', async ({ page }) => {
+  const { bytes, height, sample } = wideTiff(8, false, true, 1, 33209);
+  await page.goto('/');
+  await page.locator('#web-file-input').setInputFiles({ name: 'column.tif', mimeType: 'image/tiff', buffer: bytes });
+  await expect(page.locator('[data-resolution="preview"]')).toBeVisible();
+  // Every overview is one pixel wide. Only the height distinguishes these levels.
+  for (const [scale, label] of [[0.2, '1/4'], [0.26, '1/2'], [1, '1:1']] as const) {
+    await page.evaluate(value => window.postMessage({ type: 'setScale', scale: value }, '*'), scale);
+    await expect(page.locator('[data-resolution="detail"]')).toHaveText(label);
+    await expect(page.locator('.nav-overlay')).not.toHaveClass(/dataset-overlay--loading/);
+    await expect(page.locator('[data-resolution="preview"]')).toHaveCount(0);
+  }
+  const rows = await page.locator('canvas.pyramid-tile').evaluateAll((tiles, h) =>
+    tiles.map(el => {
+      const tile = el as HTMLCanvasElement;
+      const y = Math.round(parseFloat(tile.style.top) * h / 100);
+      return { y, red: tile.getContext('2d')!.getImageData(0, 0, 1, 1).data[0] };
+    }), height);
+  expect(rows.length).toBeGreaterThan(0);
+  for (const { y, red } of rows) expect(red).toBe(sample(0, y));
+});
+
+/** Single strips with a stored 1/8 overview. Only one dimension changes. */
+function thinPyramid(vertical: boolean) {
+  const size = 66_336;
+  const bytes = Buffer.alloc(512 + size + size / 8);
+  bytes.write('II'); bytes.writeUInt16LE(42, 2); bytes.writeUInt32LE(8, 4);
+  for (const [ifd, next, offset, length] of [[8, 256, 512, size], [256, 0, 512 + size, size / 8]]) {
+    const width = vertical ? 1 : length, height = vertical ? length : 1;
+    const entries = [[254, 4, next ? 0 : 1], [256, 4, width], [257, 4, height], [258, 3, 8],
+      [259, 3, 1], [262, 3, 1], [273, 4, offset], [277, 3, 1], [278, 4, height], [279, 4, length]];
+    bytes.writeUInt16LE(entries.length, ifd);
+    entries.forEach(([tag, type, value], i) => {
+      const at = ifd + 2 + i * 12;
+      bytes.writeUInt16LE(tag, at); bytes.writeUInt16LE(type, at + 2);
+      bytes.writeUInt32LE(1, at + 4); bytes.writeUInt32LE(value, at + 8);
+    });
+    bytes.writeUInt32LE(next, ifd + 2 + entries.length * 12);
+    for (let i = 0; i < length; i++) bytes[offset + i] = next ? i % 251 + 1 : 255;
+  }
+  return { bytes, size };
+}
+
+for (const vertical of [true, false]) {
+  test(`a stored TIFF overview resolves an oversized single ${vertical ? 'column' : 'row'} into drawable tiles`, async ({ page }) => {
+    const { bytes, size } = thinPyramid(vertical);
+    await page.goto('/');
+    await page.locator('#web-file-input').setInputFiles({ name: 'thin.tif', mimeType: 'image/tiff', buffer: bytes });
+    await expect(page.locator('[data-resolution="preview"]')).toHaveText('1/8');
+    await page.evaluate(() => window.postMessage({ type: 'setScale', scale: 1 }, '*'));
+    await expect(page.locator('[data-resolution="detail"]')).toHaveText('1:1');
+    const samples = await page.locator('canvas.pyramid-tile').evaluateAll((tiles, { vertical, size }) =>
+      tiles.map(el => {
+        const tile = el as HTMLCanvasElement;
+        const start = Math.round(parseFloat(vertical ? tile.style.top : tile.style.left) * size / 100);
+        const [red, , , alpha] = tile.getContext('2d')!.getImageData(0, 0, 1, 1).data;
+        return { start, red, alpha };
+      }), { vertical, size });
+    expect(samples.length).toBeGreaterThan(0);
+    for (const { start, red, alpha } of samples) {
+      expect(alpha).toBe(255);
+      expect(red).toBe(start % 251 + 1);
+    }
+  });
+}
+
 test('recovers a failed detail canvas without a second gesture', async ({ page }) => {
   const { wideTiff } = require('../lib/wide-tiff.js');
   const { bytes } = wideTiff(8);
