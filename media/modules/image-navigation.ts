@@ -2,6 +2,7 @@ import type { DecodedSnapshot } from './active-image';
 
 export interface CachedImage<Metadata> {
   cacheKey: string;
+  source?: { uri: string; revision: string };
   label: string;
   snapshot: DecodedSnapshot;
   formatInfo: Metadata | null;
@@ -75,6 +76,13 @@ export class ImageNavigation<Metadata> {
     const generation = this.begin(true);
     this.host.resetFile();
     return generation;
+  }
+
+  /** A collection can offer the file we just left as its next prefetch.
+   * Keep the decoded samples without also transferring a second copy. */
+  hasPreviousSource(uri: string, revision?: string): boolean {
+    const source = this.previous?.source;
+    return !!source && source.uri === uri && source.revision === revision;
   }
 
   /** Keep worker source caches and renderers while scrubbing the same dataset. */

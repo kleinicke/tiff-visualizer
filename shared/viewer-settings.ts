@@ -104,6 +104,8 @@ export interface ImageSettings extends Partial<DisplaySettings> {
 	tiffRangeToken?: string;
 	/** Byte size of the opened file when the host knows it; 0 lets the error view say the file is empty. */
 	sourceSize?: number;
+	/** Identifies the host file revision associated with the decoded image. */
+	sourceRevision?: string;
   loadStartTime?: number;
   surfaceMode?: 'editor' | 'layers';
   extensionVersion?: string;

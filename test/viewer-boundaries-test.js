@@ -34,13 +34,17 @@ async function main() {
   }
   {
     // Byte budget. openFile(x) leaves image x; restore(key) is the next open's lookup.
-    const sized = (key, bytes) => ({ cacheKey: key, snapshot: { bytes, restore() {} } });
+    const sized = (key, bytes) => ({ cacheKey: key, source: { uri: key, revision: 'v1' }, snapshot: { bytes, restore() {} } });
     const budget = new ImageNavigation({ cancelWorkers() {}, resetFile() {}, setSignal() {} }, 100);
     budget.openFile(sized('small', 60));
     assert.equal(budget.restore('large'), null);
     assert.equal(budget.previous.cacheKey, 'small');
+    assert.ok(budget.hasPreviousSource('small', 'v1'));
+    assert.equal(budget.hasPreviousSource('small', 'v2'), false, 'a new file revision still needs bytes');
+    assert.equal(budget.hasPreviousSource('other', 'v1'), false);
     budget.openFile(sized('large', 101));
     assert.equal(budget.previous, null, 'an image over the budget is not kept');
+    assert.equal(budget.hasPreviousSource('large', 'v1'), false, 'an evicted image can still be prefetched');
     assert.equal(budget.restore('small').cacheKey, 'small', 'the candidate of this open survives the eviction');
     budget.openFile(sized('small', 60));
     assert.equal(budget.restore('large'), null, 'returning to the evicted image decodes it again');

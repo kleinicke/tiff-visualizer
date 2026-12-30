@@ -57,9 +57,16 @@ public class ViewerServerTest {
             byte[] expected = new byte[width * count];
             for (int i = 0; i < count; i++) System.arraycopy(raw, start + i * stride, expected, i * width, width);
             assertArrayEquals(expected, response.body());
+            // A whole preview row can be wider than the normal transfer buffer.
+            int row = 145152;
+            var wide = request.copy().uri(root.resolve("rows?start=17&stride=500000&width=" + row + "&count=3"));
+            byte[] preview = new byte[3 * row];
+            for (int i = 0; i < 3; i++) System.arraycopy(raw, start + i * 500000, preview, i * row, row);
+            assertArrayEquals(preview, client.send(wide.build(), bytes).body());
             assertEquals(400, client.send(request.copy().header("Range", "bytes=0-1").build(), bytes).statusCode());
             for (String invalid : new String[]{"", "start=-1&stride=1&width=1&count=1",
                     "start=0&stride=1&width=2&count=4", "start=0&stride=1&width=0&count=1",
+                    "start=0&stride=1048577&width=1048577&count=1",
                     "start=0&stride=1&width=1&count=8193", "start=0&stride=1&width=1&count=0",
                     "start=18&stride=4099&width=1031&count=333", "start=9223372036854775807&stride=2&width=1&count=2"}) {
                 var bad = request.copy().uri(root.resolve("rows?" + invalid));
@@ -214,6 +221,32 @@ public class ViewerServerTest {
                 assertArrayEquals(body, Files.readAllBytes(export.getValue()));
             } finally { Files.deleteIfExists(export.getValue()); }
         } finally { Files.deleteIfExists(source); }
+    }
+
+    @Test public void rejectsStaleSettingsAndReturnsTheLatestSnapshot() throws Exception {
+        ViewerSessionState.clear();
+        Path source = Files.createTempFile("settings-", ".tif");
+        try (ViewerServer server = new ViewerServer(source, "image")) {
+            HttpClient client = HttpClient.newHttpClient();
+            var put = HttpRequest.newBuilder(URI.create(server.url()).resolve("../state/formats"))
+                .header("Sec-Fetch-Site", "same-origin");
+            var body = HttpResponse.BodyHandlers.ofString();
+            var first = client.send(put.copy().PUT(HttpRequest.BodyPublishers.ofString("{}")).build(), body);
+            String initial = first.headers().firstValue("ETag").orElseThrow();
+            var update = put.copy().header("If-Match", initial);
+            String saved = "{\"display\":{\"tiff-int\":{\"brightness\":{\"offset\":1.5}}}}";
+            var newer = client.send(update.copy().PUT(HttpRequest.BodyPublishers.ofString(saved)).build(), body);
+            assertEquals(204, newer.statusCode());
+            var stale = client.send(update.copy().PUT(HttpRequest.BodyPublishers.ofString("{}")).build(), body);
+            assertEquals(412, stale.statusCode());
+            assertEquals(saved, stale.body());
+            String current = stale.headers().firstValue("ETag").orElseThrow();
+            assertNotEquals(initial, current);
+            assertEquals(newer.headers().firstValue("ETag").orElseThrow(), current);
+            String page = ViewerSessionState.script(source.toRealPath().toString());
+            assertTrue(page.contains("type=\"application/json\""));
+            assertTrue(page.contains(saved));
+        } finally { Files.deleteIfExists(source); ViewerSessionState.clear(); }
     }
 
     @Test public void keepsSessionStateForSameOriginWritesOnly() throws Exception {

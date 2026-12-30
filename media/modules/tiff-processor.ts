@@ -300,6 +300,20 @@ export class TiffProcessor {
     this._pendingRenderData = null;
     this.projection = undefined; this.projectionNotice = '';
     this.rawTiffData = null; this._lastStatistics = null; this._convertedFloatData = null;
+    // A previous-image snapshot owns any source it can restore. A cache miss
+    // must reopen even the same URL with the current revision and byte stream.
+    this._sourceBuffer = null;
+    this._sourceBufferSrc = null;
+    this._scalarLayout = null;
+    this._rawFileToken = null;
+    this._fileStrips = null;
+    this._rangedTiff = null;
+    this._rangedSrc = null;
+    this._rangedRemotely = false;
+    this.pageDirectory = [];
+    this._regionSourceGeneration++;
+    this._regionWorkerPrimed = false;
+    this._clearRegionSampleCache();
   }
 
   renderWithSettings(options: DeferredRenderOptions = {}): Promise<ImageData> | null {
@@ -410,7 +424,7 @@ export class TiffProcessor {
 	pageIndex: number;
 	pageCount: number;
 	private _scalarLayout: ScalarFileLayout | null = null;
-	_rawFileToken: string | null = null;
+	private _rawFileToken: string | null = null;
 	private _fileStrips: { head: ArrayBuffer; size: number } | null = null;
 	_sourceBuffer: ArrayBuffer | null;
 	_sourceBufferSrc: string | null;
@@ -660,6 +674,15 @@ export class TiffProcessor {
 	get hasLocalFilePreview(): boolean {
 		return !!this._rawFileToken || !!this._scalarLayout;
 	}
+
+	/** The page a navigation request must name, even when showing a synthetic overview. */
+	get sourcePageIndex(): number {
+		const page = this.pageDirectory.find(entry => entry.index === this.pageIndex);
+		return page?.generated ? page.parent ?? this.pageIndex : this.pageIndex;
+	}
+
+	/** The host must still serve exact crops for a file-backed overview. */
+	get previewToken(): string | undefined { return this._rawFileToken ?? undefined; }
 
 	get hasGeneratedPreview(): boolean {
 		return this.pageDirectory.some(entry => entry.generated === true);

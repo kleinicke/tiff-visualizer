@@ -10,6 +10,7 @@
 // Needs a JDK 21 (javac/java on PATH or JAVA_HOME). No IDE is required.
 
 import { chromium } from '@playwright/test';
+import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -45,8 +46,9 @@ const goldens = JSON.parse(readFileSync(GOLDEN_PATH, 'utf8'));
 const filter = process.env.FORMAT_FILTER;
 const files = Object.keys(goldens).filter(file => !filter || file.includes(filter));
 
-async function startHost(file) {
-	const host = spawn(bin('java'), ['-cp', classpath, path.join(root, 'scripts/smoke-server.java'), path.join(repo, file), 'image', exports],
+async function startHost(file, companion) {
+	const extra = companion ? [path.join(repo, companion)] : [];
+	const host = spawn(bin('java'), ['-cp', classpath, path.join(root, 'scripts/smoke-server.java'), path.join(repo, file), 'image', exports, ...extra],
 		{ stdio: ['pipe', 'pipe', 'ignore'] });
 	const url = await new Promise((resolve, reject) => {
 		const timeout = setTimeout(() => reject(new Error('Java host startup timed out')), 30000);
@@ -54,7 +56,53 @@ async function startHost(file) {
 		host.once('error', error => { clearTimeout(timeout); reject(error); });
 		host.once('exit', code => { clearTimeout(timeout); reject(new Error(`Java host exited: ${code}`)); });
 	});
-	return { url, stop: () => { host.stdin.end(); host.kill(); } };
+	const [primary, other] = url.split(' ');
+	return { url: primary, companion: other, stop: () => { host.stdin.end(); host.kill(); } };
+}
+
+/** Multiple loopback origins in the same IDE session. Opening a new editor
+ *  must see saved changes from every tab, including a reset from a stale one. */
+async function checkSession(browser) {
+	const host = await startHost(EXPORTED.file, 'test-samples/binary-test.pgm');
+	const context = await browser.newContext();
+	const open = async url => {
+		const page = await context.newPage();
+		await page.goto(url);
+		await page.waitForFunction(() => window.scientificImageHost?.snapshot().ready && document.body.classList.contains('ready'));
+		return page;
+	};
+	const edit = async (page, name, values) => {
+		const saved = page.waitForResponse(r => r.url().endsWith('/state/formats') && r.ok(), { timeout: 5000 });
+		await page.evaluate(([name, values]) => {
+			if (values) window.scientificImageHost.adjust(name, values);
+			else window.scientificImageHost.command(name);
+		}, [name, values]);
+		await saved;
+	};
+	const settings = page => page.evaluate(() => {
+		const { gamma, exposure, modifiedPicker } = window.scientificImageHost.snapshot();
+		return [gamma.in, exposure, modifiedPicker];
+	});
+	try {
+		const first = await open(host.url);
+		const second = await open(host.url);
+		const other = await open(host.companion);
+		const original = await settings(first);
+		await edit(first, 'gamma', [1.8, 2.1]);
+		await edit(second, 'exposure', [1.5]);
+		await edit(other, 'toggleColorPickerMode');
+		assert.deepEqual(await settings(await open(host.url)), [1.8, 1.5, false]);
+		assert.equal((await settings(await open(host.companion)))[2], true);
+
+		second.once('dialog', dialog => dialog.accept());
+		await edit(second, 'resetAllSettings');
+		await edit(first, 'toggleColorPickerMode');
+		assert.deepEqual(await settings(await open(host.url)), [original[0], original[1], true]);
+		assert.equal((await settings(await open(host.companion)))[2], false);
+	} finally {
+		await context.close();
+		host.stop();
+	}
 }
 
 /** Reads the viewer's replies to the host, as the website matrix does. */
@@ -162,6 +210,15 @@ try {
 		if (problems.length) failures.push(file);
 		console.log(problems.length ? `FAIL ${file}: ${problems.join('; ')}` : `PASS ${file}`);
 	}
+	if (!filter || EXPORTED.file.includes(filter)) {
+		try {
+			await checkSession(browser);
+			console.log('PASS settings shared across editors');
+		} catch (error) {
+			failures.push('session settings');
+			console.log('FAIL settings shared across editors:', error);
+		}
+	}
 	// An export goes through the host, which asks where to save it, and not through a browser download.
 	if (!filter || EXPORTED.file.includes(filter)) {
 		const { file, name, width, height } = EXPORTED;
@@ -196,6 +253,6 @@ try {
 	rmSync(exports, { recursive: true, force: true });
 	rmSync(classes, { recursive: true, force: true });
 }
-const total = files.length + REQUESTED.length + (!filter || EXPORTED.file.includes(filter) ? 1 : 0);
+const total = files.length + REQUESTED.length + (!filter || EXPORTED.file.includes(filter) ? 2 : 0);
 console.log(`${total - failures.length}/${total} checks passed in the JetBrains host`);
 if (failures.length) process.exitCode = 1;

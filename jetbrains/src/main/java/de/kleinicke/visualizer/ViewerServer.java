@@ -207,7 +207,7 @@ public final class ViewerServer implements AutoCloseable {
         }
     }
 
-    // A raw crop is a sequence of equally spaced byte ranges. Pack the
+    // Raw crops and preview rows use equally spaced byte ranges. Pack the
     // requested spans before the loopback transfer. The renderer owns all
     // image layout decisions, including sample type and byte order.
     private static final Pattern ROWS = Pattern.compile("start=([0-9]+)&stride=([0-9]+)&width=([0-9]+)&count=([0-9]+)");
@@ -223,7 +223,7 @@ public final class ViewerServer implements AutoCloseable {
             width = Integer.parseInt(match.group(3));
             count = Integer.parseInt(match.group(4));
             long span = (count - 1L) * stride + width;
-            if (width <= 0 || width > stride || width > 128 * 1024 || count <= 0 || count > 8192
+            if (width <= 0 || width > stride || width > 1024 * 1024 || count <= 0 || count > 8192
                     || span > 32L * 1024 * 1024 || start > channel.size() - span) {
                 throw new NumberFormatException();
             }
@@ -233,7 +233,7 @@ public final class ViewerServer implements AutoCloseable {
         }
 
         exchange.sendResponseHeaders(200, (long) width * count);
-        int batch = Math.min(count, 128 * 1024 / width);
+        int batch = Math.min(count, Math.max(1, 128 * 1024 / width));
         ByteBuffer buffer = ByteBuffer.allocate(batch * width);
         for (int first = 0; first < count; first += batch) {
             buffer.clear();
@@ -263,8 +263,20 @@ public final class ViewerServer implements AutoCloseable {
         if (body.length > ViewerSessionState.MAX_BYTES || !ViewerSessionState.acceptable(json)) {
             exchange.sendResponseHeaders(413, -1); return;
         }
-        if (target.equals("document")) ViewerSessionState.document(file.toString(), json.strip());
-        else ViewerSessionState.formats(json.strip());
+        if (target.equals("document")) {
+            ViewerSessionState.document(file.toString(), json.strip());
+        } else {
+            var result = ViewerSessionState.update(exchange.getRequestHeaders().getFirst("If-Match"), json.strip());
+            var headers = exchange.getResponseHeaders();
+            headers.set("ETag", "\"" + result.revision() + "\"");
+            if (!result.saved()) {
+                headers.set("Content-Type", "application/json; charset=utf-8");
+                byte[] current = result.current().getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(412, current.length);
+                exchange.getResponseBody().write(current);
+                return;
+            }
+        }
         exchange.sendResponseHeaders(204, -1);
     }
     /** Same-origin page writes only. The page is answered before anyone is asked where the file goes. */

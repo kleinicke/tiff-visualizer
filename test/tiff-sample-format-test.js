@@ -603,6 +603,26 @@ async function main() {
 		assert.strictEqual(second.imageData.data[2 * 4], 255, 'second file maximum should be white');
 	}
 
+	// After leaving the TIFF (e.g. for a PNG), a failed or evicted cache
+	// entry must not expose the old source through the processor itself.
+	{
+		const file = 'overwritten.tif';
+		const p = makeProcessor(TiffProcessor, autoNormalizeSettings);
+		syntheticFiles.set(file, makeInt16Tiff().buffer);
+		await p.load(file);
+		const snapshot = p.captureDecoded();
+		const expected = Array.from(p.rawTiffData.data);
+		p.resetForNewFile();
+		const replacement = makeUint32Tiff();
+		syntheticFiles.set(file, replacement.buffer);
+		await p.load(file);
+		assert.deepStrictEqual(Array.from(p.rawTiffData.data), replacement.pixels, 'same URI, new samples');
+		// A snapshot can still restore the earlier version when the host verifies it.
+		p.resetForNewFile();
+		snapshot.restore();
+		assert.deepStrictEqual(Array.from(p.rawTiffData.data), expected);
+	}
+
 	// --- 5. Wide unsigned integer (uint32) via the WASM decoder path ------
 	// Mirrors section 3 (signed int16 via WASM): the Rust decoder returns the
 	// wide unsigned samples as interleaved Float32 data directly (see

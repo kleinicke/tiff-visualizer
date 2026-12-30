@@ -84,6 +84,38 @@ test('the next file of the same size opens at once, also after a reload', async 
   expect(problems.filter(problem => !/no header/.test(problem))).toEqual([]);
 });
 
+test('raw layouts saved in different tabs both survive reopening', async ({ context, page }) => {
+  const other = await context.newPage();
+  const inputs = [
+    { tab: page, data: ramps(1, 'writeFloatLE'), type: 'f4' },
+    { tab: other, data: ramps(1, 'writeUInt16LE'), type: 'u2' },
+  ];
+  // Open both forms before saving either answer.
+  for (const { tab, data, type } of inputs) {
+    await start(tab);
+    await pick(tab, 'unknown.raw', data);
+    await form(tab).getByLabel('Width').fill('24');
+    await form(tab).getByLabel('Height').fill('16');
+    await form(tab).getByLabel('Number type').selectOption(type);
+    await form(tab).getByLabel('Values per pixel').fill('1');
+    await form(tab).getByLabel('Bytes to skip first').fill('0');
+    await form(tab).getByLabel('Byte order').selectOption({ label: 'Little endian (usual)' });
+    await expect(form(tab).getByRole('button', { name: 'Open' })).toBeEnabled();
+  }
+  for (const { tab } of inputs) {
+    await form(tab).getByRole('button', { name: 'Open' }).click();
+    await expect(tab.locator('body')).toHaveClass(/ready/);
+    expect(await pixel(tab, 5, 2)).toEqual([53]);
+  }
+  for (const { tab, data } of inputs) {
+    await tab.reload();
+    await pick(tab, 'same-size.raw', data);
+    await expect(tab.locator('body')).toHaveClass(/ready/);
+    await expect(form(tab)).toHaveCount(0);
+    expect(await pixel(tab, 7, 2)).toEqual([55]);
+  }
+});
+
 test('any file no decoder knows can be opened as raw data; damaged images do not offer it', async ({ page }) => {
   await start(page);
   await pick(page, 'dump.bin', ramps(1, 'writeUInt16LE', 2));

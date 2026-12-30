@@ -216,6 +216,18 @@ async function main() {
 	post(chunk('fresh', 0, 100));
 	assert.ok(Buffer.from(await fresh).equals(Buffer.from(file)));
 
+	// Replaced in place with unchanged size and modified time. The host
+	// also tracks the inode and change time of a local file.
+	offerPrefetch('swap', 'old', 100, '1|2|100|1000|1001');
+	startPrefetch();
+	assert.equal(requests.pop()?.token, 'old');
+	post(chunk('old', 0, 100));
+	offerPushedSource('swap', 'new', 100, '1|3|100|1000|1002');
+	const current = takePushedSource('swap');
+	assert.equal(requests.pop()?.token, 'new');
+	post(chunk('new', 0, 100));
+	assert.deepEqual(new Uint8Array(await current), file);
+
 	// A switch can abort while it is reading a prefetch, too. Its
 	// listener and retry timer must be gone before the next switch.
 	for (const alreadyAborted of [false, true]) {

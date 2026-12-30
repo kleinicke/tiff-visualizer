@@ -86,12 +86,30 @@ export async function readLocalEnd(resource: vscode.Uri, length: number): Promis
 
 // Pin full reads (including retries) and page reads to the revision
 // offered to the viewer. VS Code may round times to whole milliseconds.
-export function sameSourceTime(actual: number, offered?: number): boolean {
-	return !offered || Math.abs(actual - offered) < 1;
+type FileIdentity = Pick<import('fs').Stats, 'size' | 'mtimeMs' | 'ctimeMs' | 'dev' | 'ino'>;
+
+/** The local filesystem knows about replacements even when a writer
+ * preserves the modification time. Non-local URIs use the provider. */
+export async function localSourceStat(resource: vscode.Uri): Promise<import('fs').Stats | undefined> {
+	if (resource.scheme !== 'file') { return; }
+	try {
+		const stat = await nodeFs()?.promises.stat(resource.fsPath);
+		return stat?.isFile() ? stat : undefined;
+	} catch { return undefined; }
 }
 
-function checkSource(initial: import('fs').Stats, size: number, mtime?: number): void {
-	if (initial.size !== size || !sameSourceTime(initial.mtimeMs, mtime)) {
+export function fileRevision(file: FileIdentity): string {
+	return [file.dev, file.ino, file.size, file.mtimeMs, file.ctimeMs].join('|');
+}
+
+/** A numeric version is a provider modification time rounded to milliseconds. */
+export function matchesRevision(file: FileIdentity, version?: number | string): boolean {
+	return typeof version === 'string' ? fileRevision(file) === version
+		: !version || Math.abs(file.mtimeMs - version) < 1;
+}
+
+function checkSource(initial: import('fs').Stats, size: number, version?: number | string): void {
+	if (initial.size !== size || !matchesRevision(initial, version)) {
 		throw new Error('the file changed since it was opened');
 	}
 }
@@ -117,7 +135,7 @@ export async function pushSource(
 	size: number,
 	start: number,
 	isCurrent: () => boolean,
-	mtime?: number,
+	version?: number | string,
 ): Promise<void> {
 	const fs = nodeFs();
 	// Smaller messages let these decoders and the UI start sooner. Keep
@@ -146,8 +164,8 @@ export async function pushSource(
 		}
 		const handle = await fs.promises.open(resource.fsPath, 'r');
 		try {
-			const initial = mtime === undefined ? undefined : await handle.stat();
-			if (initial) { checkSource(initial, size, mtime); }
+			const initial = version === undefined ? undefined : await handle.stat();
+			if (initial) { checkSource(initial, size, version); }
 			while (offset < size && !failed && isCurrent()) {
 				// Each chunk size divides the budget. A lost delivery must
 				// not leave a file descriptor open past the viewer's retry.
@@ -209,7 +227,7 @@ export async function pushSourceRange(
 	offset: number,
 	length: number,
 	isCurrent: () => boolean,
-	mtime?: number,
+	version?: number | string,
 ): Promise<void> {
 	const fs = nodeFs();
 	const end = offset + length;
@@ -220,7 +238,7 @@ export async function pushSourceRange(
 		const handle = await fs.promises.open(resource.fsPath, 'r');
 		try {
 			const initial = await handle.stat();
-			checkSource(initial, size, mtime);
+			checkSource(initial, size, version);
 			while (at < end && isCurrent()) {
 				const bytes = new Uint8Array(Math.min(RANGE_PIECE_BYTES, end - at));
 				for (let filled = 0; filled < bytes.length;) {
@@ -234,7 +252,7 @@ export async function pushSourceRange(
 				}
 				if (!isCurrent()) { return; }
 				const count = bytes.length;
-				if (mtime !== undefined && at + count === end) {
+				if (version !== undefined && at + count === end) {
 					checkUnchanged(initial, await handle.stat());
 					if (!isCurrent()) { return; }
 				}
@@ -340,11 +358,7 @@ export async function readRawRegion(resource: vscode.Uri, layout: RawLayout,
 		|| (height - 1) * layout.width + width > 8_000_000) { return; }
 	const file = await fs.promises.open(resource.fsPath, 'r');
 	try {
-		const unchanged = async () => {
-			const stat = await file.stat();
-			return stat.dev === layout.dev && stat.ino === layout.ino && stat.size === layout.size
-				&& stat.ctimeMs === layout.ctimeMs && stat.mtimeMs === layout.mtimeMs;
-		};
+		const unchanged = async () => fileRevision(layout) === fileRevision(await file.stat());
 		if (!await unchanged()) { return; }
 		if (layout.strips) {
 			// Return complete encoded strips. Only the validated host-side index

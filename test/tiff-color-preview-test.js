@@ -43,6 +43,24 @@ class BrowserWorker {
 	terminate() { this.worker.terminate(); }
 }
 
+function rangedRaster(bytes) {
+	return {
+		parallelReads: 4, size: bytes.length, streamed: 0,
+		async read(start, length, signal) { signal?.throwIfAborted(); return bytes.subarray(start, start + length); },
+		stream(start, length) {
+			const end = start + length;
+			return new ReadableStream({ pull: controller => {
+				if (start >= end) { controller.close(); return; }
+				// Chunks end inside pixels and inside 16-bit samples.
+				const next = Math.min(end, start + 65537);
+				this.streamed += next - start;
+				controller.enqueue(bytes.subarray(start, next));
+				start = next;
+			} });
+		},
+	};
+}
+
 function carrierOf(preview) {
 	return preview.data;
 }
@@ -202,25 +220,10 @@ async function main() {
 		for (const [bits, channels] of [[8, 3], [16, 3], [8, 4], [16, 4]]) {
 			const label = `${bits}-bit file-backed ${channels}ch`;
 			const { bytes, width, height, max, sample } = colorTiff({ bits, channels });
-			let streamed = 0;
-			const file = {
-				parallelReads: 4, size: bytes.length,
-				async read(start, length, signal) { signal?.throwIfAborted(); return bytes.subarray(start, start + length); },
-				stream(start, length) {
-					const end = start + length;
-					return new ReadableStream({ pull(controller) {
-						if (start >= end) { controller.close(); return; }
-						// Chunks end inside pixels and inside 16-bit samples.
-						const next = Math.min(end, start + 65537);
-						streamed += next - start;
-						controller.enqueue(bytes.subarray(start, next));
-						start = next;
-					} });
-				},
-			};
+			const file = rangedRaster(bytes);
 			const result = await tryFilePreview(file, wasm);
 			assert.equal(result?.preview.decodedWith, 'wasm (file-backed raw preview)', label);
-			assert.equal(streamed, width * height * channels * bits / 8, `${label}: every sample read once`);
+			assert.ok(file.streamed < width * height * channels * bits / 8, `${label}: skips rows after proving Auto`);
 			const pooled = await modules.tryParallelTiffPreview(Uint8Array.from(bytes).buffer, wasm);
 			for (const key of ['min', 'max', 'width', 'height', 'channels', 'photometricInterpretation', 'allTagsJson', 'pageDirectoryJson', 'bitsPerSample']) {
 				assert.equal(result.preview[key], pooled[key], `${label}: ${key}`);
@@ -249,6 +252,91 @@ async function main() {
 			assert.equal(await readFileRegion(result.layout, { x: width - 1, y: 0, width: 2, height: 1 }), null);
 			cases++;
 		}
+	}
+
+	// The two off-grid RGB extrema lie in different streams. Alpha reaches
+	// both limits immediately and must never be enough to skip a band.
+	{
+		const { tryFilePreview } = await import('../out/media/modules/file-tiff-preview.js');
+		for (const full of [false, true]) {
+			const { bytes, width, height, sample } = colorTiff({
+				width: 32769, height: 213, channels: 4, bits: 8,
+				sampleAt: (x, y, c) => c === 3 ? (x % 2) * 255
+					: full && x === 7 && y === 1 && c === 1 ? 0
+						: full && x === 5 && y === 50 && c === 2 ? 255 : 20 + (x + 7 * y + 13 * c) % 216,
+			});
+			const row = width * 4, first = bytes.length - height * row;
+			const step = wasm.tiff_preview_reduction(bytes);
+			for (const packed of [false, true]) {
+				const file = rangedRaster(bytes);
+				let sparse = 0, largest = 0;
+				function rows(start, stride, length, count) {
+					assert.equal(length, row);
+					assert.equal((start - first) % (step * row), 0);
+					assert.equal(stride, step * row);
+					assert.ok((count - 1) * stride + length <= 32 * 1024 * 1024);
+					assert.ok(start + (count - 1) * stride + length <= bytes.length);
+					const data = new Uint8Array(count * row);
+					for (let i = 0; i < count; i++) {
+						data.set(bytes.subarray(start + i * stride, start + i * stride + row), i * row);
+					}
+					sparse += data.length;
+					largest = Math.max(largest, count);
+					return data;
+				}
+				file.read = async (start, length) => start === 0 ? bytes.subarray(0, length) : rows(start, step * row, length, 1);
+				if (packed) { file.readRows = async (...args) => rows(...args).buffer; }
+				const { preview } = await tryFilePreview(file, wasm);
+				assert.deepEqual([preview.min, preview.max], full ? [0, 255] : [20, 235]);
+				if (full) {
+					assert.ok(file.streamed + sparse < row * height / 2);
+					assert.ok(packed ? largest > 1 : largest === 1);
+				} else {
+					assert.equal(sparse, 0);
+					assert.equal(file.streamed, row * height);
+				}
+				let i = 0;
+				for (let y = 0; y < height; y += step) {
+					for (let x = 0; x < width; x += step) {
+						for (let c = 0; c < 4; c++) { assert.equal(preview.data[i++], sample(x, y, c)); }
+					}
+				}
+				assert.equal(i, preview.data.length);
+				cases++;
+			}
+			if (full) {
+				const file = rangedRaster(bytes);
+				file.readRows = async () => new ArrayBuffer(1);
+				await assert.rejects(tryFilePreview(file, wasm), /Short TIFF rows/);
+				const controller = new AbortController();
+				file.readRows = async () => { controller.abort(); return new ArrayBuffer(0); };
+				await assert.rejects(tryFilePreview(file, wasm, controller.signal), { name: 'AbortError' });
+			}
+		}
+	}
+
+	// Keep narrow browser rasters on a single pass through the streams.
+	// Each short row would otherwise require a separate File read.
+	{
+		const { tryFilePreview } = await import('../out/media/modules/file-tiff-preview.js');
+		const { bytes, width, height, sample } = colorTiff({ width: 137, height: 32811, bits: 8, channels: 3, stripRows: 1024 });
+		const file = rangedRaster(bytes);
+		file.read = async (start, length) => {
+			assert.equal(start, 0, 'only the header needs a separate request for a narrow raster');
+			return bytes.subarray(0, length);
+		};
+		const { preview } = await tryFilePreview(file, wasm);
+		assert.equal(file.streamed, width * height * 3);
+		assert.deepEqual([preview.min, preview.max], [0, 255]);
+		const step = wasm.tiff_preview_reduction(bytes);
+		let i = 0;
+		for (let y = 0; y < height; y += step) {
+			for (let x = 0; x < width; x += step) {
+				for (let c = 0; c < 3; c++) { assert.equal(preview.data[i++], sample(x, y, c)); }
+			}
+		}
+		assert.equal(i, preview.data.length);
+		cases++;
 	}
 
 	// A colour image that fits a canvas keeps its full decode.
