@@ -292,7 +292,8 @@ export function scenePageDirectory(directory: TiffPageEntry[], fileBacked = fals
 	// Split only the display grid. The decoder still needs the file's block sizes.
 	const oversized = (level: TiffPageEntry) => Math.min(level.width, level.blockWidth) > CANVAS_SAFE_AXIS
 		|| Math.min(level.height, level.blockHeight) > CANVAS_SAFE_AXIS;
-	if (!levels.some(oversized)) { return levels; }
+	// A single-level image paints into one backing canvas. Keep its native reads intact.
+	if (!levels.some(oversized) || !isPyramidal(levels)) { return levels; }
 	return levels.map(level => oversized(level)
 		? { ...level, blockWidth: Math.min(level.blockWidth, 2048), blockHeight: Math.min(level.blockHeight, 2048) }
 		: level);
