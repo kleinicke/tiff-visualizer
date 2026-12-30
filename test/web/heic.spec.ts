@@ -2,6 +2,9 @@ import { expect, test, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { automation, captureViewerMessages, collectProblems, openInViewer } from './viewer-automation';
 
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { encodePng } = require('../lib/png-fixture.js');
+
 /**
  * HEIC photos are decoded by the computer, not by the viewer, and most test
  * machines have no HEVC decoder. So these specs replace the browser's
@@ -107,9 +110,7 @@ test.describe('inside VS Code', () => {
   });
 });
 
-test('a host with a system converter is asked when the browser cannot decode', async ({ page }) => {
-  const png = readFileSync('test-samples/heic_reference.png').toString('base64');
-  await fakeDecoder(page, false);
+async function systemConverter(page: Page, png: string | null) {
   await page.addInitScript(png => {
     // Stands in for the VS Code host on a Mac: it offers the converter and answers with PNG bytes.
     new MutationObserver((_records, observer) => {
@@ -123,13 +124,44 @@ test('a host with a system converter is asked when the browser cannot decode', a
       if (message.type !== 'systemDecodeRequest') return;
       const heic = String.fromCharCode(...message.bytes.subarray(4, 12)) === 'ftypheic';
       window.postMessage({ type: 'systemDecodeResult', id: message.id,
-        ...(heic ? { bytes: Uint8Array.from(atob(png), c => c.charCodeAt(0)) } : { error: 'not the HEIC file' }) }, location.origin);
+        ...(heic && png ? { bytes: Uint8Array.from(atob(png), c => c.charCodeAt(0)) } : { error: 'conversion failed' }) }, location.origin);
     });
   }, png);
+}
+
+test('a host with a system converter is asked when the browser cannot decode', async ({ page }) => {
+  await fakeDecoder(page, false);
+  await systemConverter(page, readFileSync('test-samples/heic_reference.png').toString('base64'));
   await captureViewerMessages(page);
   const { inspect } = await openInViewer(page, 'test-samples/heic_grid.heic');
   expect([inspect.width, inspect.height]).toEqual([300, 200]);
   expect(await corners(page, 300, 200)).toEqual([RED, GREEN, BLUE, YELLOW]);
+});
+
+test('transparent HEIC uses the image converter even when video decoding is available', async ({ page }) => {
+  // A monochrome video decoder may clamp the upper opacity levels.
+  // Three neighbouring values in the converter output must stay distinct.
+  const png = Buffer.from(encodePng({
+    width: 300, height: 200, depth: 8, ctype: 6,
+    sample: (x: number, _y: number, c: number) => c === 3 ? 250 + (x % 3) : RED[c],
+  })).toString('base64');
+  await fakeDecoder(page, true);
+  await systemConverter(page, png);
+  await captureViewerMessages(page);
+  const { inspect } = await openInViewer(page, 'test-samples/heic_alpha.heic');
+  expect(inspect.decodedWith).toBe('system image converter');
+  for (const x of [0, 1, 2]) {
+    expect((await automation(page, 'pixel', { x, y: 1 })).values[3]).toBe(250 + x);
+  }
+});
+
+test('a failed image converter still lets the browser open a transparent HEIC', async ({ page }) => {
+  await fakeDecoder(page, true);
+  await systemConverter(page, null);
+  await captureViewerMessages(page);
+  const { inspect } = await openInViewer(page, 'test-samples/heic_alpha.heic');
+  expect(inspect.decodedWith).toBe('browser HEVC decoder');
+  expect((await automation(page, 'pixel', { x: 4, y: 4 })).values).toEqual([...RED, 90]);
 });
 
 test('the real decoder shows the same picture, where the computer has one', async ({ page }) => {
@@ -147,4 +179,22 @@ test('the real decoder shows the same picture, where the computer has one', asyn
       }
     }
   }
+});
+
+test('a decoder that drops Display P3 primaries still shows the intended colours', async ({ page }) => {
+  // The fake decoder draws the raw channels into an untagged sRGB frame.
+  // Change only the container primaries. Display P3 (230, 30, 30) maps to
+  // (251, 0, 0) in sRGB after clipping.
+  const buffer = readFileSync('test-samples/heic_single.heic');
+  const at = buffer.indexOf('nclx');
+  expect(at).toBeGreaterThan(0);
+  buffer.writeUInt16BE(12, at + 4);
+  await fakeDecoder(page, true);
+  await captureViewerMessages(page);
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
+  await page.locator('#web-file-input').setInputFiles({ name: 'p3.heic', mimeType: 'image/heic', buffer });
+  await expect(page.locator('body')).toHaveClass(/\bready\b/);
+  const { values } = await automation(page, 'pixel', { x: 4, y: 4 });
+  expect(Math.abs(values[0] - 251)).toBeLessThanOrEqual(2);
+  expect(values.slice(1)).toEqual([0, 0]);
 });

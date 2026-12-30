@@ -74,3 +74,24 @@ test('a LAS X project without its image files says what is missing', async ({ pa
   await page.locator('#web-file-input').setInputFiles(path.join(ROOT, 'project.xlef'));
   await expect(page.locator('body')).toContainText('The image files of this LAS X project were not found');
 });
+
+test('LAS X planes and TIFF siblings work when the host returns the whole file for a range', async ({ page }) => {
+  await captureViewerMessages(page);
+  await page.addInitScript(() => {
+    const original = window.fetch;
+    window.fetch = async (input, init) => {
+      if (!String(input).startsWith('blob:') || !new Headers(init?.headers).has('Range')) {
+        return original(input, init);
+      }
+      // Older VS Code webviews returned all the bytes with a 206 status,
+      // including for the one-byte probe of the project XML.
+      const bytes = await (await original(input, { signal: init?.signal })).arrayBuffer();
+      return new Response(bytes, {
+        status: 206, headers: { 'Content-Range': `bytes 0-${bytes.byteLength - 1}/${bytes.byteLength}` },
+      });
+    };
+  });
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
+  await page.locator('#web-file-input').setInputFiles(members);
+  await checkProject(page);
+});

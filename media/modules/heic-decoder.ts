@@ -114,7 +114,22 @@ async function decodeTiles(file: Uint8Array, picture: HeicPicture, signal?: Abor
                     // The timestamp carries the tile index: decoders may reorder.
                     const x = (frame.timestamp % picture.columns) * picture.tileWidth;
                     const y = Math.floor(frame.timestamp / picture.columns) * picture.tileHeight;
-                    try { ctx.drawImage(frame, x, y); shown++; } catch (error) { reject(error); }
+                    try {
+                        ctx.drawImage(frame, x, y);
+                        // Some WebCodecs versions ignore Display P3 primaries
+                        // and return the P3 channel values in an SD video frame.
+                        // Convert only those tiles. A correctly tagged frame
+                        // has already been converted by drawImage.
+                        if (config.colorSpace?.primaries === PRIMARIES[12] &&
+                            config.colorSpace.transfer === 'iec61966-2-1' &&
+                            frame.colorSpace.primaries !== PRIMARIES[12]) {
+                            const w = Math.min(picture.tileWidth, picture.storedWidth - x);
+                            const h = Math.min(picture.tileHeight, picture.storedHeight - y);
+                            const pixels = ctx.getImageData(x, y, w, h);
+                            ctx.putImageData(new ImageData(pixels.data, w, h, { colorSpace: 'display-p3' }), x, y);
+                        }
+                        shown++;
+                    } catch (error) { reject(error); }
                     // Hardware decoders own few frames and stall until they are returned.
                     finally { frame.close(); }
                 },

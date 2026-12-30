@@ -122,9 +122,10 @@ decoder the computer already has:
    Video Extensions" from the Microsoft Store, and Linux needs a graphics card
    and driver with HEVC support. VS Code's own engine reported none on macOS
    (VS Code 1.151), although the same Mac's Chrome did.
-2. In VS Code with the extension running on a Mac, the `sips` tool of macOS.
-   This is what opens HEIC there today. On Windows and Linux there is no such
-   fallback yet.
+2. In VS Code on macOS, the extension can also use the Mac image converter
+   (`sips`). It tries this first for transparent photos because some hardware
+   video decoders change opacity values. The standalone website relies on the
+   browser, so partial transparency can differ there.
 
 If neither works, the viewer says so. Pictures are shown as 8-bit sRGB, like a
 JPEG in the browser; 10-bit photos lose their extra precision. HEIF files with

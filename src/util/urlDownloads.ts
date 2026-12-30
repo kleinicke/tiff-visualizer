@@ -15,7 +15,10 @@ export interface StoredDownload {
  * the bands of satellite scenes, for example, have the same names in each.
  */
 export async function downloadPath(url: string, name: string): Promise<[folder: string, file: string]> {
-	const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(url)));
+	// Older desktop hosts expose Web Crypto only from the Node module.
+	const webCrypto = typeof process !== 'undefined' && process.versions?.node && !globalThis.crypto?.subtle
+		? (require('crypto') as typeof import('crypto')).webcrypto : globalThis.crypto;
+	const digest = new Uint8Array(await webCrypto.subtle.digest('SHA-256', new TextEncoder().encode(url)));
 	const folder = Array.from(digest.subarray(0, 6), byte => byte.toString(16).padStart(2, '0')).join('');
 	return [folder, safeFileName(name)];
 }

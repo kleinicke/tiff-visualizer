@@ -138,3 +138,36 @@ for (const files of [cells, results]) {
 }
 assert.ok(refused > 20 && refused < tried);
 console.log(`✅ Zarr: samples, resolutions and shards; ${tried} damaged folders, ${refused} refused, none crashed`);
+
+// Some editor hosts answer Range with a 206 covering the entire shard.
+// Exercise the index at the end and a later chunk at a nonzero offset.
+const { ResourceFiles } = await import("../out/media/modules/zarr-files.js");
+{
+  const original = globalThis.fetch;
+  try {
+    const file = Uint8Array.from({ length: 64 }, (_, i) => i);
+    for (const mode of ["partial", "whole", "whole206", "wrong", "short"]) {
+      const reads = [];
+      const files = new ResourceFiles("https://example.invalid/map.zarr", async () => ({}));
+      globalThis.fetch = async (_, { headers }) => {
+        reads.push(headers.Range);
+        const [, start, end] = /^bytes=(\d+)-(\d+)$/.exec(headers.Range);
+        if (mode === "whole") return new Response(file);
+        const from = mode === "whole206" ? 0 : mode === "wrong" ? 1 : +start;
+        const to = mode === "whole206" ? 63 : mode === "wrong" ? 1 : +end;
+        return new Response(file.slice(from, mode === "short" ? to : to + 1), {
+          status: 206, headers: { "Content-Range": `bytes ${from}-${to}/64` },
+        });
+      };
+      const index = files.read({ key: "0/c/0", end: true, length: 4 });
+      if (mode === "wrong" || mode === "short") {
+        await assert.rejects(index, /range/i);
+        continue;
+      }
+      assert.deepEqual([...await index], [60, 61, 62, 63]);
+      const chunk = await files.read({ key: "0/c/0", offset: 7, length: 3 });
+      assert.deepEqual([...chunk], [7, 8, 9]);
+      assert.deepEqual(reads, mode === "partial" ? ["bytes=0-0", "bytes=60-63", "bytes=7-9"] : ["bytes=0-0"]);
+    }
+  } finally { globalThis.fetch = original; }
+}
