@@ -561,6 +561,21 @@ async function testRetainedCollection() {
 	console.log('✅ retained collection viewers validate the active file without resetting it');
 }
 
+async function testClosedPreview() {
+	const { ImagePreview } = require('../out/collection-test/src/imagePreview/imagePreview.js');
+	const preview = Object.create(ImagePreview.prototype);
+	// VS Code throws if a delayed probe touches the webview after disposal.
+	preview._webviewEditor = { get webview() { throw new Error('Already closed'); } };
+	let finish;
+	preview._manager = { identifyResource: () => new Promise(resolve => { finish = resolve; }) };
+	const html = preview.getWebviewContents('probe');
+	preview._isDisposed = true;
+	finish({});
+	assert.strictEqual(await html, '');
+	assert.strictEqual(await preview.postViewerMessage({ type: 'resetZoom' }), false);
+	console.log('✅ closing during a file probe prevents late webview access');
+}
+
 async function testRawPreviewHandoff() {
 	// A large desktop TIFF's host preview starts with the webview, not when the
 	// page asks: render() pushes the page's source at once, and the page inbox
@@ -577,6 +592,7 @@ async function testRawPreviewHandoff() {
 	const preview = Object.create(ImagePreview.prototype);
 	preview._webviewEditor = { webview: {} };
 	preview._pushableSources = new Map();
+	preview._remoteRanges = new Map();
 	preview._rawFiles = new Map();
 	preview._sourcePushGeneration = 0;
 	preview.previewState = 1;
@@ -614,7 +630,11 @@ async function testRawPreviewHandoff() {
 		await preview.onSourceRequest({ token: firstPage, offset: 0, allowPreview: false });
 		assert.strictEqual(jobs.length, 1, 'a re-request does not start another preview');
 		assert.deepStrictEqual(pushes, [{ token: firstPage, offset: 0 }]);
+		const range = new AbortController();
+		preview._remoteRanges.set('remote-range-1', range);
 		await preview.render();
+		assert.ok(range.signal.aborted, 'a page replacement also stops range requests');
+		assert.strictEqual(preview._remoteRanges.size, 0);
 		await preview.render();
 		assert.strictEqual(jobs.length, 3, 'one preview per page');
 		assert.ok(jobs[1].cancelled, 'a replaced page stops its preview');
@@ -759,6 +779,7 @@ async function main() {
 	testMessageFlowReplaysOnSameFormatTypeSwitch();
 	testContainerStateBelongsToTheCollectionEntry();
 	await testRetainedCollection();
+	await testClosedPreview();
 	await testRawPreviewHandoff();
 	testDeferredRenderUsesSafeCanvasContextHelper();
 	testSwitchKeepsOutgoingFrameUntilReplacementIsReady();

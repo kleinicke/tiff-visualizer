@@ -27,7 +27,16 @@ export const fetchImage: ImageRequest = async (url, init) => {
 		}
 		const client = target.protocol === 'https:' ? https : http;
 		const response = await new Promise<IncomingMessage>((resolve, reject) => {
-			client.get(target, { headers, signal: init.signal }, resolve).once('error', reject);
+			// VS Code 1.80 can drop the signal passed in the HTTP options.
+			// Keep cancellation connected until the response body closes.
+			const { signal } = init;
+			if (signal?.aborted) { reject(new Error('Image request aborted')); return; }
+			const request = client.get(target, { headers }, resolve).once('error', reject);
+			if (signal) {
+				const abort = () => request.destroy(new Error('Image request aborted'));
+				signal.addEventListener('abort', abort, { once: true });
+				request.once('close', () => signal.removeEventListener('abort', abort));
+			}
 		});
 		const location = response.headers.location;
 		if (!location || ![301, 302, 303, 307, 308].includes(response.statusCode!)) {
