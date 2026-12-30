@@ -44,7 +44,8 @@ Measured in Chromium in December 2026 with three Sentinel-2 bands (10980 x 10980
 
 Sample: `data.source.coop/luddaludwig/potential-agc-combustion-ssp585-v0/AGC_final.tif`
 (21.4 GB, 463832 × 111320 pixels). Its smallest stored overview still contains
-50.4 million pixels, spread over 203 tiles.
+50.4 million pixels, spread over 203 tiles. The original URL returned HTTP 404
+when checked on 30 December 2026. The measurements below are historical.
 
 The directory now opens with one 16 KiB range request instead of fetching about
 3.2 MB of index metadata. This is directory traffic, not total image traffic.
@@ -115,8 +116,10 @@ do not establish a codec speedup or predict local IDE loading times.
   core-only comparison.
 - Browser comparison checks every RGBA byte for a scalar GPU tile against CPU
   output, plus original picker values and CPU fallback.
-- An opt-in browser test exercises the actual large remote file:
-  set `TIFF_REMOTE_SAMPLE` and run the remote TIFF web spec.
+- The browser test serves a sparse TIFF locally over HTTP ranges. It checks
+  that all 40 tiles of a 41.9-megapixel overview appear, with less than 1 MiB
+  transferred for its metadata and compressed pixels. Set `TIFF_REMOTE_SAMPLE`
+  to the URL of a large tiled TIFF with overviews to exercise a live server.
 
 Servers must support HTTP byte ranges. The website also needs CORS access; in
 VS Code desktop the extension reads the ranges itself when a server refuses the

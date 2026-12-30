@@ -26,11 +26,9 @@ alloc-no-stdlib 3.0.0
 alloc-stdlib 0.2.4
   License: BSD-3-Clause
   Source: https://github.com/dropbox/rust-alloc-no-stdlib
-  Its published package contains no license text.
 alloc-stdlib 0.3.0
   License: BSD-3-Clause
   Source: https://github.com/dropbox/rust-alloc-no-stdlib
-  Its published package contains no license text.
 allocator-api2 0.2.22
   License: MIT OR Apache-2.0
   Source: https://github.com/zakarumych/allocator-api2
@@ -267,11 +265,9 @@ lebe 0.5.3
 lerc-core 0.5.2
   License: MIT OR Apache-2.0
   Source: https://github.com/i-norden/lerc-rust
-  Its published package contains no license text.
 lerc-reader 0.5.2
   License: MIT OR Apache-2.0
   Source: https://github.com/i-norden/lerc-rust
-  Its published package contains no license text.
 libc 0.2.191
   License: MIT OR Apache-2.0
   Source: https://github.com/rust-lang/libc
@@ -353,11 +349,9 @@ png 0.18.1
 pure_jpegli 4.1.0
   License: MIT OR Apache-2.0
   Source: https://github.com/jpfielding/dicos.rs
-  Its published package contains no license text.
 pure_jpegls 4.1.0
   License: MIT OR Apache-2.0
   Source: https://github.com/jpfielding/dicos.rs
-  Its published package contains no license text.
 pxfm 0.2.4
   License: BSD-3-Clause OR Apache-2.0
   Source: https://github.com/awxkee/pxfm
@@ -1135,6 +1129,8 @@ licensed under the Apache License, Version 2.0
 
 alloc-no-stdlib 2.0.4
 alloc-no-stdlib 3.0.0
+alloc-stdlib 0.2.4
+alloc-stdlib 0.3.0
 brotli-decompressor 5.0.3
 brotli-decompressor 6.4.2
 
@@ -1175,11 +1171,15 @@ jxl-oxide-common 1.0.0
 jxl-render 0.12.4
 jxl-threadpool 1.0.0
 jxl-vardct 0.11.1
+lerc-core 0.5.2
+lerc-reader 0.5.2
 libc 0.2.191
 miniz_oxide 0.8.9
 miniz_oxide 0.9.1
 num_enum 0.7.6
 pin-project-lite 0.2.19
+pure_jpegli 4.1.0
+pure_jpegls 4.1.0
 serde 1.0.230
 serde_core 1.0.230
 thiserror 2.0.21

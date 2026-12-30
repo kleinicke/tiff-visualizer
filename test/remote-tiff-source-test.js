@@ -3,18 +3,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-function largeIndexFixture() {
- const count = 1024 * 1024, offsets = 1024 * 1024, counts = 8 * 1024 * 1024, pixels = 16 * 1024 * 1024;
- const bytes = Buffer.alloc(pixels + 512 * 512 * 2);
- bytes.write('II'); bytes.writeUInt16LE(42, 2); bytes.writeUInt32LE(8, 4);
- const entries = [[256,4,1,512*1024],[257,4,1,512*1024],[258,3,1,16],[259,3,1,1],[262,3,1,1],
-  [277,3,1,1],[322,4,1,512],[323,4,1,512],[324,4,count,offsets],[325,4,count,counts]];
- bytes.writeUInt16LE(entries.length,8);
- entries.forEach(([tag,type,n,value],i)=>{const at=10+i*12;bytes.writeUInt16LE(tag,at);bytes.writeUInt16LE(type,at+2);bytes.writeUInt32LE(n,at+4);bytes.writeUInt32LE(value,at+8);});
- for(const index of [0,count-1]){bytes.writeUInt32LE(pixels,offsets+index*4);bytes.writeUInt32LE(512*512*2,counts+index*4);}
- for(let at=pixels;at<bytes.length;at+=2)bytes.writeUInt16LE(1234,at);
- return bytes;
-}
+const { largeIndexFixture } = require('./lib/large-index-tiff.js');
+
 async function main() {
  const wasm = await import('../media/wasm/tiff-wasm.js');
  await wasm.default({module_or_path:fs.readFileSync('media/wasm/tiff-wasm.wasm')});

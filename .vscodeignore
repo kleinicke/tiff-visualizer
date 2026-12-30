@@ -1,13 +1,15 @@
 .vscode/**
 .vscode-test/**
 out/test/**
+out/web-test/**
+out/shared/**
 node_modules/**
 src/**
+shared/**
 test/**
 example/**
 preview-src/**
 extension/test-fixtures/*
-.vscode-test/** 
 test-workspace/**
 test-resources/**
 playwright-report/**
@@ -47,6 +49,7 @@ netlify.toml
 .gitignore
 cgmanifest.json
 esbuild.js
+esbuild-hyparquet-patch.js
 package-lock.json
 tsconfig.json
 yarn.lock

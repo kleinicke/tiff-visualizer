@@ -971,6 +971,7 @@
     "@vscode/test-cli": "^0.0.16",
     "@vscode/test-electron": "^3.1.0",
     "@vscode/test-web": "^0.0.81",
+    "@vscode/vsce": "^4.1.1",
     "chai": "^4.5.0",
     "esbuild": "^0.28.2",
     "eslint": "^10.17.0",

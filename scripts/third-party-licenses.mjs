@@ -21,6 +21,12 @@ function addComponent(name, version, license, source, directory) {
     .filter(file => /^(un)?(licen[cs]e|copying|copyright|notice)([.\-_]|$)/i.test(file))
     .sort();
   const texts = files.map(file => readFileSync(path.join(directory, file), 'utf8').trim());
+  // These crates declare the dual license but omit the text from the archive.
+  // Use the Apache terms already shipped with the JPEG 2000 decoder.
+  if (!texts.length && license === 'MIT OR Apache-2.0' &&
+      ['lerc-core', 'lerc-reader', 'pure_jpegli', 'pure_jpegls'].includes(name)) {
+    texts.push(readFileSync(path.join(root, 'crates/hayro-jpeg2000/LICENSE-APACHE'), 'utf8').trim());
+  }
   components.set(id, { id, license, source, texts });
 }
 
@@ -73,6 +79,15 @@ for (const { manifest, features = [] } of manifests) {
       path.dirname(crate.manifest_path)
     );
   }
+}
+
+// alloc-stdlib is a subdirectory of rust-alloc-no-stdlib. Only the root
+// crate packages their shared BSD notice. Both versions use the same text.
+for (const part of components.values()) {
+  if (!part.id.startsWith('alloc-stdlib ') || part.texts.length || part.license !== 'BSD-3-Clause') continue;
+  const parent = [...components.values()].find(c => c.id.startsWith('alloc-no-stdlib ') &&
+    c.source === part.source && c.license === part.license && c.texts.length);
+  if (parent) part.texts.push(...parent.texts);
 }
 
 const rule = '='.repeat(78);

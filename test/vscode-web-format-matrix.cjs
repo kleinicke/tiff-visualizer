@@ -9,7 +9,10 @@ const { buildSync } = require('esbuild');
 const { runTests } = require('@vscode/test-web');
 
 const root = path.join(__dirname, '..');
-const suite = path.join(root, 'out/web-test/format-matrix-suite.js');
+// test-web serves the suite from the extension directory. The fixtures stay
+// in the workspace, including when CI opens an extracted VSIX.
+const extensionDevelopmentPath = process.env.FORMAT_MATRIX_EXTENSION_PATH || root;
+const suite = path.join(extensionDevelopmentPath, 'out/web-test/format-matrix-suite.js');
 buildSync({
 	entryPoints: [path.join(__dirname, 'vscode-web/format-matrix-suite.js')],
 	bundle: true, platform: 'browser', format: 'cjs', target: 'es2020',
@@ -20,7 +23,7 @@ runTests({
 	browserType: 'chromium',
 	quality: 'stable',
 	headless: true,
-	extensionDevelopmentPath: root,
+	extensionDevelopmentPath,
 	extensionTestsPath: suite,
 	folderPath: root,
 	testRunnerDataDir: path.join(root, '.vscode-test/web'),
