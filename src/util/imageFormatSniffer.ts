@@ -198,8 +198,31 @@ function sniffContent(bytes: Uint8Array): DetectedImageFormat | null {
 	return sniffZip(bytes);
 }
 
+/** Only the response operations the desktop and browser image readers share. */
+export interface ImageResponse {
+	readonly ok: boolean;
+	readonly status: number;
+	readonly statusText: string;
+	readonly headers: Pick<Headers, 'get'>;
+	readonly body: {
+		cancel(): Promise<void>;
+		getReader(): {
+			read(): Promise<{ done?: boolean; value?: Uint8Array }>;
+			cancel(): Promise<void>;
+		};
+	} | null;
+	arrayBuffer(): Promise<ArrayBuffer>;
+}
+
+export type ImageRequest<T extends ImageResponse = ImageResponse> = (url: string, init: {
+	signal?: AbortSignal;
+	headers?: Record<string, string>;
+	cache?: 'no-store';
+	redirect: 'follow';
+}) => Promise<T>;
+
 /** Read at most `limit` bytes even when a server ignores the Range request. */
-export async function readResponsePrefix(response: Response, limit = IMAGE_HEADER_PROBE_BYTES): Promise<Uint8Array> {
+export async function readResponsePrefix(response: ImageResponse, limit = IMAGE_HEADER_PROBE_BYTES): Promise<Uint8Array> {
 	if (!response.body) {
 		const bytes = new Uint8Array(await response.arrayBuffer());
 		return bytes.subarray(0, limit);
@@ -236,21 +259,30 @@ export async function sniffRemoteImageFormat(url: string, signal?: AbortSignal):
 	return (await probeRemoteImage(url, signal)).format;
 }
 
+interface ProbeOptions { keepFullResponse?: boolean; rangeBytes?: number }
+
+export function probeRemoteImage(url: string, signal?: AbortSignal, options?: ProbeOptions) {
+	return probeImageHeader(fetch, url, signal, options);
+}
+
 /** Check actual range behavior: Accept-Ranges alone is not reliable. */
-export async function probeRemoteImage(url: string, signal?: AbortSignal, options?: { keepFullResponse?: boolean; rangeBytes?: number }): Promise<{
+export async function probeImageHeader<T extends ImageResponse>(request: ImageRequest<T>, url: string, signal?: AbortSignal, options?: ProbeOptions): Promise<{
 	format: DetectedImageFormat | null;
 	supportsRanges: boolean;
-	fullResponse?: Response;
+	fullResponse?: T;
 	initialRange?: { bytes: Uint8Array; size: number };
 }> {
 	const length = options?.rangeBytes ?? IMAGE_HEADER_PROBE_BYTES;
-	const response = await fetch(url, {
+	const response = await request(url, {
 		signal,
 		redirect: 'follow',
 		cache: 'no-store',
 		headers: { Range: `bytes=0-${length - 1}`, Accept: '*/*' },
 	});
-	if (!response.ok) { throw new ImageHeaderHttpError(response.status, response.statusText); }
+	if (!response.ok) {
+		void response.body?.cancel().catch((): void => undefined);
+		throw new ImageHeaderHttpError(response.status, response.statusText);
+	}
 	// Only callers about to download the whole file may take ownership of
 	// a 200 body. Keep ordinary format probes bounded, even on large files.
 	if (options?.keepFullResponse && response.status === 200 && !/^text\/html\b/i.test(response.headers.get('content-type') || '')) {

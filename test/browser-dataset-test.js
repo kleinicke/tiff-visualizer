@@ -181,7 +181,7 @@ assert.match(host, /detected\?\.hint === 'tiff'/,
   'remote TIFF routing should follow its header even when the URL has no TIFF suffix');
 assert.match(host, /formatHint: entry\.formatHint/,
   'content-derived browser hints must reach the shared decoder router');
-assert.match(commands, /probeRemoteImage\(parsed\.toString\(\), probeController\.signal, \{ keepFullResponse: true \}\)/,
+assert.match(commands, /probeImageHeader\(fetchImage, parsed\.toString\(\), probeController\.signal, \{ keepFullResponse: true \}\)/,
   'the extension URL command should identify content before choosing streaming or download');
 assert.match(host, /switchTo\(firstNewIndex, false, true\)/, 'new images should explicitly start fitted to the whole scene');
 assert.match(tabs, /class="web-image-tab-select"/, 'each open image should receive a selectable tab');

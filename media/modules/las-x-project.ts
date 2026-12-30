@@ -5,8 +5,7 @@
  * The LIF decoder shows such a project without knowing about it. The files
  * are offered to it as one LIF: a header listing every image, then one memory
  * block per image whose bytes are read from the image's own files on demand.
- * Opening a project reads its descriptions and the first bytes of each image
- * file, and no pixels.
+ * With byte ranges, opening a project reads only descriptions and headers.
  */
 import type { DecodeWorkerLike } from './decode-worker-client.js';
 import { DecoderVerdict, RangedFile, readFileRange } from './ranged-source.js';
@@ -26,8 +25,7 @@ interface Folder { name: string, entries: (Folder | ProjectImage)[] }
 export interface LasXProject { file: RangedFile, missing: string[] }
 
 /** Runs at most `PARALLEL_READS` of the given reads at once. */
-function limiter() {
-	let free = PARALLEL_READS;
+function limiter(free: number) {
 	const waiting: (() => void)[] = [];
 	return async <T>(run: () => Promise<T>): Promise<T> => {
 		if (free > 0) { free--; } else { await new Promise<void>(resolve => waiting.push(resolve)); }
@@ -68,12 +66,35 @@ const fileName = (path: string): string => path.split('/').pop() || path;
 class ProjectReader {
 	readonly missing: string[] = [];
 	private _files = 0;
-	private readonly _limited = limiter();
+	private readonly _limited: ReturnType<typeof limiter>;
 	private readonly _frames = new Map<string, Promise<Uint8Array>>();
+	private _lastFile?: { url: string, body: Promise<Blob> };
 
-	constructor(private readonly worker: DecodeWorkerLike, private readonly signal?: AbortSignal) {}
+	constructor(private readonly worker: DecodeWorkerLike, private readonly signal: AbortSignal | undefined,
+		private readonly ranges: boolean) {
+		this._limited = limiter(ranges ? PARALLEL_READS : 1);
+	}
+
+	/** On hosts without byte ranges, slice a complete response. Keep at most
+	 * one file across plane changes and never interpret a partial reply as one. */
+	private async _read(url: string, start: number, length: number, signal?: AbortSignal): Promise<Uint8Array> {
+		if (this.ranges) { return (await readFileRange(url, start, length, signal)).bytes; }
+		if (this._lastFile?.url !== url) {
+			const body = fetch(url, { signal }).then(response => {
+				if (response.status !== 200) { throw new Error(`answered ${response.status}`); }
+				return response.blob();
+			});
+			this._lastFile = { url, body };
+			body.catch(() => { if (this._lastFile?.body === body) { this._lastFile = undefined; } });
+		}
+		const blob = await this._lastFile.body;
+		signal?.throwIfAborted();
+		if (start + length > blob.size) { throw new DecoderVerdict('Incomplete LAS X image file'); }
+		return new Uint8Array(await blob.slice(start, start + length).arrayBuffer());
+	}
 
 	private async _whole(url: string, signal?: AbortSignal): Promise<ArrayBuffer> {
+		if (this._lastFile?.url === url) { return (await this._lastFile.body).arrayBuffer(); }
 		const response = await fetch(url, { signal });
 		if (!response.ok) { throw new Error(`answered ${response.status}`); }
 		return response.arrayBuffer();
@@ -128,14 +149,14 @@ class ProjectReader {
 			if (!first.url) { throw new Error('not at hand'); }
 			const target = first.url;
 			if (/\.lof$/i.test(first.path)) {
-				const { bytes } = await this._limited(() => readFileRange(target, 0, OBJECT_FILE_HEAD, this.signal));
+				const bytes = await this._limited(() => this._read(target, 0, OBJECT_FILE_HEAD, this.signal));
 				const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
 				if (view.getUint32(0, true) !== 0x70 || bytes[53] !== 0x2a) { throw new Error('not a Leica object file'); }
 				return { xml, size: Number(view.getBigUint64(54, true)),
-					read: async (start, length, signal) => (await readFileRange(target, OBJECT_FILE_HEAD + start, length, signal)).bytes };
+					read: (start, length, signal) => this._read(target, OBJECT_FILE_HEAD + start, length, signal) };
 			}
 			if (frames.some(frame => !/\.tiff?$/i.test(frame.path))) { throw new Error('its pixels are neither in LOF nor in TIFF files'); }
-			await this._limited(() => readFileRange(target, 0, 8, this.signal));
+			await this._limited(() => this._read(target, 0, 8, this.signal));
 			const size = frames.reduce((end, frame) => Math.max(end, frame.start + frame.length), countAttribute(memory, 'Size'));
 			return { xml, size, read: async (start, length, signal) => {
 				const out = new Uint8Array(length);
@@ -269,8 +290,8 @@ function segmentSource(segments: Segment[]): RangeSource {
 }
 
 /** The project `url` describes. Throws when none of its images can be read. */
-export async function openLasXProject(url: string, worker: DecodeWorkerLike, signal?: AbortSignal): Promise<LasXProject> {
-	const reader = new ProjectReader(worker, signal);
+export async function openLasXProject(url: string, worker: DecodeWorkerLike, signal?: AbortSignal, ranges = true): Promise<LasXProject> {
+	const reader = new ProjectReader(worker, signal, ranges);
 	const root = await reader.folder(url, 'LAS X project');
 	const segments = asLif(root);
 	if (segments.length === 1) {

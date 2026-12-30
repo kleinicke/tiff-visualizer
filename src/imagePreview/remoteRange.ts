@@ -1,3 +1,5 @@
+import { fetchImage } from './imageRequest';
+
 /** One byte range of a remote file, for a page whose own request CORS refuses. */
 export interface RemoteRangeResult {
 	status?: number;
@@ -17,7 +19,7 @@ export async function fetchRemoteRange(url: string, offset: number, length: numb
 		return { error: 'invalid byte range' };
 	}
 	try {
-		const response = await fetch(url, { headers: { Range: `bytes=${offset}-${offset + length - 1}` }, redirect: 'follow', signal });
+		const response = await fetchImage(url, { headers: { Range: `bytes=${offset}-${offset + length - 1}` }, redirect: 'follow', signal });
 		const answer: RemoteRangeResult = {
 			status: response.status, statusText: response.statusText,
 			contentRange: response.headers.get('content-range') ?? undefined,

@@ -21,6 +21,7 @@ import { scanDicomFolder } from './dicomDataset';
 import { skippedFilesNote } from '../util/dicomManifest';
 import type { DatasetManifest } from '../../shared/dataset';
 import { normalizeRemoteImageUrl } from '../util/remoteImageUrl';
+import { fetchImage } from './imageRequest';
 import { parseUserNumber, userNumberError } from './userNumber';
 import { clearDownloads, pruneDownloads, storeDownload } from './urlDownloads';
 import { normalizeUrlHistory, rememberUrl, UrlHistoryCursor } from '../util/urlHistory';
@@ -28,7 +29,8 @@ import {
 	filenameForDetectedFormat,
 	IMAGE_HEADER_PROBE_BYTES,
 	sniffImageFormat,
-	probeRemoteImage,
+	probeImageHeader,
+	type ImageResponse,
 	ImageHeaderHttpError,
 } from '../util/imageFormatSniffer';
 
@@ -1169,13 +1171,13 @@ export function registerImagePreviewCommands(
 			// Probe only a few leading KiB and cap the wait: distinctive content wins,
 			// while an unavailable/ambiguous header falls back to the existing suffix
 			// and native-browser behaviour.
-			let detected: Awaited<ReturnType<typeof probeRemoteImage>>['format'] = null;
+			let detected: Awaited<ReturnType<typeof probeImageHeader>>['format'] = null;
 			let supportsRanges: boolean | undefined;
-			let fullResponse: Response | undefined;
+			let fullResponse: ImageResponse | undefined;
 			const probeController = new AbortController();
 			const probeTimeout = setTimeout(() => probeController.abort(), 5_000);
 			try {
-				const probe = await probeRemoteImage(parsed.toString(), probeController.signal, { keepFullResponse: true });
+				const probe = await probeImageHeader(fetchImage, parsed.toString(), probeController.signal, { keepFullResponse: true });
 				fullResponse = probe.fullResponse;
 				detected = probe.format;
 				supportsRanges = probe.supportsRanges;
@@ -1205,8 +1207,9 @@ export function registerImagePreviewCommands(
 				const controller = fullResponse ? probeController : new AbortController();
 				token.onCancellationRequested(() => controller.abort());
 				if (token.isCancellationRequested) { controller.abort(); }
-				const response = fullResponse ?? await fetch(parsed.toString(), { signal: controller.signal, redirect: 'follow' });
+				const response = fullResponse ?? await fetchImage(parsed.toString(), { signal: controller.signal, redirect: 'follow' });
 				if (!response.ok) {
+					void response.body?.cancel().catch(() => undefined);
 					throw new Error(`the server answered ${response.status} ${response.statusText}`);
 				}
 				const bytes = new Uint8Array(await response.arrayBuffer());
