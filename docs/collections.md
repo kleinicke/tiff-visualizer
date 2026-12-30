@@ -33,13 +33,13 @@ each control. US defaults are `[ ]`, `< >`, then `{ }`; other layouts use
 unshifted alternatives (for example `Ü +`, `, .`, and `Ö Ä` on German keyboards).
 Controls without an available shortcut remain usable with the mouse.
 
-Images are preloaded so switching is immediate rather than a fresh decode each
-time.
+The viewer preloads nearby images when memory permits. Large files may still
+need time to load when you switch.
 
-**Why this beats tabs:** display settings are session-wide, so with a fixed
-manual [normalization range](./rendering.md) every frame in the collection is
-mapped identically. Flipping between them with the arrow keys makes real
-differences pop out, because nothing else about the rendering is changing.
+To compare brightness across a sequence, set a fixed
+[normalization range](./rendering.md) and step through the frames with the
+arrow keys. The viewer remembers this range for images of the same format.
+For a mixed collection, set the range separately for each format.
 
 Collection state survives switching to another tab and back, and is restored if
 the webview reloads.

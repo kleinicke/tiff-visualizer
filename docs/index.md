@@ -45,26 +45,19 @@ Command Palette, or right-click inside an open image and choose
 
 ---
 
-## What this extension is for
+## Reading values and comparing images
 
-Ordinary image viewers assume 8 bits per channel and a display-referred colour
-pipeline. Scientific images usually break both assumptions: a depth map holds
-metres, a thermal frame holds kelvin, a microscopy stack holds photon counts,
-and none of those fit in 0–255. This extension keeps the *measured* values
-intact end to end — inspection, statistics and measurement always read the raw
-samples, never the pixels drawn on screen — while giving you enough display
-controls to actually see the data.
+A pixel might represent distance in metres, temperature in kelvin or a photon
+count. The [display range, gamma and brightness](./rendering.md) control how
+those values appear on screen. Changing them leaves the measurements intact.
 
-Two consequences worth knowing up front:
+The pixel readout normally shows image values. You can switch the colour
+picker to show the adjusted colours. See the [format guide](./formats.md)
+for details on calibration, scaling and precision.
 
-- **What you see is a rendering, not the data.** The normalization range, gamma
-  and brightness controls change the picture only. Hovering a pixel reports the
-  stored value regardless (unless you deliberately switch the colour picker to
-  show modified values).
-- **Settings are session-wide by design.** Adjusting the range for one image
-  keeps it for the next one you open in that window, so a folder of comparable
-  images stays comparable. [Reset All Settings to Defaults](./commands.md)
-  returns to per-format defaults.
+To compare frames, set a fixed range. The viewer remembers that range for
+images of the same format in this window. [Reset All Settings to
+Defaults](./commands.md) clears display adjustments for every format.
 
 ## Medical-use notice
 

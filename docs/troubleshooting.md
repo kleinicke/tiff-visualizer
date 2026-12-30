@@ -65,9 +65,10 @@ there first.
 
 ### The file opens in VS Code's built-in image viewer instead
 
-All supported formats now use Scientific Image Visualizer by default, including
-PNG and JPEG. An existing editor association can override this. **Right-click →
-Open With… → Configure default editor → Scientific Image Visualizer** to update it.
+Right-click the file in Explorer and choose **Visualizer → Open as Image**.
+To change the default for a [registered file type](./formats.md#opening-files-in-vs-code)
+such as PNG or JPEG, choose **Open With… → Configure default editor →
+Scientific Image Visualizer**.
 
 ### A TIFF fails to open
 

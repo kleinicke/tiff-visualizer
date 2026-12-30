@@ -149,9 +149,9 @@ letters select tools — see [measurement](./measure.md).
 | `tiffVisualizer.cells.nucleusBoundaries` | `{}` | Extra nucleus outlines (`.parquet`), as name → `{path, parent}`. `parent` is the cell set they belong to. [Paths, wildcards and examples](./xenium.md#more-than-one-cell-set). |
 | `tiffVisualizer.gpuAcceleration` | `true` | Use GPU acceleration via WebGPU or WebGL2 for supported image rendering paths. Disable this if a GPU/driver causes incorrect output or slower rendering. |
 
-Display settings — normalization, gamma, brightness — are deliberately *not*
-VS Code settings. They live for the lifetime of the window and reset when it
-closes. See [rendering](./rendering.md).
+The viewer remembers normalization, gamma and brightness separately for each
+image format until you close the VS Code window. **Reset All Settings to
+Defaults** clears these adjustments for all formats. See [rendering](./rendering.md).
 
 ## File associations
 
@@ -160,6 +160,7 @@ closes. See [rendering](./rendering.md).
 | Scientific Image Visualizer (`tiffVisualizer.previewEditor`) | `*.nii.gz`, `*.fits.gz`, `*.fit.gz`, `*.fts.gz`, `*.tif.gz`, `*.tiff.gz`, `*.exr.gz`, `*.pfm.gz`, `*.ppm.gz`, `*.pgm.gz`, `*.pbm.gz`, `*.pam.gz`, `*.npy.gz`, `*.nc.gz`, `*.dcm.gz`, `*.mrc.gz`, `*.xcf.gz`, `*.{tif,tiff,tf2,tf8,btf,geotiff,svs,qptiff,scn,stk,lsm,exr,pfm,phm,pf4,dpt,npy,npz,nii,mha,mrc,mrcs,ccp4,safetensors,ppm,pgm,pbm,pnm,pam,hdr,rgbe,xyze,tga,icb,vda,rgb,rgba,sgi,bw,jxl,jxr,wdp,hdp,jp2,jpf,jpx,j2k,j2c,jpc,jph,jhc,jls,fits,fit,fts,fz,ftz,dcm,dicom,DCM,DICOM,nc,nc4,cdf,h5,hdf5,czi,nd2,lif,lof,xlef,xlcf,xlif,sdt,ora,kra,krz,psd,pdd,psdt,psb,xcf,afphoto,afdesign,afpub,af}`, `*.{png,apng,jpeg,jpg,jpe,jfif,jif,jps,mpo,thm,bmp,dib,ico,cur,webp,avif,heic,heif,hif,dng,cr2,cr3,nef,nrw,arw,srf,sr2,raf,rw2,rwl,orf,ori,pef,srw,3fr,fff,iiq,mrw,erf,dcr,kdc,mef,mos}` |
 | Xenium Viewer (`tiffVisualizer.xeniumViewer`) | `*.xenium` |
 
-All supported formats use Scientific Image Visualizer by default, including
-PNG/JPEG and Git revision previews. See
-[formats](./formats.md).
+The registered extensions above include PNG, JPEG and their Git revision
+previews. For other supported files, such as MATLAB arrays and NRRD volumes,
+choose **Visualizer → Open as Image** in Explorer. See the
+[format guide](./formats.md#opening-files-in-vs-code) for more ways to open files.

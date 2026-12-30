@@ -4,61 +4,109 @@
 
 ## Sample type matrix
 
-| Format | uint8 | uint16 | float16 | float32 | Notes |
-| --- | :---: | :---: | :---: | :---: | --- |
-| TIFF / OME-TIFF | Yes | Yes | Yes | Yes | Rust/WASM decoding; multi-page and multi-file OME C/Z/T navigation |
-| EXR | No | No | Yes | Yes | HDR floating-point |
-| NPY / NPZ | Yes | Yes | Yes | Yes | Also float64 and signed/unsigned integers up to 64 bit |
-| NIfTI-1/2 | Yes | Yes | No | Yes | Scalar and RGB(A) `.nii` and `.nii.gz`; Z and time navigation |
-| safetensors / PyTorch (`.pt`, `.pth`) | Yes | Yes | Yes | Yes | Also bfloat16 and integers up to 64 bit; see [tensor files](#safetensors-and-pytorch) |
-| MATLAB (`.mat`) | Yes | Yes | No | Yes | Every numeric variable, also float64 and integers up to 64 bit; see [MATLAB files](#matlab) |
-| NRRD / MetaImage / MRC | Yes | Yes | No | Yes | Scalar, vector and RGB(A) `.nrrd`, `.mha`, `.mrc`, `.mrcs`, `.ccp4`; see [volumes](#nrrd-metaimage-and-mrc) |
-| Raw data without a header (`.raw`, or any file) | Yes | Yes | Yes | Yes | Also float64 and integers up to 64 bit; you enter the size, see [raw data](#raw-data) |
-| Zarr / OME-Zarr (folders) | Yes | Yes | Yes | Yes | Versions 2 and 3, also float64 and integers up to 64 bit; opened with a command, see [Zarr folders](#zarr-folders) |
-| FITS / DICOM / NetCDF / HDF5 | Yes | Yes | No | Yes | Numeric HDUs, DICOM series/frames, classic and NetCDF-4 variables, HDF5 datasets, MPAS meshes |
-| CZI | Yes | Yes | No | Yes | Zeiss microscopy; uncompressed/JPEG/LZW/JPEG XR/Zstd/CHUNKED subblocks, Z/C/T plane selection, mosaic tiles |
-| ND2 | Yes | Yes | No | Yes | Nikon microscopy; modern chunk-based files, uncompressed and lossless frames, T/P/Z/C plane selection |
-| LIF / LOF / XLEF | Yes | Yes | No | Yes | Leica microscopy; multi-series files, LAS X projects, Z/T/mosaic plane selection, planar channels |
-| SDT | No | Yes | No | Yes | uint16/uint32/float64 source histograms; intensity, mean-arrival, and raw time-bin views |
-| HDR | No | No | No | Yes | Radiance RGBE or XYZE (converted to RGB), decoded to float32; all eight scanline orientations |
-| PFM / PHM / PF4 | No | No | Yes | Yes | Portable Float Map: greyscale, RGB or (PF4) RGB with alpha |
-| Sintel DPT | No | No | No | Yes | Single-channel depth in metres |
-| PPM / PGM / PBM / PNM / PAM | Yes | Yes | No | No | PBM is 1-bit, shown as 8-bit; PAM greyscale or RGB, with or without alpha, or CMYK |
-| SGI RGB (`.rgb`, `.rgba`, `.sgi`, `.bw`) | Yes | Yes | No | No | Uncompressed and RLE; grayscale, grayscale-alpha, RGB and RGBA. Obsolete colormap modes are unsupported. |
-| PNG | Yes | Yes | No | No | Palette PNGs become 8-bit RGB, or RGBA with a `tRNS` chunk |
-| JPEG / WebP / AVIF / BMP / ICO / TGA | Yes | No | No | No | Decoded as 8-bit; most 10 and 12-bit AVIF keep their depth |
-| HEIC (`.heic`, `.heif`, `.hif`) | Yes | No | No | No | Needs an HEVC decoder on the computer; see [HEIC](#heic) |
-| Camera raw (`.dng`, `.cr2`, `.cr3`, `.nef`, `.arw`, `.raf`, …) | Yes | Yes | No | No | The camera's JPEG first, the sensor values on request; see [Camera raw](#camera-raw) |
-| Lossless JPEG and JPEG-LS (`.jpg`, `.jls`) | Yes | Yes | No | No | Decoded in Rust at its own precision (2-16 bit); near-lossless files state their largest error in the Metadata panel. So are 12-bit lossy JPEG, sequential or progressive, and arithmetic-coded 8-bit JPEG; hierarchical JPEG reports an error instead of a blank image |
-| JPEG XL (`.jxl`) | Yes | Yes | No | Yes | Decoded in Rust; 8/16-bit and float, greyscale or RGB(A) |
-| ORA / KRA / PSD / PSB / XCF / Affinity | Yes | PSD/PSB | No | PSD/PSB | Previews, and layer composition where supported — see [layers](./layers.md) |
+The tables list sample widths in bits per channel. A 16-bit RGB image has
+three 16-bit samples per pixel. The format notes below explain which
+compression methods, layouts and conversions the viewer supports.
 
-File extensions registered by the extension:
-`tif tiff tf2 tf8 btf geotiff svs qptiff scn stk lsm exr pfm phm pf4 dpt npy npz nii nii.gz mha mrc mrcs ccp4 safetensors ppm pgm pbm pnm pam hdr rgbe xyze tga icb vda rgb rgba sgi bw jxl jxr wdp hdp
-jp2 jpf jpx j2k j2c jpc jph jhc jls fits fit fts fz ftz fits.gz fit.gz fts.gz dcm dicom nc nc4 cdf h5 hdf5 czi nd2 lif lof xlef xlcf xlif sdt ora
-kra krz psd pdd psdt psb xcf afphoto afdesign afpub af` open automatically, as do the gzip-compressed
-`tif.gz tiff.gz exr.gz pfm.gz ppm.gz pgm.gz pbm.gz pam.gz npy.gz nc.gz dcm.gz mrc.gz xcf.gz` (up to 1 GiB unpacked) and
-`png apng jpeg jpg jpe jfif jif jps mpo thm bmp dib ico cur webp avif heic heif hif` and the camera raw formats
-`dng cr2 cr3 nef nrw arw srf sr2 raf rw2 rwl orf ori pef srw 3fr fff iiq mrw erf dcr kdc mef mos`. If another extension or an earlier choice
-already owns one of these types, use **Open With… → Configure default editor →
-Scientific Image Visualizer** (see [Getting started](./getting-started.md)).
+### TIFF, microscopy and volumes
+
+| Format | Integer samples | Floating-point samples |
+| --- | --- | --- |
+| [TIFF, BigTIFF, OME-TIFF](#tiff-and-ome-tiff) and [GeoTIFF](#geotiff) | Signed or unsigned, 1–32 or 64 | 16, 32, 64 |
+| [CZI](#fits-dicom-netcdf-czi-nd2-lif-and-sdt) | Unsigned 8 and 16, signed 32 | 32, 64, complex magnitude |
+| ND2 | Unsigned 8, 16, 32 | 16, 32, 64 |
+| LIF, LOF, XLEF | Unsigned 8, 16, 32 | 16, 32 |
+| SDT photon histograms | Unsigned 16, 32 | 64 |
+| [DICOM](#fits-dicom-netcdf-czi-nd2-lif-and-sdt) | 1-bit masks, 8, 16, 32, 64 | 32, 64 |
+| [NIfTI-1 and NIfTI-2](#nifti-1-and-nifti-2) | Signed or unsigned, 8–64 | 32, 64, complex |
+| [NRRD and MetaImage](#nrrd-metaimage-and-mrc) | Signed or unsigned, depending on type | 32, 64 |
+| [MRC and CCP4](#nrrd-metaimage-and-mrc) | 8, 16 | 16, 32, complex |
+
+For multi-file datasets see [dataset navigation](./datasets.md) and the
+[Xenium guide](./xenium.md). In SDT files, the time bins hold photon counts.
+The viewer can calculate an intensity or a mean arrival time for each pixel.
+
+### Scientific data, arrays and tensors
+
+| Format | Integer samples | Floating-point samples |
+| --- | --- | --- |
+| [FITS](#fits-dicom-netcdf-czi-nd2-lif-and-sdt) | 8, 16, 32, 64 | 32, 64 |
+| [NetCDF](#fits-dicom-netcdf-czi-nd2-lif-and-sdt) | 8, 16, 32, 64, depending on version | 32, 64 |
+| HDF5 | Signed and unsigned integers, booleans, enums | 16, 32, 64 |
+| [NumPy NPY and NPZ](#npy--npz) | Signed or unsigned, 8–64, booleans | 16, 32, 64, complex |
+| [MATLAB](#matlab) | Signed or unsigned, 8–64 | 32, 64, complex |
+| [safetensors and PyTorch](#safetensors-and-pytorch) | Up to 64 | 16, bfloat16, 32, 64 |
+| [Zarr and OME-Zarr](#zarr-folders) | Signed or unsigned, 8–64 | 16, 32, 64 |
+| [Raw binary data](#raw-data) | Signed or unsigned, 8–64 | 16, 32, 64 |
+
+### Photos, graphics, HDR and depth
+
+| Format | Sample types and display |
+| --- | --- |
+| [OpenEXR](#exr) | 16- and 32-bit float, unsigned 32-bit integer channels including object IDs |
+| [Radiance HDR](#hdr-pfm-ppmpgmpbmpam) | RGBE or XYZE converted to floating-point RGB |
+| [PFM, PHM, PF4](#hdr-pfm-ppmpgmpbmpam) | 16- or 32-bit float |
+| [Sintel DPT](#sintel-depth-dpt) | 32-bit float depth in metres |
+| [PNG](#png-jpeg-and-the-browser-formats) | Up to 16 bits, including palette indices and transparency |
+| [Camera raw](#camera-raw) | Embedded JPEG preview and sensor samples on supported cameras |
+| [JPEG and JPEG-LS](#png-jpeg-and-the-browser-formats) | 8- and 12-bit JPEG, lossless JPEG and JPEG-LS up to 16 bits |
+| [JPEG 2000](#jpeg-2000) | Signed or unsigned, 1–20 bits per component |
+| [JPEG XL](#jpeg-xl) | Integers up to 24 bits and floating-point samples |
+| [JPEG XR](#jpeg-xr) | Integer, fixed-point, half and single precision, including packed layouts |
+| [AVIF](#png-jpeg-and-the-browser-formats) | 8 bits, also 10 or 12 bits for supported still images |
+| [HEIC](#heic) | 8-bit display with a system HEVC decoder |
+| WebP, BMP, ICO, TGA | 8-bit display |
+| SGI RGB | Unsigned 8 or 16 bits |
+| [PBM, PGM, PPM, PNM, PAM](#hdr-pfm-ppmpgmpbmpam) | Bilevel and unsigned samples up to 16 bits |
+| [Layered documents](#layered-documents) | Previews and editable layers vary by format. Photoshop supports 8, 16 and 32 bits. |
+
+## Opening files in VS Code
+
+The viewer registers these file extensions with VS Code. For a different
+default editor, choose **Open With… → Configure default editor**.
+
+| File type | Registered extensions |
+| --- | --- |
+| TIFF and slide scans | `.tif` `.tiff` `.tf2` `.tf8` `.btf` `.geotiff` `.svs` `.qptiff` `.scn` `.stk` `.lsm` |
+| Microscopy | `.czi` `.nd2` `.lif` `.lof` `.xlef` `.xlcf` `.xlif` `.sdt` `.xenium` |
+| Medical images and volumes | `.dcm` `.dicom` `.nii` `.nii.gz` `.mha` `.mrc` `.mrcs` `.ccp4` |
+| Scientific data and arrays | `.fits` `.fit` `.fts` `.fz` `.ftz` `.fits.gz` `.fit.gz` `.fts.gz` `.nc` `.nc4` `.cdf` `.h5` `.hdf5` `.npy` `.npz` `.safetensors` |
+| HDR and depth | `.exr` `.hdr` `.rgbe` `.xyze` `.pfm` `.phm` `.pf4` `.dpt` |
+| JPEG and related formats | `.jpg` `.jpeg` `.jpe` `.jfif` `.jif` `.jps` `.mpo` `.thm` `.jls` `.jp2` `.jpf` `.jpx` `.j2k` `.j2c` `.jpc` `.jph` `.jhc` `.jxl` `.jxr` `.wdp` `.hdp` |
+| Camera raw | `.dng` `.cr2` `.cr3` `.nef` `.nrw` `.arw` `.srf` `.sr2` `.raf` `.rw2` `.rwl` `.orf` `.ori` `.pef` `.srw` `.3fr` `.fff` `.iiq` `.mrw` `.erf` `.dcr` `.kdc` `.mef` `.mos` |
+| Other photos and graphics | `.png` `.apng` `.bmp` `.dib` `.ico` `.cur` `.webp` `.avif` `.heic` `.heif` `.hif` `.tga` `.icb` `.vda` `.rgb` `.rgba` `.sgi` `.bw` `.ppm` `.pgm` `.pbm` `.pnm` `.pam` |
+| Layered documents | `.ora` `.kra` `.krz` `.psd` `.pdd` `.psdt` `.psb` `.xcf` `.afphoto` `.afdesign` `.afpub` `.af` |
+| Other gzip files (up to 1 GiB unpacked) | `.tif.gz` `.tiff.gz` `.exr.gz` `.pfm.gz` `.ppm.gz` `.pgm.gz` `.pbm.gz` `.pam.gz` `.npy.gz` `.nc.gz` `.dcm.gz` `.mrc.gz` `.xcf.gz` |
+
+- For NRRD, MATLAB and PyTorch files use **Visualizer → Open as Image** in
+  Explorer. For a raw binary file run **Open Raw Data File…**.
+- For DICOM and Zarr folders run **Open Folder as DICOM Dataset** or
+  **Open Folder as Zarr Dataset**.
+- Local [Sintel depth maps](#sintel-depth-dpt) open after a content check.
+  Other `.dpt` files use the standard editor.
+
+See [Getting started](./getting-started.md) for editor associations and URLs.
 
 ## How decoding works
 
-Every format is reduced to the same internal representation — a `Float32Array`
-of samples plus a description of what those samples are (bit depth, channel
-count, integer or float, and the type's nominal maximum). Rendering,
-statistics, the histogram and measurement all operate on that one
-representation, which is why a 16-bit TIFF, a float EXR and a NumPy array behave
-identically once loaded. Because the carrier is float32, integers wider than
-24 bits and float64 samples are rounded to the nearest float32, and float64
-values beyond its range (about ±3.4e38) read as ±Infinity, so statistics count
-them with the non-finite values.
+The viewer keeps image data separate from display settings. Changing the
+contrast range or gamma changes the picture. The pixel readout still shows
+the image values. Some formats apply a scale, offset, lookup table or color
+conversion when decoding. See the format notes for details.
 
-Decoding runs in a worker thread wherever possible, so a large file does not
-freeze the editor. Bytes are transferred rather than copied. Every worker path
-retains a main-thread fallback, so decoding still works if workers are
-unavailable.
+The viewer can work directly with integer or floating-point samples. A
+32-bit float is enough to draw most images, but it cannot represent every
+32-bit integer or 64-bit value. For formats such as TIFF, NumPy, FITS and
+NetCDF, the viewer can retain higher-precision data for pixel inspection
+and measurements. For example, two adjacent object IDs can look identical
+on screen yet have different values under the pointer.
+
+For very large images, the first picture may be a reduced preview. When you
+zoom in, the viewer loads finer detail for the visible area. The TIFF picker
+marks an approximate value while it waits for the original pixel. Operations
+on the entire preview, including its histogram, can still reflect the
+reduced image. See [large TIFFs](#tiff-and-ome-tiff) and
+[display ranges](./rendering.md).
 
 ## Format notes
 
@@ -944,21 +992,11 @@ The automatic display range comes from the reduced picture.
 
 ### How the decoder is packaged
 
-Most of what the viewer decodes lives in one WebAssembly module that every
-image open downloads. Three groups of codecs do not, because they are large and
-rarely needed, and carrying them would slow down every ordinary TIFF:
-
-- **JPEG 2000, JPEG XR, LERC, LZMA, WebP**, and the DICOM JPEG-LS and lossless
-  JPEG transfer syntaxes, live in a second module fetched the first time a file
-  declares one of them. Since these are codestream codecs, that one module
-  serves every container — the same JPEG XR decoder answers for a TIFF tile, a
-  CZI subblock and a standalone `.jxr`.
-- **JPEG XL** lives in a third, for the same reason (see below). That module
-  also carries the shared TIFF and DICOM parsers for embedded codestreams.
-
-Nothing is fetched speculatively: the decoder recognises the codec while
-reading the file's header, before any pixel work, and only then downloads what
-it needs. A file that uses none of them never pays for any of it.
+The viewer loads specialized decoders as needed. For example, a JPEG XR
+image, a JPEG XR tile inside a TIFF and a JPEG XR block inside a CZI file
+all use the same decoder. JPEG XL and camera raw each have their own
+WebAssembly module. Opening an ordinary uncompressed TIFF does not require
+those modules.
 
 ### JPEG XL
 

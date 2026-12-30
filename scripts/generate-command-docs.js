@@ -189,9 +189,9 @@ if (configKeys.length > 0) {
 	lines.push('This extension contributes no settings.');
 }
 lines.push('');
-lines.push('Display settings — normalization, gamma, brightness — are deliberately *not*');
-lines.push('VS Code settings. They live for the lifetime of the window and reset when it');
-lines.push('closes. See [rendering](./rendering.md).');
+lines.push('The viewer remembers normalization, gamma and brightness separately for each');
+lines.push('image format until you close the VS Code window. **Reset All Settings to');
+lines.push('Defaults** clears these adjustments for all formats. See [rendering](./rendering.md).');
 lines.push('');
 
 lines.push('## File associations');
@@ -203,9 +203,10 @@ for (const editor of editors) {
 	lines.push(`| ${editor.displayName} (\`${editor.viewType}\`) | ${patterns} |`);
 }
 lines.push('');
-lines.push('All supported formats use Scientific Image Visualizer by default, including');
-lines.push('PNG/JPEG and Git revision previews. See');
-lines.push('[formats](./formats.md).');
+lines.push('The registered extensions above include PNG, JPEG and their Git revision');
+lines.push('previews. For other supported files, such as MATLAB arrays and NRRD volumes,');
+lines.push('choose **Visualizer → Open as Image** in Explorer. See the');
+lines.push('[format guide](./formats.md#opening-files-in-vs-code) for more ways to open files.');
 lines.push('');
 
 const output = lines.join('\n');

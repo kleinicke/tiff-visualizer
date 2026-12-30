@@ -189,9 +189,9 @@ Each format starts from defaults that suit it:
   A DICOM that stores a display window opens with that window instead, and a FITS
   image with its zscale range.
 
-After that, your changes stick for every image in the window until you run
-**Reset All Settings to Defaults**.
+The viewer remembers your adjustments by format in the current window.
+Different sample types can have separate settings even within one file format.
+For example, a floating-point depth TIFF and an 8-bit TIFF use separate ranges.
+Run **Reset All Settings to Defaults** to clear adjustments for every format.
 
-That session-wide scope is deliberate. Stepping through a collection with a
-fixed manual range is the only way brightness comparisons between frames mean
-anything.
+To compare brightness across frames, use the same manual range for each one.

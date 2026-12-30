@@ -270,4 +270,3 @@ export class FileContents {
 		}
 	}
 }
-

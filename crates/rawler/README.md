@@ -15,4 +15,3 @@ It's a (c)rawler, just for raw file structures.
  * rawloader, which is basically the fundament of this library, is a pretty good library,
    but lacks of support for metadata.
  * For fun.
-

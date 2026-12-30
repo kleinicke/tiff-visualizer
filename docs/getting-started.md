@@ -4,12 +4,10 @@
 
 ## Opening an image
 
-Click any supported file in the Explorer. For the formats this extension owns
-outright — TIFF, EXR, NPY, FITS, DICOM, NetCDF, PFM, PPM, HDR, TGA, JXL and the
-layered document formats — the viewer opens automatically.
-
-PNG, JPEG, BMP, ICO, WebP and AVIF use the same default editor as the
-scientific formats, including before/after previews opened from Git.
+Click a TIFF, EXR, FITS, DICOM, NumPy or other
+[registered file](./formats.md#opening-files-in-vs-code) in Explorer to open
+it in the viewer. This also works for PNG, JPEG, BMP, ICO, WebP and AVIF,
+including Git revision previews.
 
 If an existing editor association selects another viewer, use **Right-click →
 Open With… → Configure default editor → Scientific Image Visualizer**. This
@@ -128,13 +126,13 @@ actually does to the numbers.
 
 ## Where settings live
 
-Settings persist for the lifetime of the VS Code window and apply to every image
-you open in it. They are not written to your workspace or user settings, and
-they reset when the window closes. Per-format defaults mean a float TIFF and a
-uint8 PNG start from sensible but different places.
+The viewer remembers range, gamma and brightness by image format in the current
+VS Code window. Adjusting a depth TIFF leaves your PNG display settings alone.
+Close the window or run **Reset All Settings to Defaults** to clear these
+adjustments for every format.
 
-A few preferences are real VS Code settings and do persist: scroll-to-zoom,
-fit behaviour, the scale bar anchor, navigation keys, channel colours and
-groups, the cell-table paths and `tiffVisualizer.gpuAcceleration` (default on).
-The [command reference](./commands.md#settings) lists them all; see
+VS Code saves scroll-to-zoom, fit behaviour, the scale bar anchor, navigation
+keys, channel colours and groups, cell-table paths and
+`tiffVisualizer.gpuAcceleration` (default on) across sessions.
+The [command reference](./commands.md#settings) lists these preferences. See
 [troubleshooting](./troubleshooting.md) for when to turn GPU acceleration off.
