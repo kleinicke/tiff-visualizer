@@ -39,9 +39,10 @@ async function listDownloads(context: vscode.ExtensionContext): Promise<StoredDo
 }
 
 /** Files that a tab shows. */
-function openFiles(): Set<string> {
+function openFiles(dirtyOnly = false): Set<string> {
 	const open = new Set<string>();
-	for (const { input } of vscode.window.tabGroups.all.flatMap(group => group.tabs)) {
+	for (const { input, isDirty } of vscode.window.tabGroups.all.flatMap(group => group.tabs)) {
+		if (dirtyOnly && !isDirty) { continue; }
 		if (input instanceof vscode.TabInputCustom || input instanceof vscode.TabInputText) { open.add(input.uri.toString()); }
 	}
 	return open;
@@ -69,11 +70,31 @@ async function deleteDownloads(context: vscode.ExtensionContext, downloads: read
 	return deleted;
 }
 
+/**
+ * Refresh only an unmodified download. A previous version may have saved an
+ * export under the name the server now wants, even in this URL's own folder.
+ */
+async function downloadTarget(context: vscode.ExtensionContext, folder: vscode.Uri, fileName: string): Promise<vscode.Uri> {
+	// Treat case and Unicode aliases as occupied on all file systems.
+	const key = (name: string) => name.normalize().toLowerCase();
+	const entries = await vscode.workspace.fs.readDirectory(folder);
+	const taken = new Set(entries.map(([name]) => key(name)));
+	const dirty = new Set([...openFiles(true)].map(key));
+	for (let n = 1; ; n++) {
+		const name = n === 1 ? fileName : `${n}-${fileName}`;
+		const uri = vscode.Uri.joinPath(folder, name);
+		if (dirty.has(key(uri.toString()))) { continue; }
+		if (!taken.has(key(name)) || await unchangedDownload(context, uri)) {
+			return uri;
+		}
+	}
+}
+
 export async function storeDownload(context: vscode.ExtensionContext, url: string, name: string, bytes: Uint8Array): Promise<vscode.Uri> {
 	const [folderName, fileName] = await downloadPath(url, name);
 	const folder = vscode.Uri.joinPath(downloadsFolder(context), folderName);
 	await vscode.workspace.fs.createDirectory(folder);
-	const uri = vscode.Uri.joinPath(folder, fileName);
+	const uri = await downloadTarget(context, folder, fileName);
 	await vscode.workspace.fs.writeFile(uri, bytes);
 	try {
 		const { size, mtime } = await vscode.workspace.fs.stat(uri);

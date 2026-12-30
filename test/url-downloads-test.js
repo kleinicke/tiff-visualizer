@@ -137,6 +137,42 @@ const vscode = {
 		assert.equal(await fs.readFile(edited.fsPath, 'utf8'), 'edited by the user');
 		assert.equal(await fs.readFile(justOpened.fsPath, 'utf8'), 'view');
 		assert.equal(await fs.readFile(changed.fsPath, 'utf8'), 'modified while the dialog was open');
+
+		// Downloading the same URL again must respect edits just as cleanup does.
+		beforeAnswer = undefined;
+		tabs.length = 0;
+		const refreshed = await store('edited', 'new response');
+		assert.notEqual(refreshed.fsPath, edited.fsPath);
+		assert.equal(await fs.readFile(edited.fsPath, 'utf8'), 'edited by the user');
+		assert.equal(await fs.readFile(refreshed.fsPath, 'utf8'), 'new response');
+		const latest = await store('edited', 'latest response');
+		assert.equal(latest.fsPath, refreshed.fsPath, 'reuse the unchanged cached copy');
+		assert.equal(await fs.readFile(latest.fsPath, 'utf8'), 'latest response');
+
+		// An extensionless URL may start serving another format. Its new
+		// filename can already belong to an export from a previous version.
+		const get = (name, data) => storeDownload(context, 'https://example.org/latest', name, Buffer.from(data));
+		const photo = await get('latest.jpg', 'photo');
+		const exportFile = path.join(path.dirname(photo.fsPath), 'latest.png');
+		await fs.writeFile(exportFile, 'user export');
+		const second = path.join(path.dirname(photo.fsPath), '2-LATEST.PNG');
+		await fs.writeFile(second, 'second export');
+		const png = await get('latest.png', 'remote png');
+		assert.notEqual(png.fsPath, exportFile);
+		assert.equal(path.basename(png.fsPath), '3-latest.png');
+		assert.equal(await fs.readFile(png.fsPath, 'utf8'), 'remote png');
+		tabs.push({ input: new TabInputCustom(png), isDirty: true });
+		const newer = await get('latest.png', 'another response');
+		assert.notEqual(newer.fsPath, png.fsPath, 'keep pending changes');
+		assert.equal(await fs.readFile(png.fsPath, 'utf8'), 'remote png');
+		assert.equal(await fs.readFile(newer.fsPath, 'utf8'), 'another response');
+		await clearDownloads(context);
+		assert.equal(await fs.readFile(edited.fsPath, 'utf8'), 'edited by the user');
+		assert.equal(await fs.readFile(exportFile, 'utf8'), 'user export');
+		assert.equal(await fs.readFile(second, 'utf8'), 'second export');
+		await assert.rejects(fs.stat(refreshed.fsPath), { code: 'ENOENT' });
+		await assert.rejects(fs.stat(newer.fsPath), { code: 'ENOENT' });
+		await checkResults();
 	} finally {
 		await fs.rm(storage, { recursive: true });
 	}
