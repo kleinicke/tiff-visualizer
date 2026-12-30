@@ -10,6 +10,37 @@ const { expectsRejection } = require('./lib/golden-io');
 const moduleUrl = pathToFileURL(path.resolve('out/media/modules/fast-raw-decoders.js')).href;
 const { decodeBinaryNetpbmFast, decodeNativeNpyFast, decodeNativePfmFast } = await import(moduleUrl);
 
+// MPI Sintel depth and optical flow share the PIEH signature. Depth is
+// exactly one plane, stored top down. Preserve even the non-finite bit patterns.
+const { readDpt, dptLayout } = await import(new URL('./sintel-depth.js', moduleUrl));
+{
+	const file = new ArrayBuffer(12 + 4 * 4);
+	const view = new DataView(file);
+	view.setUint32(0, 0x50494548);
+	view.setInt32(4, 2, true);
+	view.setInt32(8, 2, true);
+	const words = [0x3f800000, 0x80000000, 0x7fc0002a, 0x7f800000];
+	words.forEach((value, i) => view.setUint32(12 + 4 * i, value, true));
+	const prefix = new Uint8Array(file, 0, 12);
+	assert.deepEqual(dptLayout(prefix, file.byteLength), { width: 2, height: 2 });
+	assert.throws(() => dptLayout(prefix, file.byteLength + 1), /Expected 16 bytes/);
+	assert.throws(() => dptLayout(prefix, file.byteLength + 16), /optical flow/);
+	const { width, height, data } = readDpt(file);
+	assert.deepEqual([width, height], [2, 2]);
+	assert.deepEqual([...new Uint32Array(data.buffer, data.byteOffset, data.length)], words);
+	if (new Uint8Array(new Uint16Array([1]).buffer)[0]) assert.equal(data.buffer, file);
+	assert.throws(() => readDpt(file.slice(0, 3)), /PIEH/);
+	assert.throws(() => readDpt(file.slice(0, 11)), /header/);
+	assert.throws(() => readDpt(file.slice(0, -1)), /Expected 16 bytes/);
+	view.setInt32(4, 1, true);
+	assert.throws(() => readDpt(file), /optical flow/);
+	for (const dimension of [0, -1, 0x7fffffff]) {
+		view.setInt32(4, dimension, true);
+		view.setInt32(8, dimension, true);
+		assert.throws(() => readDpt(file), /dimensions/);
+	}
+}
+
 const { isNpyStack, NPY_RANGE_MIN_BYTES } = await import(new URL('./npy-header.js', moduleUrl));
 const { npy } = require('./lib/numpy-dataset-fixtures.cjs');
 const stack = npy([2, 3, 5, 6]);

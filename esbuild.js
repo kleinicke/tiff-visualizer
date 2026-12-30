@@ -13,6 +13,19 @@ const fs = require('fs');
 const path = require('path');
 
 const isWatch = process.argv.includes('--watch');
+// An older tapirscan installs successfully but has a different WASM layout.
+// Check the actual export before removing the last build or writing any
+// bundles. Otherwise F5 can launch a new extension with old decode workers.
+let scanWasm;
+try {
+  scanWasm = require.resolve('tapirscan/wasm/scan.wasm');
+} catch (error) {
+  console.error('Cannot find tapirscan/wasm/scan.wasm. Run npm ci in tiff-visualizer after switching revisions, then build again.');
+  throw error;
+}
+if (process.argv.includes('--clean')) {
+  require('rimraf').rimrafSync(path.join(__dirname, 'out'));
+}
 fs.rmSync(path.join(__dirname, 'media', 'chunks'), { recursive: true, force: true });
 
 // Build extension for Node.js (desktop)
@@ -449,7 +462,7 @@ async function buildAll() {
     console.log('Xenium cells worker built successfully');
 
     await build(barcodeWorkerBuildOptions);
-    fs.copyFileSync(require.resolve('tapirscan/wasm/scan.wasm'), path.join(__dirname, 'media/wasm/tapirscan.wasm'));
+    fs.copyFileSync(scanWasm, path.join(__dirname, 'media/wasm/tapirscan.wasm'));
     // Copied by builds before Tapirscan 2; git ignores it, but a package would not.
     fs.rmSync(path.join(__dirname, 'media/wasm/tapirscan-medium.wasm'), { force: true });
     console.log('Barcode worker built successfully');

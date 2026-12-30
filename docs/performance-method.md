@@ -10,6 +10,12 @@ decoder or a render path.
 
 ## 1. Measure the number the user sees
 
+Before comparing Git revisions, stop any watch tasks and run `npm ci` when
+the lockfile changes. **Run Extension** builds the current checkout with
+`npm run compile:quick`. Resolve build errors before launching. **Debug Anyway**
+can pick up files from an earlier build. **Run Extension (Isolated)** disables
+installed extensions, including the 3D viewer.
+
 Every image load logs one line to the extension's Output channel:
 
 ```

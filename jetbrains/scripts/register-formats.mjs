@@ -11,7 +11,7 @@ function extensions(pkg) {
     return p.slice(2).replace(/[{}]/g, '').toLowerCase().split(',');
   }))].sort();
 }
-/** Suffixes VS Code offers in the Explorer only, because other tools use them too. */
+/** Shared suffixes offered by the Explorer command, including detected formats. */
 function onRequest(pkg, image) {
   const menu = pkg.contributes.menus['visualizer.submenu'];
   const alternatives = (command, key) => {
@@ -19,11 +19,13 @@ function onRequest(pkg, image) {
     if (!pattern) throw new Error(`Explorer entry of ${command} not understood`);
     return pattern[1].split('|').filter(Boolean);
   };
-  return [...new Set([...alternatives('tiffVisualizer.addLayer', 'resourceFilename'), ...alternatives('tiffVisualizer.openRawFile', 'resourceExtname')])]
+  return [...new Set([...alternatives('tiffVisualizer.openImageFile', 'resourceExtname'), ...alternatives('tiffVisualizer.openRawFile', 'resourceExtname')])]
     .filter(suffix => !image.includes(suffix)).sort();
 }
 const pkg = JSON.parse(await readFile(path.join(root, '../package.json'), 'utf8'));
-const image = extensions(pkg);
+// The IDE has a content detector for DPT. A file type registration by
+// suffix alone would claim spectroscopy tables and WPS templates too.
+const image = extensions(pkg).filter(ext => ext !== 'dpt');
 const requested = onRequest(pkg, image);
 const data = `image=${image.join(',')}\nonRequest=${requested.join(',')}\n`;
 const target = path.join(root, 'src/main/resources/formats.properties');

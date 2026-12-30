@@ -1,7 +1,34 @@
-use scientific_image_decoders::{decode_netpbm, decode_pfm, DecodeError};
+use scientific_image_decoders::DecodeError;
 
+#[cfg(feature = "tiff")]
+#[test]
+fn reads_a_finite_no_data_value_from_an_ifd_without_pixels() {
+    use scientific_image_decoders::tiff_gdal_nodata;
+    let mut tiff = b"II*\0\x08\0\0\0\x01\0".to_vec();
+    tiff.extend_from_slice(&42113u16.to_le_bytes());
+    tiff.extend_from_slice(&2u16.to_le_bytes());
+    tiff.extend_from_slice(&8u32.to_le_bytes());
+    tiff.extend_from_slice(&26u32.to_le_bytes());
+    tiff.extend_from_slice(&0u32.to_le_bytes());
+    tiff.extend_from_slice(b" -999.5\0");
+    assert_eq!(tiff_gdal_nodata(&tiff), Some(-999.5));
+    assert_eq!(tiff_gdal_nodata(&tiff[..33]), None);
+    tiff[14..18].copy_from_slice(&4u32.to_le_bytes());
+    for (text, value) in [
+        (*b"1e2\0", Some(100.0)),
+        (*b"NaN\0", None),
+        (*b"inf\0", None),
+    ] {
+        tiff[18..22].copy_from_slice(&text);
+        assert_eq!(tiff_gdal_nodata(&tiff), value);
+    }
+}
+
+#[cfg(feature = "netpbm")]
 #[test]
 fn decodes_binary_pgm_through_public_api() {
+    use scientific_image_decoders::decode_netpbm;
+
     let mut encoded = b"P5\n2 1\n255\n".to_vec();
     encoded.extend_from_slice(&[7, 249]);
 
@@ -18,12 +45,23 @@ fn decodes_binary_pgm_through_public_api() {
     );
 }
 
+#[cfg(feature = "pfm")]
 #[test]
 fn decodes_little_endian_pfm_through_public_api() {
+    use scientific_image_decoders::decode_pfm;
+
     let mut encoded = b"Pf\n2 1\n-1.0\n".to_vec();
     encoded.extend_from_slice(&1.5f32.to_le_bytes());
     encoded.extend_from_slice(&(-2.0f32).to_le_bytes());
 
+    let header = scientific_image_decoders::parse_pfm_header(&encoded).expect("header");
+    assert_eq!((header.width, header.height, header.channels), (2, 1, 1));
+    assert_eq!(header.row_bytes, 8);
+    assert_eq!(header.data_offset, encoded.len() - 8);
+    assert!(!header.half && header.scale < 0.0);
+    let half = scientific_image_decoders::parse_pfm_header(b"PH4 5 1 1\n").expect("half header");
+    assert_eq!(half.row_bytes, 40);
+    assert!(half.half && half.scale > 0.0);
     let mut decoded = decode_pfm(&encoded, true).expect("PFM should decode");
     assert_eq!(
         (decoded.width(), decoded.height(), decoded.channels()),
@@ -197,8 +235,8 @@ fn htj2k_colour_codestreams_decode_exactly() {
 
 /// A blank image of 576 tiles is a few bytes a tile, and opens. The same header
 /// over a single tile cannot be true, and takes no memory.
+#[cfg(feature = "jpeg2000")]
 #[test]
-#[cfg(feature = "codec-jpeg2000")]
 fn a_large_jpeg2000_needs_bytes_for_its_tiles() {
     use scientific_image_decoders::{decode_jpeg2000_fast, jpeg2000_layout, Jpeg2000Request};
 
@@ -243,4 +281,74 @@ fn a_large_jpeg2000_needs_bytes_for_its_tiles() {
     let error = decode_jpeg2000_fast(&damaged, Jpeg2000Request::default()).err();
     assert!(error.is_some_and(|e| e.message().contains("may be damaged")));
     assert!(jpeg2000_layout(&damaged).is_err());
+}
+
+#[cfg(feature = "png")]
+#[test]
+fn raw_png_decode_preserves_native_grayscale_samples() {
+    use scientific_image_decoders::{decode_png16_fast, decode_png_samples_fast};
+    for (depth, samples, expected) in [
+        (png::BitDepth::Eight, vec![7, 249], vec![7, 249]),
+        (
+            png::BitDepth::Sixteen,
+            vec![0x01, 0x23, 0xfe, 0xdc],
+            vec![0x0123, 0xfedc],
+        ),
+    ] {
+        let mut encoded = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut encoded, 2, 1);
+            encoder.set_color(png::ColorType::Grayscale);
+            encoder.set_depth(depth);
+            let mut writer = encoder.write_header().expect("PNG header");
+            writer.write_image_data(&samples).expect("PNG samples");
+        }
+
+        let mut decoded = decode_png_samples_fast(&encoded).expect("raw PNG decode");
+        assert_eq!(
+            (decoded.width(), decoded.height(), decoded.channels()),
+            (2, 1, 1)
+        );
+        assert_eq!(
+            decoded.bit_depth(),
+            if depth == png::BitDepth::Eight { 8 } else { 16 }
+        );
+        assert_eq!(decoded.take_data_as_u16(), expected);
+
+        if depth == png::BitDepth::Eight {
+            assert!(decode_png16_fast(&encoded).is_err());
+        }
+    }
+}
+
+/// 1-bit RGB is valid TIFF but the `tiff` crate refuses it. Every layout must
+/// decode to the stored 0/1 samples: red x & 1, green y & 1, blue (x + y) / 2 & 1.
+#[cfg(feature = "tiff")]
+#[test]
+fn one_bit_rgb_tiffs_decode_to_their_stored_samples() {
+    for (layout, bytes) in [
+        ("strips", &include_bytes!("data/rgb_1bit_strips.tif")[..]),
+        ("tiles", &include_bytes!("data/rgb_1bit_tiles.tif")[..]),
+        ("planar", &include_bytes!("data/rgb_1bit_planar.tif")[..]),
+    ] {
+        let mut decoded = scientific_image_decoders::decode_tiff(bytes)
+            .unwrap_or_else(|error| panic!("{layout}: {error}"));
+        assert_eq!(
+            (decoded.width(), decoded.height(), decoded.channels()),
+            (37, 19, 3),
+            "{layout}"
+        );
+        let samples = decoded.take_data_as_u8();
+        assert_eq!(samples.len(), 37 * 19 * 3, "{layout}");
+        for y in 0..19usize {
+            for x in 0..37usize {
+                let at = (y * 37 + x) * 3;
+                assert_eq!(
+                    &samples[at..at + 3],
+                    &[(x & 1) as u8, (y & 1) as u8, (((x + y) >> 1) & 1) as u8],
+                    "{layout} pixel {x},{y}"
+                );
+            }
+        }
+    }
 }

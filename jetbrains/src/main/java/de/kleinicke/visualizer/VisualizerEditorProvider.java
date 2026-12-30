@@ -13,7 +13,8 @@ public final class VisualizerEditorProvider implements FileEditorProvider, DumbA
     static final Key<Boolean> REQUESTED = Key.create("kleinicke.scientificimagevisualizer.requested");
     @Override public boolean accept(@NotNull Project project, @NotNull VirtualFile file) {
         if (file.isDirectory() || !file.isInLocalFileSystem()) return false;
-        return ViewerFormats.kindForName(file.getName()) != null || REQUESTED.isIn(file);
+        return ViewerFormats.kindForName(file.getName()) != null || REQUESTED.isIn(file)
+            || ("dpt".equalsIgnoreCase(file.getExtension()) && file.getFileType() == ScientificImageFileType.INSTANCE);
     }
     @Override public @NotNull FileEditor createEditor(@NotNull Project project, @NotNull VirtualFile file) {
         return new VisualizerEditor(file);

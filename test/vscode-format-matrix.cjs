@@ -75,6 +75,25 @@ exports.run = async () => {
 					await vscode.commands.executeCommand('tiffVisualizer.openImageFromUrl', url);
 					assert.equal(requests, 1, 'a whole-file response must be consumed once');
 				} finally { server.close(); }
+			} else if (/\.(dpt|nrrd|pt|pth|mat)$/i.test(location)) {
+				if (/\.dpt$/i.test(location)) {
+					// OPUS exports plain-text tables with the same suffix as Sintel.
+					const table = vscode.Uri.file(path.join(disguises, 'spectrum.dpt'));
+					const text = '4000.0,0.65\n3999.0,0.62\n';
+					fs.writeFileSync(table.fsPath, text);
+					await vscode.commands.executeCommand('vscode.open', table);
+					const deadline = Date.now() + 5000;
+					const tabs = () => vscode.window.tabGroups.all.flatMap(group => group.tabs).filter(tab =>
+						tab.input?.uri?.toString() === table.toString());
+					while ((!vscode.window.activeTextEditor || tabs().length !== 1) && Date.now() < deadline) { await sleep(20); }
+					assert.equal(tabs().length, 1, 'a spectrum must not leave a second tab');
+					const editor = vscode.window.activeTextEditor;
+					assert.equal(editor?.document.uri.toString(), table.toString(), 'a spectrum must open as text');
+					assert.equal(editor.document.getText(), text);
+					await vscode.commands.executeCommand('vscode.open', uri);
+				} else {
+					await vscode.commands.executeCommand('tiffVisualizer.openImageFile', uri);
+				}
 			} else {
 				await vscode.commands.executeCommand('vscode.openWith', uri, 'tiffVisualizer.previewEditor', { preview: false });
 			}

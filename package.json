@@ -166,7 +166,7 @@
             "filenamePattern": "*.xcf.gz"
           },
           {
-            "filenamePattern": "*.{tif,tiff,tf2,tf8,btf,geotiff,svs,qptiff,scn,stk,lsm,exr,pfm,phm,pf4,npy,npz,nii,mha,mrc,mrcs,ccp4,safetensors,ppm,pgm,pbm,pnm,pam,hdr,rgbe,xyze,tga,icb,vda,rgb,rgba,sgi,bw,jxl,jxr,wdp,hdp,jp2,jpf,jpx,j2k,j2c,jpc,jph,jhc,jls,fits,fit,fts,fz,ftz,dcm,dicom,DCM,DICOM,nc,nc4,cdf,h5,hdf5,czi,nd2,lif,lof,xlef,xlcf,xlif,sdt,ora,kra,krz,psd,pdd,psdt,psb,xcf,afphoto,afdesign,afpub,af}"
+            "filenamePattern": "*.{tif,tiff,tf2,tf8,btf,geotiff,svs,qptiff,scn,stk,lsm,exr,pfm,phm,pf4,dpt,npy,npz,nii,mha,mrc,mrcs,ccp4,safetensors,ppm,pgm,pbm,pnm,pam,hdr,rgbe,xyze,tga,icb,vda,rgb,rgba,sgi,bw,jxl,jxr,wdp,hdp,jp2,jpf,jpx,j2k,j2c,jpc,jph,jhc,jls,fits,fit,fts,fz,ftz,dcm,dicom,DCM,DICOM,nc,nc4,cdf,h5,hdf5,czi,nd2,lif,lof,xlef,xlcf,xlif,sdt,ora,kra,krz,psd,pdd,psdt,psb,xcf,afphoto,afdesign,afpub,af}"
           },
           {
             "filenamePattern": "*.{png,apng,jpeg,jpg,jpe,jfif,jif,jps,mpo,thm,bmp,dib,ico,cur,webp,avif,heic,heif,hif,dng,cr2,cr3,nef,nrw,arw,srf,sr2,raf,rw2,rwl,orf,ori,pef,srw,3fr,fff,iiq,mrw,erf,dcr,kdc,mef,mos}"
@@ -193,6 +193,11 @@
       {
         "command": "tiffVisualizer.clearDownloadedImages",
         "title": "Clear Downloaded Images…",
+        "category": "Scientific Image Visualizer"
+      },
+      {
+        "command": "tiffVisualizer.openImageFile",
+        "title": "Open as Image",
         "category": "Scientific Image Visualizer"
       },
       {
@@ -444,9 +449,14 @@
     "menus": {
       "visualizer.submenu": [
         {
+          "command": "tiffVisualizer.openImageFile",
+          "when": "!explorerResourceIsFolder && resourceExtname =~ /^\\.(dpt|nrrd|pt|pth|mat)$/i",
+          "group": "1_image@0"
+        },
+        {
           "command": "tiffVisualizer.browseAndAddToCollection",
           "title": "Add Image to Visualizer Collection",
-          "when": "resourceFilename =~ /\\.(tif|tiff|tf2|tf8|btf|geotiff|svs|qptiff|scn|stk|lsm|exr|pfm|phm|pf4|ppm|pgm|pbm|pnm|pam|png|apng|jpg|jpeg|jpe|jfif|jif|jps|mpo|thm|npy|npz|nii|nrrd|mha|mrc|mrcs|ccp4|safetensors|pt|pth|mat|raw|hdr|rgbe|xyze|rgb|rgba|sgi|bw|tga|icb|vda|webp|avif|bmp|dib|ico|cur|heic|heif|hif|dng|cr2|cr3|nef|nrw|arw|srf|sr2|raf|rw2|rwl|orf|ori|pef|srw|3fr|fff|iiq|mrw|erf|dcr|kdc|mef|mos|jxl|jxr|wdp|hdp|jp2|jpf|jpx|j2k|j2c|jpc|jph|jhc|jls|fits|fit|fts|fz|ftz|dcm|dicom|nc|nc4|cdf|h5|hdf5|czi|nd2|lif|lof|xlef|xlcf|xlif|sdt|ora|kra|krz|psd|pdd|psdt|psb|xcf|afphoto|afdesign|afpub|af|(nii|fits?|fts|tiff?|exr|pfm|p[pgba]m|npy|nc|dcm|mrc|xcf)\\.gz)$/i && tiffVisualizer.activeMode != 'layers'",
+          "when": "resourceFilename =~ /\\.(tif|tiff|tf2|tf8|btf|geotiff|svs|qptiff|scn|stk|lsm|exr|pfm|phm|pf4|dpt|ppm|pgm|pbm|pnm|pam|png|apng|jpg|jpeg|jpe|jfif|jif|jps|mpo|thm|npy|npz|nii|nrrd|mha|mrc|mrcs|ccp4|safetensors|pt|pth|mat|raw|hdr|rgbe|xyze|rgb|rgba|sgi|bw|tga|icb|vda|webp|avif|bmp|dib|ico|cur|heic|heif|hif|dng|cr2|cr3|nef|nrw|arw|srf|sr2|raf|rw2|rwl|orf|ori|pef|srw|3fr|fff|iiq|mrw|erf|dcr|kdc|mef|mos|jxl|jxr|wdp|hdp|jp2|jpf|jpx|j2k|j2c|jpc|jph|jhc|jls|fits|fit|fts|fz|ftz|dcm|dicom|nc|nc4|cdf|h5|hdf5|czi|nd2|lif|lof|xlef|xlcf|xlif|sdt|ora|kra|krz|psd|pdd|psdt|psb|xcf|afphoto|afdesign|afpub|af|(nii|fits?|fts|tiff?|exr|pfm|p[pgba]m|npy|nc|dcm|mrc|xcf)\\.gz)$/i && tiffVisualizer.activeMode != 'layers'",
           "group": "1_image@1"
         },
         {
@@ -458,7 +468,7 @@
         {
           "command": "tiffVisualizer.addLayer",
           "title": "Add Image as Layer",
-          "when": "resourceFilename =~ /\\.(tif|tiff|tf2|tf8|btf|geotiff|svs|qptiff|scn|stk|lsm|exr|pfm|phm|pf4|ppm|pgm|pbm|pnm|pam|png|apng|jpg|jpeg|jpe|jfif|jif|jps|mpo|thm|npy|npz|nii|nrrd|mha|mrc|mrcs|ccp4|safetensors|pt|pth|mat|raw|hdr|rgbe|xyze|rgb|rgba|sgi|bw|tga|icb|vda|webp|avif|bmp|dib|ico|cur|heic|heif|hif|dng|cr2|cr3|nef|nrw|arw|srf|sr2|raf|rw2|rwl|orf|ori|pef|srw|3fr|fff|iiq|mrw|erf|dcr|kdc|mef|mos|jxl|jxr|wdp|hdp|jp2|jpf|jpx|j2k|j2c|jpc|jph|jhc|jls|fits|fit|fts|fz|ftz|dcm|dicom|nc|nc4|cdf|h5|hdf5|czi|nd2|lif|lof|xlef|xlcf|xlif|sdt|ora|kra|krz|psd|pdd|psdt|psb|xcf|afphoto|afdesign|afpub|af|(nii|fits?|fts|tiff?|exr|pfm|p[pgba]m|npy|nc|dcm|mrc|xcf)\\.gz)$/i && tiffVisualizer.hasActivePreview && tiffVisualizer.activeMode == 'layers'",
+          "when": "resourceFilename =~ /\\.(tif|tiff|tf2|tf8|btf|geotiff|svs|qptiff|scn|stk|lsm|exr|pfm|phm|pf4|dpt|ppm|pgm|pbm|pnm|pam|png|apng|jpg|jpeg|jpe|jfif|jif|jps|mpo|thm|npy|npz|nii|nrrd|mha|mrc|mrcs|ccp4|safetensors|pt|pth|mat|raw|hdr|rgbe|xyze|rgb|rgba|sgi|bw|tga|icb|vda|webp|avif|bmp|dib|ico|cur|heic|heif|hif|dng|cr2|cr3|nef|nrw|arw|srf|sr2|raf|rw2|rwl|orf|ori|pef|srw|3fr|fff|iiq|mrw|erf|dcr|kdc|mef|mos|jxl|jxr|wdp|hdp|jp2|jpf|jpx|j2k|j2c|jpc|jph|jhc|jls|fits|fit|fts|fz|ftz|dcm|dicom|nc|nc4|cdf|h5|hdf5|czi|nd2|lif|lof|xlef|xlcf|xlif|sdt|ora|kra|krz|psd|pdd|psdt|psb|xcf|afphoto|afdesign|afpub|af|(nii|fits?|fts|tiff?|exr|pfm|p[pgba]m|npy|nc|dcm|mrc|xcf)\\.gz)$/i && tiffVisualizer.hasActivePreview && tiffVisualizer.activeMode == 'layers'",
           "group": "1_image@3"
         },
         {
@@ -752,9 +762,9 @@
     "build:wasm:all": "npm run build:wasm && npm run build:wasm:codecs && npm run build:wasm:jxl && npm run build:wasm:raw",
     "build:wasm:transcripts": "RUSTFLAGS=\"-C target-feature=+simd128\" CC_wasm32_unknown_unknown=\"${CC_wasm32_unknown_unknown:-$PWD/scripts/zig-cc-wasm32.sh}\" AR_wasm32_unknown_unknown=\"${AR_wasm32_unknown_unknown:-ar}\" cargo build --release --target wasm32-unknown-unknown -p transcripts-wasm --no-default-features --features c-zstd && mkdir -p media/wasm && cp target/wasm32-unknown-unknown/release/transcripts_wasm.wasm media/wasm/transcripts-wasm.wasm && node scripts/strip-wasm-names.mjs media/wasm/transcripts-wasm.wasm",
     "build:wasm:transcripts:portable": "RUSTFLAGS=\"-C target-feature=+simd128\" cargo build --release --target wasm32-unknown-unknown -p transcripts-wasm && mkdir -p media/wasm && cp target/wasm32-unknown-unknown/release/transcripts_wasm.wasm media/wasm/transcripts-wasm.wasm && node scripts/strip-wasm-names.mjs media/wasm/transcripts-wasm.wasm",
-    "compile": "npm run clean && node scripts/wasm-build-record.mjs --build && node ./esbuild.js",
-    "compile:quick": "npm run clean && node ./esbuild.js",
-    "watch": "npm run clean && node ./esbuild.js --watch",
+    "compile": "node scripts/wasm-build-record.mjs --build && node ./esbuild.js --clean",
+    "compile:quick": "node ./esbuild.js --clean",
+    "watch": "node ./esbuild.js --clean --watch",
     "web:build": "node scripts/build-web.mjs",
     "web:dev": "npm run web:build && node scripts/serve-web.mjs",
     "test:extension-web": "node test/extension-web-test.js",

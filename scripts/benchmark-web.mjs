@@ -50,7 +50,12 @@ try {
           start = undefined;
           const elapsed = () => Math.round(performance.now() - begin);
           const logged = elapsed();
-          const canvas = document.querySelector('body > canvas:not(.measure-overlay), canvas.pyramid-base');
+          // A JPEG or opaque 8-bit PNG can stay in its native image element.
+          // Don't force a readback or include the measurement overlay.
+          const element = document.querySelector('body > img.scale-to-fit, body > canvas:not(.measure-overlay), canvas.pyramid-base');
+          const canvas = element instanceof HTMLCanvasElement ? element : null;
+          const nativeImage = element instanceof HTMLImageElement && element.complete && element.naturalWidth > 0
+            ? [element.naturalWidth, element.naturalHeight] : null;
           const gl = canvas?.getContext('webgl2');
           const fence = gl?.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
           if (fence) gl.flush();
@@ -67,7 +72,7 @@ try {
             }
             if (fence) gl.deleteSync(fence);
             requestAnimationFrame(() => {
-              window.run = { line, logged, frame: elapsed(), canvas: canvas ? [canvas.width, canvas.height] : null, gpu: !!fence };
+              window.run = { line, logged, frame: elapsed(), canvas: canvas ? [canvas.width, canvas.height] : null, nativeImage, gpu: !!fence };
             });
           }
           ready();
@@ -90,7 +95,7 @@ try {
         await page.waitForFunction(() => !!window.run, null, { timeout: 60000 });
         const run = await page.evaluate(() => window.run);
         if (run.error) throw new Error(run.error + ' for ' + file);
-        if (!run.canvas) throw new Error('No image canvas for ' + file);
+        if (!run.canvas && !run.nativeImage) throw new Error('No displayed image for ' + file);
         for (const key of ['modules', 'read', 'decode', 'render', 'total', 'visible']) {
           const value = run.line.match(new RegExp(key + ' ([0-9.]+)ms'));
           run[key] = value ? Number(value[1]) : null;

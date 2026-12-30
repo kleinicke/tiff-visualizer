@@ -16,6 +16,12 @@ Open With… → Configure default editor → Scientific Image Visualizer**. Thi
 also updates associations saved under the former `tiffVisualizer.previewEditor.option`
 identifier.
 
+Open a Sintel depth map (`.dpt`) directly. On disk, the viewer checks the header
+and length first so that a spectroscopy table still opens as text. If another
+editor opens the depth map, right-click it in Explorer and choose
+**Visualizer → Open as Image**. Use that command for NRRD, MATLAB and PyTorch
+files too.
+
 ## Opening an image from a URL
 
 **Scientific Image Visualizer: Open Image from URL…** takes an `https://`

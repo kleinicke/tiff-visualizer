@@ -2,7 +2,7 @@
 
 Rust-based image decoding and GPU accelerated rendering for high-bit-depth, floating-point, scientific, and standard image files inside Visual Studio Code.
 
-Supports TIFF/OME-TIFF (including embedded multi-file filesets), EXR, NPY/NPZ, NIfTI-1/2, NRRD, MetaImage, MRC, PNG, JPEG, WebP, AVIF, HDR, JXL, JPEG XR, JPEG 2000, SGI RGB, TGA, BMP, ICO, PPM, PFM, PBM, PGM, PAM, FITS (including fpack .fz and .fits.gz), DICOM, NetCDF (classic and NetCDF-4), HDF5, Zeiss CZI, Nikon ND2, Leica LIF/LOF, Becker & Hickl SDT, MATLAB, safetensors, PyTorch and Zarr. HEIC photos open where the computer or browser provides a decoder.
+Supports TIFF/OME-TIFF (including embedded multi-file filesets), EXR, NPY/NPZ, NIfTI-1/2, NRRD, MetaImage, MRC, PNG, JPEG, WebP, AVIF, HDR, JXL, JPEG XR, JPEG 2000, SGI RGB, TGA, BMP, ICO, PPM, PFM, Sintel DPT, PBM, PGM, PAM, FITS (including fpack .fz and .fits.gz), DICOM, NetCDF (classic and NetCDF-4), HDF5, Zeiss CZI, Nikon ND2, Leica LIF/LOF, Becker & Hickl SDT, MATLAB, safetensors, PyTorch and Zarr. HEIC photos open where the computer or browser provides a decoder.
 Layered creative documents
 are previewed from OpenRaster, Krita, Photoshop PSD/PSB, GIMP XCF, and Affinity files.
 
@@ -20,6 +20,7 @@ The viewer supports 8-bit and 16-bit integer images as well as 16-bit and 32-bit
 | FITS / DICOM / NetCDF / HDF5 / CZI / ND2 / LIF / SDT       |   Yes |     Yes |      No |     Yes | Numeric and tile-compressed HDUs, DICOM series/frames, classic and NetCDF-4 variables, microscopy stacks, and FLIM/TCSPC histograms                                                                                                                           |
 | HDR                                                        |    No |      No |      No |     Yes | Radiance RGBE, decoded to float32                                                                                                                                                                                                   |
 | PFM / PHM / PF4                                            |    No |      No |     Yes |     Yes | Portable Float Map                                                                                                                                                                                                                  |
+| Sintel DPT                                                 |    No |      No |      No |     Yes | Single-channel depth in metres                                                                                                                                                                                                      |
 | PPM / PGM / PBM / PNM / PAM                                |   Yes |     Yes |      No |      No | PBM is 1-bit, shown as 8-bit; PAM greyscale or RGB, with or without alpha                                                                                                                                                           |
 | PNG                                                        |   Yes |     Yes |      No |      No | Palette PNGs become 8-bit RGB, or RGBA with a `tRNS` chunk                                                                                                                                                                          |
 | SGI RGB (`.rgb`, `.rgba`, `.sgi`, `.bw`)                   |   Yes |     Yes |      No |      No | Uncompressed and RLE; grayscale and RGB with optional alpha                                                                                                                                                                         |
@@ -74,6 +75,7 @@ Extensionless DICOM studies can be opened with **Scientific Image Visualizer: Op
 ## How to Use
 
 Open a supported image file in VS Code and choose **Scientific Image Visualizer** if VS Code asks which editor to use.
+Sintel depth maps (`.dpt`) open directly. For NRRD, MATLAB and PyTorch, or if another editor opens a depth map, right-click the file in Explorer and choose **Visualizer → Open as Image**.
 
 Use the status bar or right-click menu to change normalization, gamma, brightness, histogram visibility, mask filters, and export options.
 

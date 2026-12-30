@@ -100,7 +100,10 @@ export function clearOfOverlay(node: HTMLElement, options: Options) {
       const cover = overlay.getBoundingClientRect();
       if (crosses(cover, panel) && cover.top < naturalTop + panel.height && cover.bottom > naturalTop) {
         top = `${Math.round(cover.bottom + GAP)}px`;
-        limit = Math.max(MIN_HEIGHT, Math.round(innerHeight - cover.bottom - GAP - MARGIN));
+        // Moving the panel replaces its CSS max-height. Reserve the host's
+        // fixed status strip here too so the last row can scroll into view.
+        const inset = parseFloat(getComputedStyle(node).getPropertyValue('--viewer-bottom-inset')) || 0;
+        limit = Math.max(MIN_HEIGHT, Math.round(innerHeight - cover.bottom - GAP - MARGIN - inset));
       }
     }
 

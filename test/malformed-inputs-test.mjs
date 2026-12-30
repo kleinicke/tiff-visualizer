@@ -305,7 +305,8 @@ const DECODERS = {
   jxl: (w, d) => attempt(() => w.decode_jxl_plane(d, "{}")),
 };
 /** Read by the page's own parsers or the browser, or no image at all. */
-const NOT_DECODED_HERE = new Set(["xlef", "xlcf", "xlif", "webp", "avif", "ico", "ora", "kra", "bin", "txt", "md", "json", ""]);
+// The page reads Sintel depth in place, covered by fast-raw-decoders-test.mjs.
+const NOT_DECODED_HERE = new Set(["dpt", "xlef", "xlcf", "xlif", "webp", "avif", "ico", "ora", "kra", "bin", "txt", "md", "json", ""]);
 /** Fixtures of files that are refused on purpose: only a header, no picture in them, or an unsupported version. */
 const REFUSED = new Set(["report.dcm", "document.dcm", "table-only.fits", "text-only.h5", "huge_20000.jxl", "huge_60000.jxl", "before-1.6.pt"]);
 /** Extensions only the heavy-codec and JPEG XL modules read; TIFF and DICOM files are given to both. */

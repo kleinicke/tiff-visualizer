@@ -12,6 +12,8 @@
  * switch reads nothing; anything else drops them.
  */
 
+import { releaseBuffer } from './release-buffer.js';
+
 type HostChannel = { postMessage: (message: unknown) => unknown };
 type Offer = { uri: string; token: string; size: number; mtime: number };
 
@@ -84,12 +86,19 @@ export function startPrefetch(): void {
 export function takePushedSource(uri: string, signal?: AbortSignal): Promise<ArrayBuffer> | null {
 	if (!channel) { return null; }
 	if (claimed?.bytes && claimed.offer.uri === uri) {
-		const entry = claimed;
+		const { bytes, cancel } = claimed;
 		claimed = null;
 		// Still arriving: a newer switch must be able to stop it, or it would
 		// stall, ask again and replace that switch's push.
-		cancelActive = entry.cancel;
-		return entry.bytes;
+		cancelActive = cancel;
+		// The prefetch started before this switch had an abort signal.
+		if (signal?.aborted) {
+			cancel?.();
+			return Promise.reject(new DOMException('Load superseded', 'AbortError'));
+		}
+		if (!signal || !cancel) { return bytes; }
+		signal.addEventListener('abort', cancel, { once: true });
+		return bytes.finally(() => signal.removeEventListener('abort', cancel));
 	}
 	if (!offered || offered.uri !== uri) { return null; }
 	const offer = offered;
@@ -143,15 +152,21 @@ function receive(
 			if (chunk.error) { finish(new Error(String(chunk.error))); return; }
 			// A chunk of a push this request has since replaced.
 			if (chunk.offset !== received) { return; }
-			if (received + chunk.bytes.byteLength > size) { finish(new Error('Pushed image source is larger than announced')); return; }
-			if (!bytes && chunk.bytes.byteLength === size && chunk.bytes.byteOffset === 0
+			if (!(chunk.bytes instanceof Uint8Array) || !chunk.bytes.byteLength) {
+				finish(new Error('Invalid source chunk'));
+				return;
+			}
+			const count = chunk.bytes.byteLength;
+			if (received + count > size) { finish(new Error('Pushed image source is larger than announced')); return; }
+			if (!bytes && count === size && chunk.bytes.byteOffset === 0
 				&& chunk.bytes.buffer.byteLength === size) {
 				bytes = chunk.bytes;
 			} else {
 				bytes ??= new Uint8Array(size);
 				bytes.set(chunk.bytes, received);
+				releaseBuffer(chunk.bytes);
 			}
-			received += chunk.bytes.byteLength;
+			received += count;
 			if (received === size) { finish(null); return; }
 			retries = 0;
 			clearTimeout(idle);
@@ -228,7 +243,7 @@ export function pushSourceRange(
 			if (chunk?.type !== 'sourceRangeChunk' || chunk.token !== token || chunk.id !== id) { return; }
 			if (chunk.error) { finish(new Error(String(chunk.error))); return; }
 			const bytes = chunk.bytes;
-			if (!(bytes instanceof Uint8Array) || chunk.offset !== at || at + bytes.byteLength > offset + length) {
+			if (!(bytes instanceof Uint8Array) || !bytes.byteLength || chunk.offset !== at || at + bytes.byteLength > offset + length) {
 				fail('Pushed source range out of order');
 				return;
 			}

@@ -21,6 +21,7 @@ export const MIN_PARALLEL_TIFF_PIXELS = 2_000_000;
 
 /** TIFF compression tag for LZMA (Adobe extension). */
 export const TIFF_COMPRESSION_LZMA = 34925;
+export const TIFF_COMPRESSION_PACKBITS = 32773;
 
 /**
  * LZMA is expensive enough that even two independently compressed strips can
@@ -62,14 +63,21 @@ export function parallelTiffWorkerCount(plan: any, maximum = MAX_PARALLEL_TIFF_W
  * Keeping this in one module prevents the bootstrap worker from preempting a
  * file that the webview would otherwise decode in parallel.
  */
-export function shouldUseParallelTiffPlan(plan: any, encodedBytes = Infinity): boolean {
+export function shouldUseParallelTiffPlan(plan: any, encodedBytes = Infinity, streaming = false): boolean {
 	const units = Number(plan?.strip_count || 0);
 	const width = Number(plan?.width || 0);
 	const height = Number(plan?.height || 0);
-	// PackBits expands literals and runs directly into the destination.
-	// Keep whole images on one worker. Bounded previews and detail use
-	// their separate block paths and never allocate the full raster.
-	if (plan?.compression === 32773) { return false; }
+	// PackBits is cheap once the file is in memory. An incoming large raster
+	// can hide the work behind the read, provided there are enough independent
+	// bands. The same split lost time at 32 MiB and broke even at 64 MiB.
+	if (plan?.compression === TIFF_COMPRESSION_PACKBITS) {
+		const scalarFloat = plan.channels === 1 && plan.sample_format === 3 && plan.bits_per_sample === 32;
+		const rgb16 = plan.channels === 3 && plan.sample_format === 1 && plan.bits_per_sample === 16
+			&& plan.photometric_interpretation === 2;
+		return streaming && (scalarFloat || rgb16) && plan.orientation === 1 && plan.planar_configuration === 1
+			&& plan.predictor === 1 && units >= MIN_PARALLEL_TIFF_STRIPS && width > 0 && height > 0
+			&& decodedByteEstimate(plan) >= 80 * 1024 * 1024 && encodedBytes >= 32 * 1024 * 1024;
+	}
 	// Raw unsigned 8/16-bit strips are memory copies, not CPU-bound decode.
 	// In the warm Node candidate benchmark on the same 4032x3024 RGB8 file, a
 	// pool was 33ms versus 8ms for the whole-image worker. Float32 is deliberately

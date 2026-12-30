@@ -17,6 +17,8 @@ import { decodeCodedJpegWithWasm, decodeJpegSamplesWithWasm, decodePng16Into, de
 import { exifOrientation, orientSamples } from './exif-orientation.js';
 import { hdrEncoding, hdrLight, nitsReader, type HdrEncoding, type LightPixels } from './light-view.js';
 import { shownWith, type ViewSwitch } from './view-switches.js';
+import { fetchSource, selectedFile } from './selected-file.js';
+import { pngNeedsWorker } from './png-header.js';
 import { PaletteIndex } from './palette-index.js';
 import { decodeStraightAlpha } from './straight-alpha-decode.js';
 import { JPEG_HEAD_BYTES, jpegProcess, readResourceHead, type JpegProcess } from './jpeg-process.js';
@@ -145,10 +147,15 @@ function lightPixels({ light, width, height, hasAlpha }: RawImageData): Omit<Raw
 }
 
 /** The picture as the browser decodes it, or null when it cannot. */
-async function browserImage(src: string): Promise<HTMLImageElement | null> {
+async function browserImage(src: string, signal?: AbortSignal): Promise<HTMLImageElement | null> {
     const image = new Image();
-    image.src = src;
-    try { await image.decode(); } catch { return null; }
+    // A native image request cannot carry the IDE revision header.
+    const url = selectedFile(src)?.tag ? URL.createObjectURL(await (await fetchSource(src, signal)).blob()) : null;
+    try {
+        image.src = url ?? src;
+        await image.decode();
+    } catch { return null; }
+    finally { if (url) URL.revokeObjectURL(url); }
     return image;
 }
 
@@ -364,12 +371,17 @@ export class PngProcessor {
         // A JPEG the browser cannot draw must report its own error: falling
         // back to the native path below would show the same empty canvas.
         let nonNativeJpeg = false;
+        let receivedSource = false;
         try {
             // Invalidate stats cache for new image
             this._cachedStats = undefined;
             this._cachedStatsRgb24Mode = false;
 
+            // The browser and IDE have already probed the selected file. Boot
+            // during the read and join the same worker below if still needed.
+            if (pngNeedsWorker(selectedFile(src)?.header)) { void this.decodeWorker?.start(); }
             const arrayBuffer = await DecodeWorkerClient.fetchArrayBuffer(src, loadSignal, 'png');
+            receivedSource = true;
             loadSignal?.throwIfAborted();
             // The standalone host uses extensionless blob URLs. Identify JPEG
             // from the resident bytes and reuse them for embedded metadata.
@@ -494,7 +506,7 @@ export class PngProcessor {
                 if (image?.width === width && image.height === height) { this._lastRaw.converted = { image }; }
             }
             else if (hdr && !png.incomplete && !animated) {
-                const image = await browserImage(src);
+                const image = await browserImage(src, loadSignal);
                 loadSignal?.throwIfAborted();
                 if (image?.naturalWidth === width && image.naturalHeight === height) { this._lastRaw.converted = { image }; }
             }
@@ -524,8 +536,13 @@ export class PngProcessor {
             // The browser decodes PNG to 8 bits and stops at the same missing
             // bytes, so it cannot rescue a truncated file; report why instead.
             if ((error as Error)?.name === 'AbortError' || /unexpected end of file/i.test(String((error as Error)?.message)) || nonNativeJpeg) throw error;
+            // A failed IDE read cannot be retried through an unversioned
+            // image URL. A decoder failure can still use the same revision.
+            const versioned = !!selectedFile(src)?.tag;
+            if (versioned && !receivedSource) { throw error; }
             console.error('PNG processing failed, falling back to browser Image API:', error);
-            return this._processWithNativeAPI(src);
+            return this._processWithNativeAPI(src, versioned
+                ? { encodedBytes: await DecodeWorkerClient.fetchArrayBuffer(src, loadSignal, 'png') } : undefined);
         }
     }
 

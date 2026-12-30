@@ -14,9 +14,10 @@ import { ColorPickerModeStatusBarEntry } from './colorPickerModeStatusBarEntry';
 import { ImageSettingsManager } from './imageSettings';
 import { AppStateManager } from './appStateManager';
 import { ImagePreview } from './imagePreview';
-import type { IImagePreview, IImagePreviewManager, IViewerCommandTarget, IViewerRegistry } from './types';
+import type { IImagePreview, IImagePreviewManager, IViewerCommandTarget, IViewerRegistry, ResourceProbe } from './types';
 import { getOutputChannel } from '../extension';
 import { readLocalPrefix } from './source-push';
+import { dptLayout } from '../../media/modules/sintel-depth';
 import { contentFormatMismatch } from '../util/contentFormat';
 import { IMAGE_HEADER_PROBE_BYTES } from '../util/imageFormatSniffer';
 import { readRememberedLayouts, type RememberedLayout } from '../../shared/raw-layout';
@@ -129,20 +130,24 @@ export class ImagePreviewManager implements vscode.CustomReadonlyEditorProvider,
 	 * Look at the first bytes of a local file and, when they are another format
 	 * than its name says, set its format hint. A hint a command gave stays.
 	 */
-	public async identifyResource(uri: vscode.Uri): Promise<void> {
+	public async identifyResource(uri: vscode.Uri): Promise<ResourceProbe> {
 		const key = uri.toString();
-		if (this._resourceFormatHints.has(key) && !this._contentFormatHints.has(key)) { return; }
+		const hasCommandHint = () => this._resourceFormatHints.has(key) && !this._contentFormatHints.has(key);
+		const probe: ResourceProbe = {};
 		let mismatch: ReturnType<typeof contentFormatMismatch> = null;
 		try {
+			const stat = await vscode.workspace.fs.stat(uri);
 			// The only folders that open are Zarr ones, also in a restored window.
-			if ((await vscode.workspace.fs.stat(uri)).type & vscode.FileType.Directory) {
-				this._resourceFormatHints.set(key, 'zarr');
-				return;
+			if (stat.type & vscode.FileType.Directory) {
+				if (!hasCommandHint()) { this._resourceFormatHints.set(key, 'zarr'); }
+				return probe;
 			}
-			const prefix = await readLocalPrefix(uri, IMAGE_HEADER_PROBE_BYTES);
-			mismatch = prefix ? contentFormatMismatch(uri.path, prefix) : null;
+			probe.stat = stat;
+			if (hasCommandHint()) { return probe; }
+			probe.prefix = await readLocalPrefix(uri, IMAGE_HEADER_PROBE_BYTES);
+			mismatch = probe.prefix ? contentFormatMismatch(uri.path, probe.prefix) : null;
 		} catch { /* the ordinary open reports an unreadable file */ }
-		if (this._resourceFormatHints.has(key) && !this._contentFormatHints.has(key)) { return; }
+		if (hasCommandHint()) { return probe; }
 		if (mismatch) {
 			if (this._resourceFormatHints.get(key) !== mismatch.hint) {
 				getOutputChannel().appendLine(`[Format] ${Utils.basename(uri)} contains ${mismatch.label} data; opening it as such`);
@@ -152,6 +157,7 @@ export class ImagePreviewManager implements vscode.CustomReadonlyEditorProvider,
 		} else if (this._contentFormatHints.delete(key)) {
 			this._resourceFormatHints.delete(key);
 		}
+		return probe;
 	}
 
 	public getResourceFormatHint(uri: vscode.Uri): string | undefined {
@@ -293,11 +299,37 @@ export class ImagePreviewManager implements vscode.CustomReadonlyEditorProvider,
 	public async resolveCustomEditor(
 		document: vscode.CustomDocument,
 		webviewEditor: vscode.WebviewPanel,
+		token: vscode.CancellationToken,
 	): Promise<void> {
-		// Capture timestamp immediately when file is opened
 		const openTimestamp = Date.now();
+		let probe: ResourceProbe | undefined;
+		const { uri } = document;
+		if (/\.dpt$/i.test(uri.path)) {
+			// VS Code picks editors by filename. The same suffix is used for
+			// Sintel depth, spectroscopy tables and presentation templates.
+			probe = await this.identifyResource(uri);
+			if (token.isCancellationRequested) { return; }
+			if (probe.prefix && probe.stat && !this.getResourceFormatHint(uri)) {
+				try { dptLayout(probe.prefix, probe.stat.size); }
+				catch {
+					await this.openInStandardEditor(uri, webviewEditor);
+					return;
+				}
+			}
+		}
 
-		this.createPreview(ImagePreview, this.extensionRoot, document, webviewEditor, openTimestamp);
+		this.createPreview(ImagePreview, this.extensionRoot, document, webviewEditor, openTimestamp, 'editor', probe);
+	}
+
+	private async openInStandardEditor(uri: vscode.Uri, panel: vscode.WebviewPanel): Promise<void> {
+		const group = vscode.window.tabGroups.all.find(g => g.viewColumn === panel.viewColumn);
+		const tab = group?.tabs.find(t => t.input instanceof vscode.TabInputCustom &&
+			t.input.viewType === ImagePreviewManager.viewType && t.input.uri.toString() === uri.toString());
+		await vscode.commands.executeCommand('vscode.openWith', uri, 'default', {
+			viewColumn: panel.viewColumn, preserveFocus: !panel.active, preview: tab?.isPreview,
+		});
+		// A pinned tab stays open alongside the replacement unless disposed.
+		panel.dispose();
 	}
 
 	public createPreview(
@@ -306,9 +338,10 @@ export class ImagePreviewManager implements vscode.CustomReadonlyEditorProvider,
 		document: vscode.CustomDocument,
 		webviewEditor: vscode.WebviewPanel,
 		openTimestamp?: number,
-		surfaceMode: 'editor' | 'layers' = 'editor'
+		surfaceMode: 'editor' | 'layers' = 'editor',
+		initialProbe?: ResourceProbe,
 	): any {
-		const preview = new PreviewClass(extensionRoot, document.uri, webviewEditor, this.sizeStatusBarEntry, this.binarySizeStatusBarEntry, this.zoomStatusBarEntry, this.normalizationStatusBarEntry, this.gammaStatusBarEntry, this.brightnessStatusBarEntry, this.layersStatusBarEntry, this.histogramStatusBarEntry, this.colorPickerModeStatusBarEntry, this, openTimestamp, surfaceMode, this.extensionVersion);
+		const preview = new PreviewClass(extensionRoot, document.uri, webviewEditor, this.sizeStatusBarEntry, this.binarySizeStatusBarEntry, this.zoomStatusBarEntry, this.normalizationStatusBarEntry, this.gammaStatusBarEntry, this.brightnessStatusBarEntry, this.layersStatusBarEntry, this.histogramStatusBarEntry, this.colorPickerModeStatusBarEntry, this, openTimestamp, surfaceMode, this.extensionVersion, initialProbe);
 		this._previews.add(preview);
 		this.setActivePreview(preview);
 

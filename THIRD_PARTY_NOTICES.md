@@ -169,13 +169,13 @@ SERVICES PROVIDED HEREUNDER.
 
 ---
 
-## lzma-rs (Rust crate)
+## lzma-rust2 (Rust crate)
 
 Pure-Rust xz/LZMA decoder for LZMA-compressed TIFF strips and tiles
 (compression 34925).
 
-- **Homepage**: https://github.com/gendx/lzma-rs
-- **License**: MIT
+- **Homepage**: https://github.com/hasenbanck/lzma-rust2
+- **License**: Apache-2.0
 
 ---
 

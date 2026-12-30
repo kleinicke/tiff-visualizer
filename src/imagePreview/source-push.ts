@@ -4,8 +4,9 @@ import * as vscode from 'vscode';
  * Local image bytes reach the webview faster when the extension host reads
  * them and posts them in chunks than when the webview fetches its resource
  * URI (~1 GB/s against ~520 MB/s; 100 MB NPY, PFM and FITS open 100-150 ms
- * sooner). The host pushes a page's first source right after writing its
- * HTML; the page's inbox (shared/viewer-inbox.ts) keeps chunks that arrive
+ * sooner). The host usually pushes right after writing the HTML. A page
+ * showing a native PNG requests its exact samples after first paint.
+ * The page's inbox (shared/viewer-inbox.ts) keeps chunks that arrive
  * before the bootstrap listens. The bootstrap assembles the chunks into one
  * buffer of the announced size, requests by its page token from the first
  * missing byte if they stop arriving, and falls back to fetching the
@@ -42,21 +43,30 @@ export async function readLocalPrefix(resource: vscode.Uri, length: number): Pro
 	return withLocalFile(resource, read => read(0, length));
 }
 
-/** Opens a local file for reads of a few of its bytes; undefined for any other resource. */
+/** Probe a local file, opening it only if the identification prefix does
+ * not contain all requested ranges. Never use a prefix from a prior open. */
 export async function withLocalFile<T>(
 	resource: vscode.Uri,
 	use: (read: (offset: number, length: number) => Promise<Uint8Array>) => Promise<T>,
+	prefix?: Uint8Array,
 ): Promise<T | undefined> {
 	const fs = nodeFs();
 	if (!fs || resource.scheme !== 'file') { return; }
-	const file = await fs.promises.open(resource.fsPath, 'r');
+	let opening: Promise<import('fs/promises').FileHandle> | undefined;
 	try {
 		return await use(async (offset, length) => {
+			if (prefix && offset >= 0 && offset + length <= prefix.length) {
+				return prefix.subarray(offset, offset + length);
+			}
+			const file = await (opening ??= fs.promises.open(resource.fsPath, 'r'));
 			const bytes = new Uint8Array(length);
 			const { bytesRead } = await file.read(bytes, 0, length, offset);
 			return bytes.subarray(0, bytesRead);
 		});
-	} finally { await file.close(); }
+	} finally {
+		// The read already propagated any open failure.
+		await opening?.then(file => file.close(), () => {});
+	}
 }
 
 /** The last `length` bytes of a local file, or undefined for one that is shorter or not local. */
@@ -89,16 +99,28 @@ export async function pushSource(
 	// Smaller messages let these decoders and the UI start sooner. Keep
 	// message counts bounded on larger files. EXR regressed with this split.
 	const smallChunks = size >= 24 * MIB && size <= 128 * MIB
-		&& /\.(?:tiff?|tf2|tf8|btf|geotiff|svs|qptiff|scn|stk|lsm|npy|pfm|tga)$/i.test(resource.fsPath);
-	const chunkBytes = smallChunks ? MIB / 2 : size >= 96 * MIB ? 2 * MIB : 8 * MIB;
+		&& /\.(?:tiff?|tf2|tf8|btf|geotiff|svs|qptiff|scn|stk|lsm|npy|pfm|dpt|tga)$/i.test(resource.fsPath);
+	const png = size >= 8 * MIB && size <= 128 * MIB && /\.a?png$/i.test(resource.fsPath);
+	const chunkBytes = png ? MIB : smallChunks ? MIB / 2 : size >= 96 * MIB ? 2 * MIB : 8 * MIB;
 	let offset = start;
+	let failed = false;
+	// A refused or rejected post would otherwise cost the page its
+	// five-second stall timeout. Only the first failure is current.
+	const report = async (reason: unknown, at: number) => {
+		if (failed || !isCurrent()) { return; }
+		failed = true;
+		const error = (reason instanceof Error ? reason.message : String(reason)) || 'source transfer failed';
+		try {
+			await webview.postMessage({ type: 'sourceChunk', token, offset: at, error });
+		} catch { /* The page can close while the read is in flight. */ }
+	};
 	try {
 		if (!fs) {
 			throw new Error('no filesystem access');
 		}
 		const handle = await fs.promises.open(resource.fsPath, 'r');
 		try {
-			while (offset < size && isCurrent()) {
+			while (offset < size && !failed && isCurrent()) {
 				const bytes = new Uint8Array(Math.min(chunkBytes, size - offset));
 				let filled = 0;
 				while (filled < bytes.length) {
@@ -108,17 +130,21 @@ export async function pushSource(
 					}
 					filled += bytesRead;
 				}
-				if (!isCurrent()) { return; }
-				void webview.postMessage({ type: 'sourceChunk', token, offset, bytes });
-				offset += bytes.length;
+				if (failed || !isCurrent()) { return; }
+				// Do not block subsequent reads on the booting webview. A
+				// transfer of ownership can detach the sender's buffer.
+				const at = offset;
+				const length = bytes.length;
+				void webview.postMessage({ type: 'sourceChunk', token, offset, bytes }).then(posted => {
+					if (!posted) { void report('the viewer dropped a source chunk', at); }
+				}, error => report(error, at));
+				offset += length;
 			}
 		} finally {
 			await handle.close();
 		}
 	} catch (error) {
-		if (isCurrent()) {
-			void webview.postMessage({ type: 'sourceChunk', token, offset, error: error instanceof Error ? error.message : String(error) });
-		}
+		await report(error, offset);
 	}
 }
 
@@ -165,17 +191,22 @@ export async function pushSourceRange(
 				if (inFlight.length >= RANGE_PIECES_IN_FLIGHT && !await inFlight.shift()) {
 					throw new Error('the viewer took no more pieces');
 				}
+				if (!isCurrent()) { return; }
+				const count = bytes.length;
 				inFlight.push(postDetached(webview, { type: 'sourceRangeChunk', token, id, offset: at, bytes }, bytes.buffer));
-				at += bytes.length;
+				at += count;
 			}
 		} finally {
 			await handle.close();
 		}
-		await Promise.all(inFlight);
+		if ((await Promise.all(inFlight)).includes(false)) {
+			throw new Error('the viewer dropped a source range chunk');
+		}
 	} catch (error) {
-		await Promise.all(inFlight);
 		if (isCurrent()) {
-			void webview.postMessage({ type: 'sourceRangeChunk', token, id, offset: at, error: error instanceof Error ? error.message : String(error) });
+			try {
+				await webview.postMessage({ type: 'sourceRangeChunk', token, id, offset: at, error: error instanceof Error ? error.message : String(error) });
+			} catch { /* The page has gone away. */ }
 		}
 	}
 }
@@ -211,6 +242,9 @@ export function startRawPreview(resource: vscode.Uri, size: number, wasm: string
 	const threads = typeof process !== 'undefined' ? require('worker_threads') as typeof import('worker_threads') : null;
 	if (!threads) { return null; }
 	const worker = new threads.Worker(require('path').join(__dirname, 'raw-preview-worker.mjs'), {
+		// F5 starts the extension host with --inspect-brk. Inheriting that
+		// flag can stall the worker before it even runs the preview script.
+		execArgv: [],
 		workerData: { path: resource.fsPath, size, wasm },
 	});
 	const result = new Promise<RawPreview | null>(resolve => {

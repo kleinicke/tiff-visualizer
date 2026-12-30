@@ -35,6 +35,22 @@ const root = path.join(__dirname, '..');
 			'encoded length must not prevent parallel LZMA or Zstd');
 	}
 	const large = { ...gray, bits_per_sample: 32, sample_format: 3 };
+	const mib = 1024 * 1024;
+	const packBits = { ...large, compression: 32773, predictor: 1, planar_configuration: 1, photometric_interpretation: 1 };
+	const rgb16 = { ...packBits, width: 4096, height: 4096, channels: 3, sample_format: 1, bits_per_sample: 16,
+		photometric_interpretation: 2 };
+	for (const plan of [packBits, { ...packBits, tile_width: 256, tile_length: 256, strip_count: 20 }, rgb16]) {
+		assert.equal(policy.shouldUseParallelTiffPlan(plan, 100 * mib), false, 'completed PackBits stays on one worker');
+		assert.equal(policy.shouldUseParallelTiffPlan(plan, 100 * mib, true), true, 'large PackBits stream');
+		assert.equal(policy.shouldUseParallelTiffPlan(plan, 8 * mib, true), false, 'short PackBits stream');
+		for (const fields of [{ strip_count: 3 }, { height: 2048 }, { orientation: 6 }, { planar_configuration: 2 },
+			{ predictor: 2 }, { channels: 4 }]) {
+			assert.equal(policy.shouldUseParallelTiffPlan({ ...plan, ...fields }, 100 * mib, true), false,
+				`ineligible PackBits stream ${JSON.stringify(fields)}`);
+		}
+	}
+	assert.equal(policy.shouldUseParallelTiffPlan({ ...packBits, width: 4096, height: 4096 }, 65 * mib, true), false);
+	assert.equal(policy.shouldUseParallelTiffPlan({ ...packBits, width: 4096 }, 81 * mib, true), true);
 	for (const [compression, bytes, minimum] of [
 		[50000, 100000, 2], [8, 30000000, 2], [32946, 30000000, 2],
 		[8, 7000000, 4], [7, 1300000, 4], [8, 150000, 16], [5, 7500000, 16],

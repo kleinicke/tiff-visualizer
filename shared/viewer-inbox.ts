@@ -23,6 +23,7 @@ export const VIEWER_INBOX_SCRIPT = `(function () {
 	var claimed = [];
 	var inbox = window.${VIEWER_INBOX_GLOBAL} = {
 		messages: messages,
+		claimed: claimed,
 		listener: function (event) {
 			if (event.origin !== window.origin) return;
 			for (var i = 0; i < claimed.length; i++) if (claimed[i](event.data)) return;
@@ -42,6 +43,7 @@ export const VIEWER_INBOX_SCRIPT = `(function () {
 
 interface ViewerInbox {
 	messages: unknown[];
+	claimed: Array<(message: unknown) => boolean>;
 	listener: (event: MessageEvent) => void;
 	claim(match: (message: unknown) => boolean): unknown[];
 }
@@ -56,5 +58,8 @@ export function takeViewerInbox(target: Window = window): unknown[] {
 	if (!inbox || !Array.isArray(inbox.messages)) { return []; }
 	target.removeEventListener('message', inbox.listener);
 	delete holder[VIEWER_INBOX_GLOBAL];
-	return inbox.messages;
+	// The bootstrap still references the inbox. A claim's closure can
+	// retain the reader and its entire source buffer after handoff.
+	if (Array.isArray(inbox.claimed)) { inbox.claimed.length = 0; }
+	return inbox.messages.splice(0);
 }

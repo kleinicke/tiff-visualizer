@@ -26,6 +26,26 @@ const page = globalThis as typeof globalThis & {
 /** Formats whose processors read the whole source (DecodeWorkerClient.fetchArrayBuffer). */
 const WHOLE_SOURCE_FORMATS = new Set(['exr', 'hdr', 'npy', 'pfm']);
 
+/** Every whole read of the IDE selection, including a retry after a failed
+ * prefetch, must still name the revision that supplied the header. */
+async function fetchEditorFile(uri: string, size: number, tag: string, signal?: AbortSignal): Promise<Response> {
+	const response = await fetch(uri, {
+		headers: { 'If-Match': tag }, signal, mode: 'same-origin', redirect: 'error',
+	});
+	if (response.status !== 200 || !response.body || response.headers.get('ETag') !== tag
+		|| Number(response.headers.get('Content-Length')) !== size) {
+		await response.body?.cancel();
+		throw new Error('Selected file changed or returned an invalid response');
+	}
+	return response;
+}
+
+/** Ordinary web and VS Code URLs retain their own read policy. */
+export function fetchSource(uri: string, signal?: AbortSignal): Promise<Response> {
+	const file = selectedFile(uri);
+	return file?.tag ? fetchEditorFile(uri, file.source.size, file.tag, signal) : fetch(uri, { signal });
+}
+
 /**
  * Read the IDE's selected file whole while the viewer starts, for formats
  * that read the whole source anyway; the viewer would otherwise request it
@@ -40,14 +60,7 @@ export function startSelectedSource(uri: string, size: number, hint: string | un
 	// One request: the IDE server has two file threads, and taking both here
 	// delayed the viewer's own module loads more than it saved (measured).
 	const bytes = (async () => {
-		const response = await fetch(uri, {
-			headers: { 'If-Match': tag }, signal: controller.signal, mode: 'same-origin', redirect: 'error',
-		});
-		if (response.status !== 200 || response.headers.get('ETag') !== tag
-			|| Number(response.headers.get('Content-Length')) !== size) {
-			await response.body?.cancel();
-			throw new Error('Selected file changed or returned an invalid response');
-		}
+		const response = await fetchEditorFile(uri, size, tag, controller.signal);
 		const buffer = await response.arrayBuffer();
 		if (buffer.byteLength !== size) { throw new Error('Short read of the selected file'); }
 		return buffer;
@@ -91,15 +104,8 @@ export function startSelectedTiff(uri: string, size: number, tag?: string): void
 	const result = (async () => {
 		// Keep one loopback thread available for scripts and WASM while
 		// this early transfer runs. Splitting it delayed the first frame.
-		const response = await fetch(uri, {
-			headers: { 'If-Match': tag }, signal: controller.signal, mode: 'same-origin', redirect: 'error',
-		});
-		if (response.status !== 200 || !response.body || response.headers.get('ETag') !== tag
-			|| Number(response.headers.get('Content-Length')) !== size) {
-			await response.body?.cancel();
-			throw new Error('Selected TIFF changed or returned an invalid response');
-		}
-		const read = readResponseAsStream(response.body, size);
+		const response = await fetchEditorFile(uri, size, tag, controller.signal);
+		const read = readResponseAsStream(response.body!, size);
 		// The body can fail before the viewer has installed its listeners.
 		void read.done.catch(() => {});
 		return read;
@@ -212,7 +218,7 @@ function editorFileSource(uri: string, size: number, tag: string): RangeSource {
 	};
 }
 
-let selected: { uri: string; source: RangeSource; file?: File; header?: Uint8Array } | undefined;
+let selected: { uri: string; source: RangeSource; file?: File; header?: Uint8Array; tag?: string } | undefined;
 
 let remoteHeader: { uri: string; size: number; header: Uint8Array } | undefined;
 
@@ -243,7 +249,7 @@ export function selectFile(uri?: string, file?: File, size?: number, tag?: strin
 	} else if (tag && size && Number.isSafeInteger(size) && size > 0
 		&& new URLSearchParams(location.search).get('host') === 'jetbrains'
 		&& uri === new URL('../source', location.href).href) {
-		selected = { uri, header, source: editorFileSource(uri, size, tag) };
+		selected = { uri, tag, header, source: editorFileSource(uri, size, tag) };
 	} else if (uri && /^https?:/.test(uri) && !tag && !file && header && size) {
 		remoteHeader = { uri, header, size };
 	}

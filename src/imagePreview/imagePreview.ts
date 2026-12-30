@@ -17,10 +17,11 @@ import { LayersStatusBarEntry } from './layersStatusBarEntry';
 import { HistogramStatusBarEntry } from './histogramStatusBarEntry';
 import { ColorPickerModeStatusBarEntry } from './colorPickerModeStatusBarEntry';
 import { MessageRouter } from './messageHandlers';
-import type { IImagePreviewManager, LayerExportFormat, LayerExportOption, LayerExportResult } from './types';
+import type { IImagePreviewManager, ResourceProbe, LayerExportFormat, LayerExportOption, LayerExportResult } from './types';
 import type { ImageFormatType, ImageSettings } from './appStateManager';
 import { dicomFrameSeries, findDatasetPlane, omeSeries, planeAt, positionOfFrame, positionOfPage, withPlaneSources, type DatasetManifest, type DatasetPlane } from '../../shared/dataset';
 import { parseOmeDatasetXml, tiffImageDescription } from './omeMetadataFile';
+import { pngNeedsWorker } from '../../media/modules/png-header';
 import { isNpyStack, NPZ_END_BYTES, NPZ_RANGE_MIN_BYTES, npzOpensInRanges } from '../../media/modules/npy-header';
 import { DATASET_PROBE_BYTES, DATASET_RANGE_MIN_BYTES, DICOM_PROBE_BYTES, DICOM_RANGE_MIN_BYTES, readsInRanges, TIFF_RANGE_MIN_BYTES, tiffReadsInRanges } from '../../media/modules/ranged-datasets';
 import { offeredRanges, type AutoRange } from '../../media/modules/auto-ranges';
@@ -75,6 +76,7 @@ function canUseNativeFirstPaint(settings: ImageSettings, surfaceMode: 'editor' |
 const STREAMED_TIFF_MIN_BYTES = 8 * 1024 * 1024;
 // An unsigned byte per pixel already exceeds the canvas at this size.
 const RAW_PREVIEW_MIN_BYTES = 16_384 * 16_384;
+type SourceStart = 'immediate' | 'raw-preview' | 'on-request';
 let modulePreloadMapLoad: Promise<Record<string, string[]>> | undefined;
 
 export class ImagePreview extends MediaPreview {
@@ -148,8 +150,9 @@ export class ImagePreview extends MediaPreview {
 	public readonly onDidExportLayerDocument = this._onDidExportLayerDocument.event;
 
 	private _openTimestamp: number = 0;
+	private _latestRenderToken?: string;
 	/** The sources the page may still request (its first image, recent switches), by token. */
-	private readonly _pushableSources = new Map<string, { resource: vscode.Uri; size: number; warmPreview: boolean }>();
+	private readonly _pushableSources = new Map<string, { resource: vscode.Uri; size: number; start: SourceStart }>();
 	private _sourcePushGeneration = 0;
 	/** The byte-range push in progress (a PSD's layer section); a newer request or page stops it. */
 	private _rangePushGeneration = 0;
@@ -186,6 +189,7 @@ export class ImagePreview extends MediaPreview {
 		openTimestamp?: number,
 		surfaceMode: 'editor' | 'layers' = 'editor',
 		private readonly _extensionVersion = 'unknown',
+		private _initialProbe?: ResourceProbe,
 	) {
 		super(extensionRoot, resource, webviewEditor, binarySizeStatusBarEntry);
 		this._openTimestamp = openTimestamp || Date.now();
@@ -1385,10 +1389,10 @@ export class ImagePreview extends MediaPreview {
 		// The webview will report the actual format via formatInfo message
 		// Only the size: a 0-byte file still goes through the normal load, and the
 		// viewer's error view uses it to say the file is empty.
-		const [sourceSize] = await Promise.all([
-			Promise.resolve(vscode.workspace.fs.stat(this.resource)).then(({ size, type }) => type & vscode.FileType.Directory ? undefined : size, (): undefined => undefined),
-			this._manager.identifyResource(this.resource),
-		]);
+		const initial = this._initialProbe;
+		this._initialProbe = undefined;
+		const { stat, prefix } = initial ?? await this._manager.identifyResource(this.resource);
+		const sourceSize = stat?.size;
 		const formatHint = this._manager.getResourceFormatHint(this.resource);
 		const kind = resolveFormat(this.resource.path, formatHint)?.kind;
 		// A hint names the content, which decides over the name throughout the startup.
@@ -1399,7 +1403,7 @@ export class ImagePreview extends MediaPreview {
 		const remoteTiffUrl = isTiff && !packed && /^(?:https?)$/.test(this.resource.scheme)
 			? this.resource.toString()
 			: undefined;
-		const isPfm = kind === 'pfm';
+		const isPfm = kind === 'pfm' && !lower.endsWith('.dpt');
 		const isNetpbm = /\.(?:ppm|pbm|pnm|pam)$/.test(lower);
 		const isNpy = lower.endsWith('.npy') || lower.endsWith('.npz') || !!volumeFormatOf(lower);
 		const isExr = kind === 'exr';
@@ -1536,9 +1540,12 @@ export class ImagePreview extends MediaPreview {
 		const warmFastRawDecoder = lower.endsWith('.tga') || /\.p[pna]m$/.test(lower) || /\.pf[m4]$/.test(lower) || lower.endsWith('.npy') || lower.endsWith('.npz');
 		// Bitmaps and half floats have no in-place view.
 		const warmGeneralDecoder = isTiff || /\.(?:pbm|phm)$/.test(lower) || lower.endsWith('.npz') || !!volumeFormatOf(lower) || isExr || isHdr || isScientificArray;
-		const warmDecoderUri = isLayeredDocument ? layeredDecodeWorkerUri : warmFastRawDecoder ? fastRawWorkerUri : warmGeneralDecoder ? decodeWorkerUri : null;
-		const warmDecoderBundleName = !warmDecoderUri ? null : isLayeredDocument ? 'layeredDecodeWorker.bundle.js'
-			: warmFastRawDecoder ? 'fastRawWorker.bundle.js' : 'decodeWorker.bundle.js';
+		const warmPng = kind === 'png' && pngNeedsWorker(prefix);
+		const warmDecoderBundleName = warmPng ? 'pngDecodeWorker.bundle.js'
+			: isLayeredDocument ? 'layeredDecodeWorker.bundle.js'
+			: warmFastRawDecoder ? 'fastRawWorker.bundle.js'
+			: warmGeneralDecoder ? 'decodeWorker.bundle.js' : null;
+		const warmDecoderUri = warmDecoderBundleName && vendorAssets.workers[warmDecoderBundleName];
 		const speculativeDecodeFormat = packed ? null
 			: isTiff ? 'tiff'
 			: lower.endsWith('.tga') ? 'tga'
@@ -1547,7 +1554,7 @@ export class ImagePreview extends MediaPreview {
 				: lower.endsWith('.npy') || lower.endsWith('.npz') ? 'npy'
 					: isHdr ? 'hdr'
 							: null;
-		let warmSourceRead = this.sourceIsReadWhole(this.resource);
+		let warmSourceRead = warmPng || this.sourceIsReadWhole(this.resource);
 		// Large TIFFs are read as a stream into a buffer of the file's size, so the
 		// strip pool can start decoding ranges whose bytes have arrived while the
 		// rest is still being read. The size comes from the host because webview
@@ -1556,11 +1563,11 @@ export class ImagePreview extends MediaPreview {
 		let streamSourceBytes = 0;
 		let pushedSourceBytes = 0;
 		const pushable = warmSourceRead && canPushSource(this.resource);
-		if (warmSourceRead && (isTiff || pushable)) {
+		if (stat && warmSourceRead && (isTiff || pushable)) {
 			try {
-				const { size } = await vscode.workspace.fs.stat(this.resource);
+				const { size } = stat;
 				streamSourceBytes = isTiff && !packed && size >= STREAMED_TIFF_MIN_BYTES ? size : 0;
-				if (pushable && await this.opensInRanges(this.resource, size)) {
+				if (pushable && await this.opensInRanges(this.resource, size, prefix)) {
 					extendedSettings.rangedNpy = true;
 					warmSourceRead = false;
 					streamSourceBytes = 0;
@@ -1568,11 +1575,16 @@ export class ImagePreview extends MediaPreview {
 				pushedSourceBytes = warmSourceRead && pushable && size >= PUSHED_SOURCE_MIN_BYTES ? size : 0;
 			} catch { /* stream nothing; the ordinary read still works */ }
 		}
+		// A native PNG can be visible before the exact samples are needed.
+		// Starting two reads at once competes with the first frame. The page
+		// requests the source as the viewer starts after the native preview.
+		const deferPng = warmPng && nativeFirstPaint;
 		if (pushedSourceBytes > 0) {
-			this.registerPushableSource(nonce, this.resource, pushedSourceBytes, streamSourceBytes > RAW_PREVIEW_MIN_BYTES);
+			const start = deferPng ? 'on-request' : streamSourceBytes > RAW_PREVIEW_MIN_BYTES ? 'raw-preview' : 'immediate';
+			this.registerPushableSource(nonce, this.resource, pushedSourceBytes, start);
 		}
-		// render() pushes this page's source as soon as it has written the page.
-		const hostPushes = pushedSourceBytes > 0;
+		// The page requests the PNG itself. Other pushes start in render().
+		const hostPushes = pushedSourceBytes > 0 && !deferPng;
 		// The previous editor's display mode says nothing about a new NPY.
 		// Let the worker select the correct mode once it reads the dtype.
 		const speculativeStats = speculativeDecodeFormat === 'npy'
@@ -1586,8 +1598,7 @@ export class ImagePreview extends MediaPreview {
 		// Header parsing and transferring samples never require the module.
 		const warmRawWasm = pushedSourceBytes >= 16 * 1024 * 1024 && (speculativeDecodeFormat === 'ppm'
 			|| (typeof speculativeStats !== 'boolean' && (speculativeStats.float || speculativeStats.uint)));
-		const decoderWarmupScript = warmSourceRead ? /* html */`
-	<script nonce="${nonce}">
+		const decoderWarmup = warmSourceRead ? /* js */`
 		(function () {
 			const imageSourceUri = ${JSON.stringify(uri.toString())};
 			const sourceReadMetrics = {};
@@ -1605,10 +1616,9 @@ export class ImagePreview extends MediaPreview {
 			const pushedBytes = ${pushedSourceBytes};
 			const pushToken = ${JSON.stringify(pushedSourceBytes > 0 ? nonce : null)};
 			// acquireVsCodeApi() works once per page; the viewer reuses this one.
-			const vscodeApi = pushedBytes > 0 ? acquireVsCodeApi() : null;
+			const vscodeApi = pushedBytes > 0 ? (window.__tiffVisualizerBootstrap?.vscode || acquireVsCodeApi()) : null;
 			if (vscodeApi) window.__tiffVisualizerVsCodeApi = vscodeApi;
-			// The host starts pushing as soon as it has written this page; the
-			// page's inbox keeps chunks that arrive before this script runs.
+			// The inbox keeps chunks that arrive before this script runs.
 			const hostPushes = ${hostPushes};
 			const inbox = window.${VIEWER_INBOX_GLOBAL};
 			const createStream = total => ({
@@ -1671,19 +1681,28 @@ export class ImagePreview extends MediaPreview {
 					}
 					// A chunk of a push this page has since replaced.
 					if (chunk.offset !== stream.received) return;
-					if (stream.received + chunk.bytes.byteLength > stream.total) {
+					if (!(chunk.bytes instanceof Uint8Array) || !chunk.bytes.byteLength) {
+						return finish(new Error('invalid source chunk'));
+					}
+					const count = chunk.bytes.byteLength;
+					if (stream.received + count > stream.total) {
 						return finish(new Error('pushed image source is larger than announced'));
 					}
 					// A single complete, independently owned chunk is already the source.
-					if (!bytes && chunk.bytes.byteLength === stream.total && chunk.bytes.byteOffset === 0
+					if (!bytes && count === stream.total && chunk.bytes.byteOffset === 0
 						&& chunk.bytes.buffer.byteLength === stream.total) {
 						bytes = chunk.bytes;
 					} else {
 						bytes ||= new Uint8Array(stream.total);
 						bytes.set(chunk.bytes, chunk.offset);
+						// Only copied, independently owned pieces can be freed.
+						// The first paint can precede garbage collection by seconds.
+						if (!chunk.bytes.byteOffset && count === chunk.bytes.buffer.byteLength) {
+							try { chunk.bytes.buffer.transfer?.(0); } catch { /* Not detachable. */ }
+						}
 					}
 					stream.bytes = bytes;
-					stream.received += chunk.bytes.byteLength;
+					stream.received += count;
 					stream.settle();
 					if (stream.received === bytes.byteLength) finish(null);
 					else { retries = 0; clearTimeout(idle); idle = setTimeout(request, 5000); }
@@ -1756,13 +1775,13 @@ export class ImagePreview extends MediaPreview {
 				sourceReadMetrics.arrayBufferMs = performance.now() - readStart;
 				return buffer;
 			})();
-			const sourcePromise = ${warmDecoderUri ? `fetch(${JSON.stringify(warmDecoderUri.toString())}).then(response => {
+			const sourcePromise = ${warmDecoderUri ? `fetch(${JSON.stringify(warmDecoderUri)}).then(response => {
 				if (!response.ok) throw new Error('decode worker warmup failed');
 				return response.text();
 			})` : 'null'};
 			// Layered documents use it too: embedded PNGs decode in Rust on their
 			// worker, and a PSD composite on the strip pool.
-			const wasmResourcePromise = ${warmGeneralDecoder || isLayeredDocument || warmRawWasm ? `fetch(${JSON.stringify(wasmUri.toString())}).then(response => {
+			const wasmResourcePromise = ${warmGeneralDecoder || warmPng || isLayeredDocument || warmRawWasm ? `fetch(${JSON.stringify(wasmUri.toString())}).then(response => {
 				if (!response.ok) throw new Error('decoder WASM warmup failed');
 				return { compileResponse: response.clone(), bytesResponse: response };
 			})` : 'null'};
@@ -1908,8 +1927,8 @@ export class ImagePreview extends MediaPreview {
 				wasmModulePromise,
 				workerPromise
 			};
-		}());
-	</script>` : '';
+		}());` : '';
+		const decoderWarmupScript = decoderWarmup && !deferPng ? `<script nonce="${nonce}">${decoderWarmup}</script>` : '';
 		const appScripts = [jsUri.toString()];
 		const staticScripts = appScripts.map((scriptUri, index) =>
 			`<script${index === appScripts.length - 1 ? ' type="module"' : ''} src="${escapeAttribute(scriptUri)}" nonce="${nonce}"></script>`
@@ -1935,6 +1954,7 @@ export class ImagePreview extends MediaPreview {
 			function startApp() {
 				if (appStarted) return;
 				appStarted = true;
+				${deferPng ? decoderWarmup : ''}
 				let index = 0;
 				const loadNext = () => {
 					if (index >= scripts.length) return;
@@ -2026,9 +2046,19 @@ export class ImagePreview extends MediaPreview {
 	protected override async render(): Promise<void> {
 		try {
 			const token = getNonce();
+			this._latestRenderToken = token;
 			const content = await this.getWebviewContents(token);
-			if (this.previewState === PreviewState.Disposed) { return; }
+			if (this.previewState === PreviewState.Disposed || token !== this._latestRenderToken) {
+				this._pushableSources.delete(token);
+				return;
+			}
 			this._webviewEditor.webview.html = content;
+			// Requests already in flight from the old document must not
+			// supersede this page's transfer. Switches inside a page can
+			// still retry and prefetch until the page itself is replaced.
+			for (const previous of this._pushableSources.keys()) {
+				if (previous !== token) { this._pushableSources.delete(previous); }
+			}
 			// The replaced page's push, if any, stops; the new page holds no prefetch.
 			this._sourcePushGeneration++;
 			this._rangePushGeneration++;
@@ -2038,7 +2068,8 @@ export class ImagePreview extends MediaPreview {
 			this.updateStatusBar();
 			// Push the page's source while it boots; its inbox keeps the chunks
 			// until the bootstrap listens (shared/viewer-inbox.ts).
-			if (this._pushableSources.has(token)) {
+			const source = this._pushableSources.get(token);
+			if (source && source.start !== 'on-request') {
 				void this.onSourceRequest({ token, offset: 0, allowPreview: true });
 			}
 		} catch (error) {
@@ -2053,19 +2084,18 @@ export class ImagePreview extends MediaPreview {
 	}
 
 	/**
-	 * Pushes a page's source: its first one right after render() writes the
-	 * page, then whenever the bootstrap asks again from where it stopped
-	 * because chunks stopped arriving (a reloaded page asks after its first
-	 * 5 s stall). Each request replaces the push before it.
+	 * Starts the transfer at render time or on the page's request after a
+	 * native preview. A retry resumes at the first missing byte after a
+	 * 5 s stall. Each request replaces the push before it.
 	 */
 	private async onSourceRequest(message: { token?: unknown; offset?: unknown; allowPreview?: boolean }): Promise<void> {
 		const token = typeof message.token === 'string' ? message.token : '';
 		const source = this._pushableSources.get(token);
-		const offset = Number(message.offset);
-		if (!source || !Number.isSafeInteger(offset) || offset < 0 || offset > source.size) { return; }
+		const offset = message.offset;
+		if (!source || typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 || offset >= source.size) { return; }
 		const generation = ++this._sourcePushGeneration;
 		const current = () => generation === this._sourcePushGeneration && this.previewState !== PreviewState.Disposed;
-		const allowPreview = message.allowPreview === true && !offset && source.warmPreview;
+		const allowPreview = message.allowPreview === true && !offset && source.start === 'raw-preview';
 		this.cancelRawPreview();
 		if (allowPreview) {
 			try {
@@ -2095,24 +2125,26 @@ export class ImagePreview extends MediaPreview {
 	 */
 	private onSourceRangeRequest(message: { type?: unknown; token?: unknown; id?: unknown; offset?: unknown; length?: unknown }): void {
 		const token = typeof message.token === 'string' ? message.token : '';
-		const id = Number(message.id);
+		const id = message.id;
+		if (typeof id !== 'number' || !Number.isSafeInteger(id)) { return; }
 		if (message.type !== 'sourceRangeRequest') {
 			// Only the push it names; an older request's cancel must not stop a newer one.
 			if (token === this._rangePush.token && id === this._rangePush.id) { this._rangePushGeneration++; }
 			return;
 		}
-		const generation = ++this._rangePushGeneration;
-		this._rangePush = { token, id };
-		const offset = Number(message.offset);
-		const length = Number(message.length);
-		if (!Number.isSafeInteger(id)) { return; }
+		const { offset, length } = message;
 		const source = this._pushableSources.get(token);
 		const webview = this._webviewEditor.webview;
-		if (!source || !Number.isSafeInteger(offset) || !Number.isSafeInteger(length)
+		if (!source || typeof offset !== 'number' || typeof length !== 'number'
+			|| !Number.isSafeInteger(offset) || !Number.isSafeInteger(length)
 			|| offset < 0 || length < 1 || offset + length > source.size) {
-			void webview.postMessage({ type: 'sourceRangeChunk', token, id, offset, error: 'no such source range' });
+			void this.postViewerMessage({ type: 'sourceRangeChunk', token, id, offset: typeof offset === 'number' ? offset : 0,
+				error: 'no such source range' }).then(undefined, () => { /* The page has gone away. */ });
 			return;
 		}
+		// A late request from a replaced page cannot cancel a valid one.
+		const generation = ++this._rangePushGeneration;
+		this._rangePush = { token, id };
 		const current = () => generation === this._rangePushGeneration && this.previewState !== PreviewState.Disposed;
 		void pushSourceRange(webview, source.resource, source.size, token, id, offset, length, current);
 	}
@@ -2133,8 +2165,8 @@ export class ImagePreview extends MediaPreview {
 		}
 	}
 
-	private registerPushableSource(token: string, resource: vscode.Uri, size: number, warmPreview = false): void {
-		this._pushableSources.set(token, { resource, size, warmPreview });
+	private registerPushableSource(token: string, resource: vscode.Uri, size: number, start: SourceStart = 'immediate'): void {
+		this._pushableSources.set(token, { resource, size, start });
 		// The page's first image, the latest switch and prefetch are all it can still ask for.
 		for (const oldest of this._pushableSources.keys()) {
 			if (this._pushableSources.size <= 4) { break; }
@@ -2162,12 +2194,12 @@ export class ImagePreview extends MediaPreview {
 	}
 
 	/** Whether the page reads this file in ranges, one plane at a time, so the host must not push it whole. */
-	private async opensInRanges(resource: vscode.Uri, size: number): Promise<boolean> {
+	private async opensInRanges(resource: vscode.Uri, size: number, prefix?: Uint8Array): Promise<boolean> {
 		if (size >= DATASET_RANGE_MIN_BYTES && /\.(?:fits|fit|fts|fz|nc|nc4|cdf|h5|hdf5)$/i.test(resource.path)) {
 			return readsInRanges(await readLocalPrefix(resource, DATASET_PROBE_BYTES), size);
 		}
 		if (size >= TIFF_RANGE_MIN_BYTES && resolveFormat(resource.path, this._manager.getResourceFormatHint(resource))?.kind === 'tiff') {
-			return await withLocalFile(resource, read => tiffReadsInRanges(read, size)) ?? false;
+			return await withLocalFile(resource, read => tiffReadsInRanges(read, size), prefix) ?? false;
 		}
 		// DICOM files often have no extension, or another one.
 		if (size >= DICOM_RANGE_MIN_BYTES && resolveFormat(resource.path, this._manager.getResourceFormatHint(resource))?.kind === 'dicom') {
@@ -2175,10 +2207,10 @@ export class ImagePreview extends MediaPreview {
 		}
 		if (/\.npz$/i.test(resource.path)) {
 			return size >= NPZ_RANGE_MIN_BYTES
-				&& npzOpensInRanges(await readLocalPrefix(resource, 10), await readLocalEnd(resource, NPZ_END_BYTES), size);
+				&& npzOpensInRanges(prefix ?? await readLocalPrefix(resource, 10), await readLocalEnd(resource, NPZ_END_BYTES), size);
 		}
 		if (!/\.npy$/i.test(resource.path)) { return false; }
-		return isNpyStack(await readLocalPrefix(resource, 4096), size);
+		return isNpyStack(prefix ?? await readLocalPrefix(resource, 4096), size);
 	}
 
 	/** Offers a collection image for pushing, when it is local and read whole. */
@@ -2192,11 +2224,11 @@ export class ImagePreview extends MediaPreview {
 
 	/** Size and mtime of a local, whole-read file worth pushing (1 MB to `maxBytes`). */
 	private async pushableStat(resource: vscode.Uri, maxBytes = Infinity): Promise<{ size: number; mtime: number; rangedNpy: boolean } | undefined> {
-		await this._manager.identifyResource(resource);
-		if (!canPushSource(resource) || !this.sourceIsReadWhole(resource)) { return undefined; }
+		const { stat, prefix } = await this._manager.identifyResource(resource);
+		if (!stat || !canPushSource(resource) || !this.sourceIsReadWhole(resource)) { return undefined; }
 		try {
-			const { size, mtime } = await vscode.workspace.fs.stat(resource);
-			return size >= PUSHED_SOURCE_MIN_BYTES && size <= maxBytes ? { size, mtime, rangedNpy: await this.opensInRanges(resource, size) } : undefined;
+			const { size, mtime } = stat;
+			return size >= PUSHED_SOURCE_MIN_BYTES && size <= maxBytes ? { size, mtime, rangedNpy: await this.opensInRanges(resource, size, prefix) } : undefined;
 		} catch {
 			return undefined;
 		}

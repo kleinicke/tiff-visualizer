@@ -9,6 +9,34 @@ keywords = ["image", "decoder", "scientific", "medical", "tiff"]
 categories = ["multimedia::images", "parser-implementations"]
 readme = "README.md"
 
+[[example]]
+name = "czi_probe"
+required-features = ["czi"]
+
+[[example]]
+name = "jxl_probe"
+required-features = ["jxl"]
+
+[[example]]
+name = "jxr_probe"
+required-features = ["jpegxr"]
+
+[[example]]
+name = "lif_plane"
+required-features = ["lif"]
+
+[[example]]
+name = "lif_survey"
+required-features = ["lif"]
+
+[[example]]
+name = "nd2_plane"
+required-features = ["nd2"]
+
+[[example]]
+name = "nd2_survey"
+required-features = ["nd2"]
+
 [features]
 default = ["all-formats"]
 
@@ -70,7 +98,7 @@ codec-jpegxr = ["dep:jpegxr-wasm"]
 # and the rare standalone `.jpg` a browser cannot draw.
 codec-jpegls = ["jpeg", "dep:pure_jpegls", "dep:pure_jpegli", "zune-jpeg/arith"]
 codec-lerc = ["dep:lerc-reader", "dep:lerc-core"]
-codec-lzma = ["dep:xz4rust"]
+codec-lzma = ["dep:lzma-rust2"]
 codec-webp = ["dep:image-webp"]
 # NetCDF-4, which is HDF5 underneath. About 400 KiB gzipped, so it rides in the
 # codec module; a classic CDF file never loads it.
@@ -82,11 +110,14 @@ zarr = ["codec-hdf5", "npy"]
 
 tiff = ["demosaic", "dep:fdeflate", "dep:tiff", "dep:ruzstd", "dep:zrip-decode", "dep:weezl", "dep:flate2", "dep:zune-inflate", "dep:zune-jpeg", "dep:hayro-ccitt", "dep:png"]
 exr = ["dep:exr", "dep:fdeflate", "dep:ruzstd", "dep:zune-inflate"]
+# The 3D viewer selects a depth plane even beside display channels.
+exr-depth = ["exr"]
 png = ["dep:png"]
 hdr = []
 # Standalone `.jxr`/`.wdp`/`.hdp` files. The decoder itself is `codec-jpegxr`,
-# so this only adds the pixel-format mapping a bare file needs.
-jpegxr = ["codec-jpegxr"]
+# so this only adds the pixel-format mapping a bare file needs, including
+# the RGBE conversion shared with Radiance HDR.
+jpegxr = ["codec-jpegxr", "hdr"]
 # Standalone `.jp2`/`.jpf`/`.jpx`/`.j2k`/`.j2c`/`.jpc` files. As with `jpegxr`,
 # the decoder itself is the heavy `codec-jpeg2000`; this only adds the mapping
 # a bare file needs. Sentinel-2 bands are the reason it exists.
@@ -132,7 +163,7 @@ png = { version = "0.18", default-features = false, optional = true }
 ruzstd = { version = "0.9", optional = true }
 # Two to several times faster than ruzstd, which stays for what it refuses.
 zrip-decode = { version = "0.8", optional = true }
-xz4rust = { version = "0.2.1", default-features = false, features = ["alloc", "bcj", "crc64", "delta", "sha256", "std"], optional = true }
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "xz", "optimization"], optional = true }
 # WebP in TIFF (compression 50001, and 34927 in old files).
 image-webp = { version = "0.2", default-features = false, optional = true }
 # LERC decoding only; `default-features = false` drops its ndarray dependency.

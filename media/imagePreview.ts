@@ -3391,7 +3391,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			if (!source?.activeImage) return decodeViaImage(src, name, resourceUri);
 			// A fresh instance isolates layer decoding from the currently displayed image.
 			const Processor = source.constructor as new (...args: any[]) => {
-				activeImage: ActiveImage; load: (src: string, format?: string) => Promise<unknown>;
+				activeImage: ActiveImage; load: (src: string, format?: string | { dpt: true }) => Promise<unknown>;
 				_isInitialLoad: boolean; decodeEditableLayers?: boolean; decodeWorker: unknown;
 			};
 			const processor = new Processor(settingsManager, noop, source.config);
@@ -3401,7 +3401,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				: format.kind === 'layered' ? layeredDecodeWorkerClient
 				: format.kind === 'pfm' || format.kind === 'netpbm' ? fastRawWorkerClient : decodeWorkerClient;
 			if (format.kind === 'png') { (processor as unknown as PngProcessor).codecWorker = decodeWorkerClient; }
-			await processor.load(src, format.layeredFormat);
+			await processor.load(src, format.label === 'DPT' ? { dpt: true } : format.layeredFormat);
 			return imageLayer(processor.activeImage, name, resourceUri) || decodeViaImage(src, name, resourceUri);
 		} catch (error) {
 			console.error('Failed to decode layer', resourceUri, error);
@@ -5318,7 +5318,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		} else if (pfmProcessor._lastRaw) {
 			const r = pfmProcessor._lastRaw;
 			width = r.width; height = r.height; channels = r.channels || 1;
-			formatLabel = 'PFM';
+			formatLabel = r.formatLabel || 'PFM';
 			fileFields = { 'Dimensions': `${width} x ${height}`, 'Channels': String(channels), ...pfmProcessor.metadataFields() };
 			data = r.data;
 		} else if (scientificProcessors.some(processor => !!processor._lastRaw)) {
@@ -5392,7 +5392,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		} else {
 			const activeProcessor = currentLoadFormat === 'TIFF' ? tiffProcessor :
 				currentLoadFormat === 'EXR' ? exrProcessor :
-					currentLoadFormat === 'PFM' ? pfmProcessor :
+					currentLoadFormat === 'PFM' || currentLoadFormat === 'DPT' ? pfmProcessor :
 						currentLoadFormat === 'PPM/PGM' ? ppmProcessor :
 							currentLoadFormat === 'PNG/JPEG' ? pngProcessor :
 								currentLoadFormat === 'NPY/NPZ' || isVolumeFormat(currentLoadFormat) ? npyProcessor :
@@ -7625,7 +7625,9 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			const { blocks } = _pyramidScene.loadedSummary(level, patch.rect);
 			if (blocks) {
 				detail = scale(level.reduction);
-				description += ` · Resolution: ${level.reduction <= 1 ? 'Full' : detail}, ${blocks} tile${blocks === 1 ? '' : 's'},`
+				// The tooltip and accessible name follow the same level as
+				// the badge once there is painted detail in this viewport.
+				description = `Resolution: ${level.reduction <= 1 ? 'Full' : detail}, ${blocks} tile${blocks === 1 ? '' : 's'},`
 					+ ` each ${Math.max(1, level.blockWidth)}x${Math.max(1, level.blockHeight)}px`;
 			}
 		}
@@ -8475,7 +8477,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			hideNavOverlay();
 		}
 		const localBinaryPgm = format?.kind === 'netpbm' && lower.endsWith('.pgm');
-		const fastRawFormat = format?.kind === 'pfm' || format?.kind === 'tga' ||
+		const dpt = format?.label === 'DPT';
+		const fastRawFormat = (format?.kind === 'pfm' && !dpt) || format?.kind === 'tga' ||
 			(format?.kind === 'netpbm' && lower.endsWith('.ppm')) ||
 			(format?.kind === 'npy' && lower.endsWith('.npy') && uri !== rangedNpyUri);
 		if (fastRawFormat) {
@@ -8487,7 +8490,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 			// all editable layers, which froze the view for seconds after the
 			// preview appeared and delayed the next editor until it finished.
 			void layeredDecodeWorkerClient.start();
-		} else if (format && !localBinaryPgm && !['png', 'tga', 'web-image', 'heic'].includes(format.kind)
+		} else if (format && !dpt && !localBinaryPgm && !['png', 'tga', 'web-image', 'heic'].includes(format.kind)
 			&& !(format.kind === 'tiff' && (largeTiffSource(uri) || smallTiffSource(uri)))) {
 			// Boot alongside the format's file fetch. PNG starts this itself only
 			// after its IHDR confirms that the 16-bit worker path is necessary.
@@ -8503,7 +8506,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		} else if (format?.kind === 'exr') {
 			handleImageLoad(exrProcessor, 'EXR', uri, gen, planeOptions || planeSelection);
 		} else if (format?.kind === 'pfm') {
-			handleImageLoad(pfmProcessor, 'PFM', uri, gen);
+			handleImageLoad(pfmProcessor, format.label, uri, gen, { dpt });
 		} else if (format?.kind === 'netpbm') {
 			handleImageLoad(ppmProcessor, 'PPM/PGM', uri, gen, planeOptions || planeSelection);
 		} else if (format?.kind === 'png') {

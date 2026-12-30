@@ -143,7 +143,10 @@ assert.match(css, /> canvas:not\(\.scale-to-fit\)[\s\S]*?max-height: none !impor
 assert.match(css, /> canvas:not\(\.scale-to-fit\)[\s\S]*?flex: none;[\s\S]*?max-width: none !important/, 'zoomed canvases must not be flex-shrunk back to the viewport');
 assert.match(css, /body\.web-app\s*\{[\s\S]*?margin:\s*0;[\s\S]*?overflow:\s*hidden;/, 'fit mode must not create page scrollbars from browser body defaults');
 assert.match(css, /html:has\(\.web-app\.web-has-image\.web-image-zoomed\) \{ overflow: auto; \}/, 'explicit zoom must pan the document, matching the shared zoom controller');
-assert.match(css, /--context-menu-bottom-inset:\s*28px/, 'the website context menu should reserve its status bar');
+assert.match(css, /:root\s*\{[^}]*--viewer-bottom-inset:\s*28px/, 'the website should reserve its fixed status bar');
+assert.match(css, /html:not\(\.jetbrains-host, \.web-compare-pane\)\s*\{[^}]*--viewer-bottom-inset:\s*55px/, 'the narrow website should also reserve the separate legal line');
+assert.match(css, /\.jetbrains-native-status\s*\{[^}]*--viewer-bottom-inset:\s*0px/, 'native status should release the web status bar space');
+assert.match(css, /--context-menu-bottom-inset:\s*var\(--viewer-bottom-inset\)/, 'the context menu should share the host inset');
 assert.match(css, /\.web-app \.dataset-overlay \{ top: 58px; \}/, 'dataset navigation should sit below the website toolbar');
 assert.match(host, /!controlPopover\.contains\(target as Node\)/, 'display popovers should close after an outside click');
 assert.match(host, /activeControlPopover === kind[\s\S]*?closeControlPopover\(\)/, 'clicking the active status control should close its popover');
@@ -217,7 +220,7 @@ assert.match(host, /scientific-image-handoff-probe/, 'the browser host should wa
 assert.match(host, /scientific-image-depth/, 'the browser host should hand the selected depth image to the ready 3D viewer');
 assert.match(netlify, /Cross-Origin-Opener-Policy = "same-origin-allow-popups"/, 'the deployed page must retain its 3D viewer popup connection');
 assert.match(netlify, /connect-src 'self' https: blob: data:/, 'the deployed page must permit user-selected HTTPS image hosts');
-assert.match(css, /--measure-scale-bar-bottom-inset:\s*28px/, 'the site should reserve its fixed status-bar height for the scale bar');
+assert.match(css, /--measure-scale-bar-bottom-inset:\s*var\(--viewer-bottom-inset\)/, 'the scale bar should share the host inset');
 assert.match(fs.readFileSync('media/modules/scale-bar.ts', 'utf8'), /input\.viewportHeight - input\.bottomInset/, 'the shared scale bar should honor a host-provided bottom inset');
 assert.match(fs.readFileSync('ui/components/MeasureSegment.svelte', 'utf8'), /pending\s*\?\s*'Analyzing objects…'/, 'pending analysis must not be described as zero accepted objects');
 

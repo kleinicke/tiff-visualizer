@@ -22,6 +22,7 @@
 | SDT | No | Yes | No | Yes | uint16/uint32/float64 source histograms; intensity, mean-arrival, and raw time-bin views |
 | HDR | No | No | No | Yes | Radiance RGBE or XYZE (converted to RGB), decoded to float32; all eight scanline orientations |
 | PFM / PHM / PF4 | No | No | Yes | Yes | Portable Float Map: greyscale, RGB or (PF4) RGB with alpha |
+| Sintel DPT | No | No | No | Yes | Single-channel depth in metres |
 | PPM / PGM / PBM / PNM / PAM | Yes | Yes | No | No | PBM is 1-bit, shown as 8-bit; PAM greyscale or RGB, with or without alpha, or CMYK |
 | SGI RGB (`.rgb`, `.rgba`, `.sgi`, `.bw`) | Yes | Yes | No | No | Uncompressed and RLE; grayscale, grayscale-alpha, RGB and RGBA. Obsolete colormap modes are unsupported. |
 | PNG | Yes | Yes | No | No | Palette PNGs become 8-bit RGB, or RGBA with a `tRNS` chunk |
@@ -33,7 +34,7 @@
 | ORA / KRA / PSD / PSB / XCF / Affinity | Yes | PSD/PSB | No | PSD/PSB | Previews, and layer composition where supported — see [layers](./layers.md) |
 
 File extensions registered by the extension:
-`tif tiff tf2 tf8 btf geotiff svs qptiff scn stk lsm exr pfm phm pf4 npy npz nii nii.gz mha mrc mrcs ccp4 safetensors ppm pgm pbm pnm pam hdr rgbe xyze tga icb vda rgb rgba sgi bw jxl jxr wdp hdp
+`tif tiff tf2 tf8 btf geotiff svs qptiff scn stk lsm exr pfm phm pf4 dpt npy npz nii nii.gz mha mrc mrcs ccp4 safetensors ppm pgm pbm pnm pam hdr rgbe xyze tga icb vda rgb rgba sgi bw jxl jxr wdp hdp
 jp2 jpf jpx j2k j2c jpc jph jhc jls fits fit fts fz ftz fits.gz fit.gz fts.gz dcm dicom nc nc4 cdf h5 hdf5 czi nd2 lif lof xlef xlcf xlif sdt ora
 kra krz psd pdd psdt psb xcf afphoto afdesign afpub af` open automatically, as do the gzip-compressed
 `tif.gz tiff.gz exr.gz pfm.gz ppm.gz pgm.gz pbm.gz pam.gz npy.gz nc.gz dcm.gz mrc.gz xcf.gz` (up to 1 GiB unpacked) and
@@ -837,6 +838,25 @@ exactly carry no second copy.
   at that time, and **Copy** puts the counts on the clipboard as CSV.
 
 See [datasets](./datasets.md) for navigation.
+
+### Sintel depth (.dpt)
+
+Open a depth map directly. For local files VS Code checks the signature,
+dimensions and length before opening the image. Other `.dpt` files such as
+spectroscopy tables or presentation templates go to the standard editor.
+JetBrains checks the header when the IDE has no file type for the name.
+
+If your editor already associates `.dpt` with another tool, use
+**Visualizer → Open as Image** in the VS Code Explorer or
+**Open in Scientific Image Visualizer** in the JetBrains project view.
+On the website, drop the file as usual.
+
+The viewer opens [MPI Sintel](https://sintel.is.tuebingen.mpg.de/depth) depth
+maps as a single grayscale plane. Readouts and measurements use the original
+float32 values in metres. The display range follows the image, as it does for
+grayscale PFM. Optical flow files (.flo) share the same signature but contain
+two values per pixel. The viewer checks the full plane length and rejects
+flow files and incomplete depth maps.
 
 ### HDR, PFM, PPM/PGM/PBM/PAM
 

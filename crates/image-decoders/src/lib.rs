@@ -117,17 +117,21 @@ use formats::netpbm::decode_ppm_impl;
 use formats::npy::{decode_npy_display_impl, decode_npy_impl};
 #[cfg(feature = "pfm")]
 use formats::pfm::decode_pfm_impl;
+#[cfg(feature = "pfm")]
+pub use formats::pfm::{parse_pfm_header, PfmHeader};
 #[cfg(feature = "png")]
 use formats::png::decode_png16_impl;
 #[cfg(feature = "sdt")]
 use formats::sdt::{decode_sdt_impl, sdt_curve};
+#[cfg(feature = "tiff")]
 use formats::tiff::decode_tiff_impl;
 
-#[cfg(any(feature = "jpeg", feature = "tiff"))]
+#[cfg(feature = "jpeg")]
 use std::io::Cursor;
 use std::mem;
 
 /// Result type for TIFF decoding operations
+#[cfg(feature = "tiff")]
 pub struct TiffResult {
     width: u32,
     height: u32,
@@ -881,6 +885,7 @@ fn integer_samples_round(bytes: &[u8], signed: bool, carrier: &[f32]) -> bool {
 
 /// Small, format-neutral result used when a container (currently DICOM)
 /// supplies an individual JPEG codestream to the shared Rust decoder.
+#[cfg(feature = "jpeg")]
 pub struct JpegResult {
     width: u32,
     height: u32,
@@ -890,6 +895,7 @@ pub struct JpegResult {
     missing_rows: u32,
 }
 
+#[cfg(feature = "jpeg")]
 impl JpegResult {
     pub fn width(&self) -> u32 {
         self.width
@@ -1256,6 +1262,7 @@ impl ExrResult {
     }
 }
 
+#[cfg(feature = "tiff")]
 impl TiffResult {
     /// Move out the index of every pixel of a palette page: one byte each, or
     /// two little-endian ones. Empty for other pages.
@@ -1268,6 +1275,13 @@ impl TiffResult {
     #[must_use]
     pub fn mislabeled_jpeg(&self) -> bool {
         self.mislabeled_jpeg
+    }
+
+    /// Whether missing parts of the page were filled with zeros or NaNs.
+    /// Callers that need every sample can reject a partial page before use.
+    #[must_use]
+    pub fn is_incomplete(&self) -> bool {
+        self.incomplete.is_some()
     }
 
     /// How much of a damaged or cut page was read, as the JSON that every
@@ -1578,6 +1592,28 @@ impl TiffResult {
 #[cfg(feature = "tiff")]
 pub fn decode_tiff(data: &[u8]) -> Result<TiffResult, DecodeError> {
     decode_tiff_impl(data, true, 0)
+}
+
+/// The first page's finite GDAL_NODATA value (ASCII tag 42113). Only the
+/// directory and the tag value need to be present. NaNs are already missing.
+#[cfg(feature = "tiff")]
+#[must_use]
+pub fn tiff_gdal_nodata(data: &[u8]) -> Option<f64> {
+    let page = formats::tiff::directory::TiffFile::open(data)
+        .ok()?
+        .page(0)
+        .ok()?;
+    let tag = page.entry(42113)?;
+    if tag.kind != 2 {
+        return None;
+    }
+    let bytes = page.stored(tag)?.split(|&byte| byte == 0).next()?;
+    std::str::from_utf8(bytes)
+        .ok()?
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|n| n.is_finite())
 }
 
 /// Return the number of top-level image file directories (pages) in a TIFF.
@@ -3327,9 +3363,9 @@ pub use formats::light::{
 #[cfg(feature = "heif")]
 pub use formats::yuv::{yuv_rows_to_rgb16, PlaneRows, YuvLayout};
 
-/// What the headers of a `webp`, `avif`, `heic`, `bmp`, `ico` or `tga` file say
-/// besides the pixels, as JSON for the Metadata panel.
-#[cfg(all(feature = "heif", feature = "bmp", feature = "png"))]
+/// Read metadata from a WebP, AVIF, HEIC, BMP or TGA header as JSON.
+/// Icon metadata also requires the `bmp` and `png` features.
+#[cfg(feature = "heif")]
 pub fn image_details(data: &[u8], format: &str) -> Result<String, DecodeError> {
     formats::image_details::image_details_json(data, format)
 }
@@ -3370,6 +3406,8 @@ pub fn exr_zip_f32_plan_channels(
 
 #[cfg(feature = "exr")]
 pub use formats::exr::exr_zip_plan_from;
+#[cfg(feature = "exr-depth")]
+pub use formats::exr::{decode_exr_depth_fast, exr_depth_plan_from};
 
 #[cfg(feature = "exr")]
 pub fn decode_exr_zip_f32_blocks(

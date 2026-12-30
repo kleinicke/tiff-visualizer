@@ -133,6 +133,17 @@ function samePlan(a, b) {
 	return '';
 }
 
+function assertLayout(result, whole, name) {
+	for (const [field, tag] of Object.entries({
+		rowsPerStrip: 'rows_per_strip', stripCount: 'strip_count', stripByteCountTotal: 'strip_byte_count_total',
+		stripByteCountMax: 'strip_byte_count_max', tileWidth: 'tile_width', tileLength: 'tile_length',
+		tileCount: 'tile_count', directDecode: 'direct_decode',
+	})) {
+		assert.equal(result[field], whole[tag], `${name}: ${field}`);
+	}
+	assert.equal(!!result.mislabeledJpeg, whole.mislabeled_jpeg, `${name}: JPEG colour note`);
+}
+
 async function main() {
 	global.Worker = BrowserWorker;
 	global.fetch = async url => String(url).endsWith('stripDecodeWorker.bundle.js')
@@ -199,6 +210,7 @@ async function main() {
 				assert.equal(decoded.pageIndex ?? page, page, `${name}: page ${page} index`);
 				assert.equal(decoded.pageCount, wasm.tiff_page_count(file), `${name}: page ${page} count`);
 				assert.equal(decoded.allTagsJson, whole.all_tags_json, `${name}: page ${page} tags`);
+				assertLayout(decoded, whole, `${name}: page ${page}`);
 				const samples = decoded.data instanceof Float32Array ? decoded.data : Float32Array.from(decoded.data);
 				assert.ok(Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength).equals(Buffer.from(whole.take_data_as_f32().buffer)), `${name}: page ${page} samples`);
 				whole.free();
@@ -232,6 +244,15 @@ async function main() {
 	assert.ok(single >= 50, `only ${single} single-image fixtures; the walker rejects too much`);
 	assert.ok(multi >= 5, `only ${multi} multi-image fixtures packed their directories`);
 	assert.ok(pagesFromStrips >= 5, `only ${pagesFromStrips} pages decoded from their own strips`);
+	// One worker unit can hold several physical strips or tiles. The page
+	// metadata must still match the whole decoder, including JPEG warnings.
+	for (const name of ['shapes_lzw_planar.tif', 'shapes_lzw_tiled_planar.tif', 'jpeg_ycbcr_tagged_rgb.tif']) {
+		const bytes = new Uint8Array(fs.readFileSync(path.join('test-samples', name)));
+		const result = await decodeTiffPageStrips(bytes.buffer, bytes, wasm, 0);
+		assert.ok(result?.workers, name);
+		const whole = wasm.decode_tiff(bytes);
+		try { assertLayout(result, whole, name); } finally { whole.free(); }
+	}
 	{
 		// A directory chain that loops back is not packed: the file goes as it is.
 		const file = Buffer.from(fs.readFileSync('test-samples/ome_3ch_z.ome.tif'));
@@ -339,6 +360,8 @@ async function main() {
 		assert.equal(streamed.min, reference.min, `${file}: min`);
 		assert.equal(streamed.max, reference.max, `${file}: max`);
 		assert.equal(streamed.allTagsJson, reference.allTagsJson, `${file}: tags`);
+		const whole = wasm.decode_tiff(bytes);
+		try { assertLayout(streamed, whole, file); } finally { whole.free(); }
 	}
 	// A large decode used to retire every worker while a subsequent open
 	// still had outstanding requests. Hold the second file's jobs until
@@ -594,6 +617,87 @@ async function main() {
 			startSelectedTiff(url, 2, tag);
 			await assert.rejects(takeSelectedTiff(url), /changed/);
 		} finally { selectFile(); global.fetch = savedFetch; }
+	}
+	// A successful streamed decode skips the bootstrap worker transfer.
+	// Release the stream's reference when claimed, without detaching the
+	// source still used for page navigation, fallback and native views.
+	{
+		const { DecodeWorkerClient } = await import('../out/media/modules/decode-worker-client.js');
+		const saved = global.__tiffVisualizerDecoderWarmup;
+		try {
+			for (const mode of ['complete', 'pending', 'failed', 'aborted']) {
+				const src = 'blob:streamed-tiff';
+				const stream = { bytes: Uint8Array.of(42) };
+				let finish;
+				const source = new Promise((resolve, reject) => {
+					finish = () => {
+						if (mode === 'failed') { reject(new Error('read failed')); return; }
+						stream.bytes = Uint8Array.of(42, 43);
+						resolve(stream.bytes.buffer);
+					};
+				});
+				global.__tiffVisualizerDecoderWarmup = {
+					imageSourceUri: src, imageStream: stream, imageBufferPromise: source, speculativeFormat: 'tiff',
+					speculativeDecodePromise: source.then(sourceBuffer => ({ ok: true, sourceBuffer })),
+				};
+				if (mode === 'complete') { finish(); }
+				assert.equal(await DecodeWorkerClient.takeSpeculativeDecode('blob:unrelated', undefined, 'tiff'), null);
+				assert.ok(stream.bytes);
+				const load = new AbortController();
+				const pending = DecodeWorkerClient.takeSpeculativeDecode(src, load.signal, 'tiff');
+				if (mode === 'aborted') { load.abort(); }
+				if (mode !== 'complete') { finish(); }
+				if (mode === 'failed') { assert.equal(await pending, null); }
+				else if (mode === 'aborted') { await assert.rejects(pending, { name: 'AbortError' }); }
+				else { assert.deepEqual(new Uint8Array((await pending).sourceBuffer), Uint8Array.of(42, 43)); }
+				assert.equal(stream.bytes, null, `${mode}: the bootstrap must not pin the file`);
+			}
+		} finally { global.__tiffVisualizerDecoderWarmup = saved; }
+	}
+	// A rejected prefetch must not turn into a successful read of a
+	// different file revision when the viewer retries the same URL.
+	{
+		const { startSelectedSource, selectFile, fetchSource } = await import('../out/media/modules/selected-file.js');
+		const { DecodeWorkerClient } = await import('../out/media/modules/decode-worker-client.js');
+		const { PngProcessor } = await import('../out/media/modules/png-processor.js');
+		const savedFetch = global.fetch, location = global.location;
+		global.location = new URL('http://127.0.0.1/selected/image/index.html?host=jetbrains');
+		const url = new URL('../source', global.location).href;
+		const tag = '"original"';
+		try {
+			const calls = [];
+			global.fetch = async (uri, opts) => {
+				assert.equal(uri, url);
+				const match = new Headers(opts.headers).get('If-Match');
+				calls.push(match);
+				return match === tag ? new Response(null, { status: 412 })
+					: new Response(Uint8Array.of(9, 8), { headers: { ETag: '"changed"', 'Content-Length': '2' } });
+			};
+			startSelectedSource(url, 2, 'pfm', tag);
+			selectFile(url, undefined, 2, tag);
+			await assert.rejects(DecodeWorkerClient.fetchArrayBuffer(url, undefined, 'pfm'), /changed/);
+			assert.deepEqual(calls, [tag, tag]);
+			const png = new PngProcessor({ settings: {} }, { postMessage() {} });
+			png._processWithNativeAPI = async () => assert.fail('unversioned native retry');
+			await assert.rejects(png.load(url), /changed/);
+			assert.deepEqual(calls, [tag, tag, tag]);
+			global.fetch = async () => new Response(Uint8Array.of(9, 8),
+				{ headers: { ETag: '"changed"', 'Content-Length': '2' } });
+			await assert.rejects(fetchSource(url), /changed/);
+			selectFile(url, undefined, 2, '"changed"');
+			assert.deepEqual(new Uint8Array(await (await fetchSource(url)).arrayBuffer()), Uint8Array.of(9, 8));
+			selectFile();
+			global.fetch = async (uri, opts) => {
+				assert.equal(opts.headers, undefined, 'ordinary sources have no IDE headers');
+				return new Response('ordinary');
+			};
+			assert.equal(await (await fetchSource(url)).text(), 'ordinary');
+		} finally {
+			selectFile();
+			global.fetch = savedFetch;
+			if (location === undefined) delete global.location;
+			else global.location = location;
+		}
 	}
 	// Early whole-file reads belong to one selection. Once adopted,
 	// neither the expiry callback nor the load signal may retain its bytes.

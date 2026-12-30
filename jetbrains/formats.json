@@ -147,6 +147,7 @@
   "onRequest": [
     "bin",
     "dat",
+    "dpt",
     "img",
     "mat",
     "nrrd",

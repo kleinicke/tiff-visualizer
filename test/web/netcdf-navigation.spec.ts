@@ -90,3 +90,22 @@ test('a classic file above 32 MB opens one plane at a time', async ({ page }) =>
   await expect(page.locator('.dataset-overlay')).not.toHaveClass(/dataset-overlay--loading/);
   expect((await sent()).every(([format, bytes]) => format === 'netcdf-ranged' && bytes < 3 * planeBytes)).toBe(true);
 });
+
+test('the last metadata section stays above both layouts of the status bar', async ({ page }) => {
+  await open(page, 'climate.nc', sample('synthetic-climate.nc'));
+  const panel = await openMetadata(page);
+  const last = panel.locator('summary', { hasText: /^Global attributes \(1\)/ });
+  // A wide panel fits beside the navigation controls. With less room it
+  // moves below them, and the legal links can occupy a second bottom row.
+  for (const width of [1440, 1280, 840, 480, 1080]) {
+    await page.setViewportSize({ width, height: 640 });
+    await expect.poll(() => panel.evaluate(async node => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return node.getBoundingClientRect().bottom
+        <= document.querySelector('.web-bottom-bar')!.getBoundingClientRect().top;
+    }), { message: `Metadata clears the status bar at ${width}px` }).toBe(true);
+    await last.click();
+    await expect(panel.locator('.metadata-panel-row').filter({ hasText: 'title' })).toContainText('Größe in µm');
+    await last.click();
+  }
+});

@@ -24,7 +24,7 @@ an English summary; no marketing adjectives or unverifiable claims.
 
 Inspect scientific, HDR and standard images in editor tabs: exact pixel values, normalization, gamma and exposure. Decoding runs locally in Rust compiled to WebAssembly; image data is never uploaded.
 
-Supports TIFF/OME-TIFF (including multi-file OME filesets), OpenEXR, NumPy NPY/NPZ, NIfTI-1/2, NRRD, MetaImage, MRC, Zarr and OME-Zarr folders, safetensors, PyTorch, MATLAB, raw data without a header, FITS, DICOM, NetCDF (classic and NetCDF-4), HDF5, Zeiss CZI, Nikon ND2, Leica LIF, LOF and LAS X projects (XLEF), Becker & Hickl SDT, Radiance HDR, PFM, PPM/PGM/PBM/PAM, SGI RGB, TGA, JPEG XL, JPEG XR, JPEG 2000, PNG, JPEG, WebP, AVIF, BMP, ICO and camera raw photos (DNG, CR2, CR3, NEF, ARW, RAF and others). Layered documents from OpenRaster, Krita, Photoshop PSD/PSB, GIMP XCF and Affinity are previewed too.
+Supports TIFF/OME-TIFF (including multi-file OME filesets), OpenEXR, NumPy NPY/NPZ, NIfTI-1/2, NRRD, MetaImage, MRC, Zarr and OME-Zarr folders, safetensors, PyTorch, MATLAB, raw data without a header, FITS, DICOM, NetCDF (classic and NetCDF-4), HDF5, Zeiss CZI, Nikon ND2, Leica LIF, LOF and LAS X projects (XLEF), Becker & Hickl SDT, Radiance HDR, PFM, Sintel DPT, PPM/PGM/PBM/PAM, SGI RGB, TGA, JPEG XL, JPEG XR, JPEG 2000, PNG, JPEG, WebP, AVIF, BMP, ICO and camera raw photos (DNG, CR2, CR3, NEF, ARW, RAF and others). Layered documents from OpenRaster, Krita, Photoshop PSD/PSB, GIMP XCF and Affinity are previewed too.
 
 ## Sample types
 
@@ -43,6 +43,7 @@ Supports TIFF/OME-TIFF (including multi-file OME filesets), OpenEXR, NumPy NPY/N
 | FITS / DICOM / NetCDF / CZI / ND2 / LIF / SDT | Yes | Yes | No | Yes | Numeric HDUs, DICOM frames, NetCDF variables, microscopy stacks, FLIM/TCSPC histograms |
 | HDR | No | No | No | Yes | Radiance RGBE, decoded to float32 |
 | PFM | No | No | No | Yes | Portable Float Map |
+| Sintel DPT | No | No | No | Yes | Depth in metres, detected by header if the file type is unassigned |
 | PPM / PGM / PBM / PAM | Yes | Yes | No | No | PBM is 1-bit, shown as 8-bit; PAM greyscale or RGB, with or without alpha |
 | PNG | Yes | Yes | No | No | Palette PNGs become 8-bit RGBA |
 | SGI RGB | Yes | Yes | No | No | Uncompressed and RLE, grey or RGB with optional alpha |
@@ -64,7 +65,7 @@ Supports TIFF/OME-TIFF (including multi-file OME filesets), OpenEXR, NumPy NPY/N
 - **Measurement**: regions of interest with area, perimeter, mean/StdDev/min/max, integrated density, centroid, fitted ellipse, Feret diameters and circularity, in physical units from OME-TIFF or TIFF resolution tags. Line intensity profiles, a magic wand, eighteen auto-threshold methods compared side by side, and particle analysis with watershed splitting. Statistics use the raw sample values and report NaN/Infinity instead of counting them as zero. ROIs save as JSON; ImageJ `.roi` and `RoiSet.zip` can be imported; results export as CSV or `.xlsx`.
 - **Layers**: composite several images, for example to take a difference or apply a mask. Layered documents keep nested groups, visibility and filters; approximated or unsupported operations are reported, not hidden.
 - **Compressed files**: TIFF, EXR, NumPy, NIfTI, FITS, NetCDF, DICOM, MRC, PFM, PPM and XCF files packed with gzip (`.nii.gz`, `.tif.gz`, …) open directly.
-- **Files other tools use too**: NRRD, MATLAB, PyTorch and raw files and Zarr folders open with **Open in Scientific Image Visualizer** in the project view's context menu.
+- **Files other tools use too**: Sintel DPT, NRRD, MATLAB, PyTorch and raw files and Zarr folders open with **Open in Scientific Image Visualizer** in the project view's context menu.
 - **NaN color**: choose how NaN values are displayed.
 - **Export**: save the rendered view as PNG.
 - **Controls**: zoom, size, normalization, gamma and exposure are IDE status bar widgets; other actions are in the viewer's right-click menu.

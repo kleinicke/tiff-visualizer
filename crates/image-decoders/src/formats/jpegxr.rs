@@ -1,4 +1,4 @@
-//! Standalone JPEG XR files (`.jxr`, `.wdp`, `.hdp`).
+//! JPEG XR in TIFF and CZI, and standalone files (`.jxr`, `.wdp`, `.hdp`).
 //!
 //! The codestream is the same one TIFF carries under compression 34934, so the
 //! decoding is the vendored `jpegxr` crate's; what this module adds is the
@@ -9,9 +9,12 @@
 //! RGBE) and fixed-point formats are expanded here as the standard (T.832)
 //! defines them; one that is left is refused by name before it is decoded.
 
-use super::half::f16_to_f32;
-use super::json_value::{to_json_string, JsonValue};
-use super::scientific_common::ScientificParsed;
+#[cfg(feature = "jpegxr")]
+use super::{
+    half::f16_to_f32,
+    json_value::{to_json_string, JsonValue},
+    scientific_common::ScientificParsed,
+};
 use crate::DecodeError;
 
 /// A JPEG XR codestream decoded to tightly packed, native-endian rows.
@@ -23,12 +26,14 @@ use crate::DecodeError;
 /// prevents the three callers from acquiring subtly different handling.
 pub(crate) struct DecodedJpegXrPixels {
     pub width: u32,
+    #[cfg(any(feature = "tiff", feature = "jpegxr"))]
     pub height: u32,
     pub channels: u32,
     pub bits_per_sample: u32,
     pub format: jpegxr::PixelFormat,
     /// The pixel format promises an alpha channel the file does not hold. The
     /// samples are opaque then.
+    #[cfg(feature = "jpegxr")]
     pub lacks_alpha: bool,
     /// Colour samples are always in RGB order, also for the BGR formats.
     /// Shorter than `height` rows when the data ends early: the rows from
@@ -36,6 +41,7 @@ pub(crate) struct DecodedJpegXrPixels {
     pub pixels: Vec<u8>,
 }
 
+#[cfg(feature = "tiff")]
 impl DecodedJpegXrPixels {
     pub fn row_bytes(&self) -> usize {
         let width = self.width as usize;
@@ -134,16 +140,19 @@ pub(crate) fn decode_jpegxr_pixels(
 
     Ok(DecodedJpegXrPixels {
         width,
+        #[cfg(any(feature = "tiff", feature = "jpegxr"))]
         height,
         channels,
         bits_per_sample,
         format,
+        #[cfg(feature = "jpegxr")]
         lacks_alpha,
         pixels,
     })
 }
 
 /// Samples of a standalone file, ready for display.
+#[cfg(feature = "jpegxr")]
 struct Samples {
     data: Vec<f32>,
     channels: u32,
@@ -156,6 +165,7 @@ struct Samples {
 
 /// Expand the pixel formats that are not one plain sample after another.
 /// `None` when the format is a plain one.
+#[cfg(feature = "jpegxr")]
 fn expand_packed(decoded: &DecodedJpegXrPixels) -> Result<Option<Samples>, DecodeError> {
     let unsigned = |data, channels, bits, max: u32| Samples {
         data,
@@ -231,6 +241,7 @@ fn expand_packed(decoded: &DecodedJpegXrPixels) -> Result<Option<Samples>, Decod
 }
 
 /// The samples of a format that stores one plain sample after another.
+#[cfg(feature = "jpegxr")]
 fn plain_samples(decoded: &DecodedJpegXrPixels) -> Result<Samples, DecodeError> {
     let halves = || decoded.pixels.as_chunks::<2>().0.iter();
     let words = || decoded.pixels.as_chunks::<4>().0.iter();
@@ -313,6 +324,7 @@ fn plain_samples(decoded: &DecodedJpegXrPixels) -> Result<Samples, DecodeError> 
 /// The sample to paint white in a picture that stores linear light, where 1.0
 /// is only the darkest white a screen may have (80 nits in a Windows
 /// screenshot): the brightest colour of 99 pixels in 100, never below 1.0.
+#[cfg(feature = "jpegxr")]
 fn hdr_white(samples: &[f32], channels: usize) -> f64 {
     const PIXELS: usize = 1 << 20;
     let step = (samples.len() / channels).div_ceil(PIXELS).max(1);
@@ -330,6 +342,7 @@ fn hdr_white(samples: &[f32], channels: usize) -> f64 {
     (f64::from(*white) * 100.0).ceil().max(100.0) / 100.0
 }
 
+#[cfg(feature = "jpegxr")]
 pub(crate) fn decode_jpegxr_impl(data: &[u8]) -> Result<ScientificParsed, DecodeError> {
     let decoded = decode_jpegxr_pixels(data, "JPEG XR")?;
     let (width, height, format) = (decoded.width, decoded.height, decoded.format);

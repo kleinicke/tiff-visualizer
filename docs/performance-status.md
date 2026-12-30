@@ -13,6 +13,159 @@ Machine caveat: M1 Pro, 16 GB, heavy swap, and background load averages of
 end-to-end times. Long single-window runs get throttled (see the practical
 notes); compare batched runs only.
 
+## Reading TIFF LZW codes in groups, 28 December 2026
+
+A single 64-bit load covers four 9–12 bit codes at any bit offset. If
+they are four literals and the dictionary has room before the next width
+change, emit the bytes and their dictionary positions together. Otherwise,
+consume the codes individually from that word. A Clear discards the
+lookahead, and short tails must have enough bits for the next code before
+padding. Keeping the dictionary indexed by output position mattered. A
+variant that treated literals and strings alike improved some photos but
+regressed random inputs by up to 45%.
+
+Compared with `0c548e1e` on an M1 Pro. `ITER=14 node
+scripts/benchmark-tiff-ranges.mjs <old-media-wasm> <files...>` alternates
+builds within one process, verifies equal raw output, and discards the
+first pair. The warm median for a single decoder fell 7–20% across 11
+LZW files in the TIFF codec matrix. The VS Code column measures time to
+visible pixels with normal worker selection, 20 warm opens per build
+across eight sessions in 1.151.
+
+| TIFF | Range decode (ms) | VS Code visible (ms) |
+| --- | ---: | ---: |
+| Depth float32, predictor 1, 64 rows | 190.4 → 172.0 | 293.5 → 271.5 |
+| Depth float32, predictor 3, 16 rows | 145.5 → 129.5 | 280.5 → 262.5 |
+| Depth float32, predictor 3, 256 px tiles | 163.3 → 145.6 | 271.5 → 266 |
+| FFmpeg RGB24 | 128.4 → 102.6 | 302.5 → 290 |
+| RGB8, predictor 2, 32 rows | 34.7 → 32.3 | 165 → 160.5 |
+
+The single-worker FFmpeg file also improved in the other hosts. FFmpeg
+RGB24 went from 248 to 229 ms on the website and 418 to 392 ms with the
+JetBrains Java host in Chromium, 16 warm opens per build.
+For smaller photos that use eight workers, a repeat with 80 warm opens
+per build found little visible change. Grayscale stayed at 84 ms on the
+website and went from 201 to 200 ms on the Java host. RGB with predictor
+2 went from 95.5 to 98 ms on the website and 213 to 210 ms on the Java host.
+The uncompressed control was 175 → 179 ms in VS Code. Cold startup
+varied too much to draw a conclusion.
+
+Cross-checks included exact output against libtiff or the input arrays
+for 26 TIFFs (692,914,176 bytes), width changes and Clears at every bit
+offset against weezl, malformed streams, and a synthetic six-plane CZI
+built from 12 LZW blocks. Both whole and ranged CZI reads preserved all
+3,145,728 sample values. The TIFF WASM binary grew by 328 bytes.
+
+## Streaming PackBits and releasing the source, 28 December 2026
+
+A full file in memory still uses one PackBits decoder. While a large file
+arrives, the pool can finish decoding earlier by starting on the first
+strips or tile rows. Two ranges per worker were enough to overlap the read.
+Splitting a 32 MiB float image cost time and a 64 MiB one broke even. Three
+huge strips also gave little overlap. The new route requires at least
+16 bands, 80 MiB of decoded data and 32 MiB of input. It applies to
+single-channel float32 and RGB16 with top-left orientation, interleaved
+samples and predictor 1.
+The bounded preview and detail paths have their own policy.
+
+Warm median milliseconds against `440d3e51` on an M1 Pro follow. Compare
+within a column. VS Code 1.151 measures the extension's visible time.
+The website starts at file selection and the JetBrains Java smoke server
+test starts at page navigation in Chromium, excluding IDE startup. Both
+browser tests end at the first animation frame after the GPU fence.
+
+| PackBits input | VS Code visible | Website frame | JetBrains host frame |
+| --- | ---: | ---: | ---: |
+| `depth_f32_packbits_rows32.tif` | 299.5 → 280 | 218.5 → 173.5 | 293 → 244.5 |
+| Same pixels, 16-row strips, directory at end | 298 → 287 | 217 → 186.5 | 293.5 → 261.5 |
+| Same pixels, 256 × 256 tiles | 298.5 → 284.5 | 222 → 171.5 | 309 → 255 |
+| Same size with non-finite values replaced by zero | 234 → 236 | 172 → 124 | 264 → 228.5 |
+| 4096 × 4096 random RGB16 | 274 → 265 | 196.5 → 168.5 | 280 → 243.5 |
+| 4096 × 4096 float32 control, unchanged route | 228 → 227 | 164.5 → 162.5 | 259 → 257.5 |
+
+- Use `scripts/benchmark-vscode.mjs` with `BENCH_DIR` pointing to the
+  six inputs, `ITER=7 BATCH=6`. Eight windows in ABBA BAAB order gave
+  24 warm opens per file per build, 336 opens in total and zero timer
+  fallbacks. Load was 4.3–6.5 at window start. Small differences are
+  uncertain. A separate interleaved trial favoured streaming on 19 of 20
+  matched opens of the 32-row depth image. In a streamed trace the decode
+  interval includes waiting for more bytes, so it can grow as total time falls.
+- Use `scripts/benchmark-web.mjs` with `WEB_REFERENCE` and `ITER=13`.
+  Each browser test alternated the builds, with 12 warm pairs per file.
+  Every enabled input reached the frame earlier in all 12 pairs on both hosts.
+- Generate variants from the 5120 × 5120 single-channel float32 depth
+  image in `tiff-codec-tag-matrix` with libtiff `tiffcp -L -c packbits`
+  and either `-s -r 16` or `-t -w 256 -l 256`. Keep one copy with
+  the directory at the end and move the directory ahead of the blocks for
+  the tiled comparison. Use `npm run test:strip-parallel -- /path/to/*.tif`
+  to compare to the whole decoder. The independent check decoded back
+  with `tiffcp -c none` and compared SHA-256 of every sample byte.
+  Seven browser inputs matched the reference build on full RGBA readback,
+  both with default settings and with gamma and brightness changed.
+
+A streamed image can skip transferring its source to the bootstrap worker.
+The page then held the entire file through both the stream and the early
+message filter's closure. Clearing just the stream saved zero bytes.
+Release the filter when the viewer takes over, and drop the stream's
+reference once a claimed read settles. This preserves borrowed samples and
+allows multipage sources to stay with their processor.
+
+In isolated VS Code 1.151 webviews, let the file settle, collect garbage
+twice and read `Runtime.getHeapUsage().backingStorageSize` on the second
+collection. Two opens of each 100 MiB float image per build gave 131.26 →
+101.98 MiB for Deflate and 139.66 → 101.98 MiB for LZW, freeing the
+29.28 and 37.68 MiB encoded inputs. Uncompressed and PackBits stayed
+within 0.02 MiB of the baseline. An intermediate build that streamed
+PackBits without this fix kept an extra 100.78 MiB. This measures buffers
+retained while the file is open. Process memory and peak allocation also
+depend on the workers, graphics driver and garbage collection.
+
+A separate uncompressed trial avoided the bootstrap worker for native
+float32 views. The decode label fell from 16 to 8 ms but display statistics
+then took 11 ms. Scanning arriving bands also failed to improve both
+one-strip and many-strip images consistently over 448 opens. The worker
+remains in use.
+
+## LZMA TIFF strips and tiles, 28 December 2026
+
+The extended codec build now reads XZ streams directly from each compressed
+block with `lzma-rust2`. The core TIFF module is byte-identical to
+`9b2747da`. Reusing the previous decoder's dictionary helped the libtiff RGB
+file by 6% and left the largest file within measurement noise.
+
+These are warm medians in milliseconds before → after, with the same files
+from `tiff-codec-tag-matrix` on both builds.
+
+| Input | One WASM decoder | VS Code visible | Website frame | JetBrains host frame |
+| --- | ---: | ---: | ---: | ---: |
+| `depth_f32_lzma_pred3_rows32.tif` | 2322 → 1711 | 699 → 625 | 569 → 468 | 617 → 523 |
+| `photo_imagemagick_gray_lzma.tif` | 293 → 221 | 244 → 238 | 183 → 162 | 278 → 263 |
+| `photo_libtiff_lzma_pred2_rows32.tif` | 568 → 474 | 368 → 299 | 243 → 210 | 345 → 312 |
+| `photo_rgb8_lzma_pred2_rows32.tif` | 516 → 412 | 297 → 278 | 218 → 183 | 308 → 295 |
+
+- Save `codec-wasm.js` and `codec-wasm.wasm` from the reference build. Run
+  `CODEC=1 ITER=10 node scripts/benchmark-tiff-ranges.mjs /path/to/reference /path/to/tiff-codec-tag-matrix/*lzma*.tif`.
+  This alternates the modules on prepacked data and checks every output byte.
+  The first call on the depth file took 2418 → 1756 ms. With `UNITS=6 ITER=16`,
+  its first six strips took 18.8 → 14.9 ms warm.
+- Run `scripts/benchmark-vscode.mjs` with `BENCH_DIR` pointing to the matrix,
+  `ONLY=lzma ITER=9 BATCH=4`. VS Code 1.151 ran four fresh windows in
+  reference, candidate, candidate, reference order. All 144 opens reported
+  visible times without timer fallbacks. Each build has 16 warm opens per
+  file. System load varied, so small end-to-end differences are uncertain.
+- Use `scripts/benchmark-web.mjs` with `WEB_REFERENCE` and `ITER=11`.
+  The browser numbers include the first animation frame after the GPU
+  fence, with ten warm measurements per build. The website starts at file
+  selection. The JetBrains measurement starts at page navigation in a fresh
+  Chromium page backed by the Java smoke server, excluding IDE startup.
+  Compare builds within each column because their starting points differ.
+
+The 64 MiB dictionary limit still applies. An oversized decoded strip must
+also have an XZ index that declares the extra data. A corrupt LZMA2 length
+can otherwise look like a padded final strip. In addition to the Rust
+checks, `scripts/compare-wasm-builds.mjs --with-codecs` matched all 211
+TIFFs in the fixture and codec sets.
+
 ## Refinement at fractional viewport edges, 27 December 2026
 
 At 2× zoom, scrolling 1,025 CSS pixels into a scan with a 1,024-pixel

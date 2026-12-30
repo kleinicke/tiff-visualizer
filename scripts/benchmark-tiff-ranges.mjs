@@ -3,6 +3,8 @@
  * Compare the core WASM strip decoder with a saved build, without disk,
  * worker scheduling or rendering in the timing. Run npm run compile first.
  * The reference directory contains tiff-wasm.js and tiff-wasm.wasm.
+ * For LZMA or other extended codecs, use CODEC=1 and save codec-wasm.js
+ * and codec-wasm.wasm instead.
  *
  *   node scripts/benchmark-tiff-ranges.mjs /tmp/ref image.tif ...
  *   UNITS=40 ITER=12 node scripts/benchmark-tiff-ranges.mjs /tmp/ref image.tif
@@ -23,8 +25,9 @@ assert(files.length && Number.isSafeInteger(iterations) && iterations >= 2 && Nu
 	'Pass the reference directory, TIFF paths, ITER >= 2 and UNITS >= 1');
 
 async function load(directory) {
-	const module = await import(pathToFileURL(path.resolve(directory, 'tiff-wasm.js')).href);
-	await module.default({ module_or_path: fs.readFileSync(path.resolve(directory, 'tiff-wasm.wasm')) });
+	const base = process.env.CODEC === '1' ? 'codec-wasm' : 'tiff-wasm';
+	const module = await import(pathToFileURL(path.resolve(directory, base + '.js')).href);
+	await module.default({ module_or_path: fs.readFileSync(path.resolve(directory, base + '.wasm')) });
 	return module;
 }
 

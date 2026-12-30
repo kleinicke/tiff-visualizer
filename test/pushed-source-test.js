@@ -49,7 +49,11 @@ async function main() {
 	const first = takePushedSource('a');
 	assert.deepEqual(requests.pop(), { type: 'sourceRequest', token: 't1', offset: 0 });
 	assert.equal(takePushedSource('a'), null, 'an offer is taken once');
-	post(chunk('t1', 0, 40));
+	const copied = chunk('t1', 0, 40);
+	post(copied);
+	if (typeof ArrayBuffer.prototype.transfer === 'function') {
+		assert.equal(copied.bytes.byteLength, 0, 'release a chunk once copied');
+	}
 	post(chunk('t1', 0, 40));
 	post(chunk('other', 40, 100));
 	post(chunk('t1', 40, 100));
@@ -65,6 +69,34 @@ async function main() {
 		const source = await pending;
 		assert.deepEqual(new Uint8Array(source), file);
 		assert.equal(source === bytes.buffer, bytes.byteOffset === 0);
+	}
+
+	// A chunk can be a view into a larger allocation. Keep other
+	// bytes in the allocation alive, even for a multi-piece push.
+	const shared = file.slice();
+	offerPushedSource('a', 'slices', 100);
+	const sliced = takePushedSource('a');
+	post({ type: 'sourceChunk', token: 'slices', offset: 0, bytes: shared.subarray(0, 30) });
+	post({ type: 'sourceChunk', token: 'slices', offset: 30, bytes: shared.subarray(30) });
+	assert.deepEqual(new Uint8Array(await sliced), file);
+	assert.deepEqual(shared, file);
+
+	// A full view can also be backed by memory the engine does not let us detach.
+	const memory = new Uint8Array(new WebAssembly.Memory({ initial: 1 }).buffer);
+	memory[10] = 90;
+	offerPushedSource('a', 'fixed', memory.length + 1);
+	const fixed = takePushedSource('a');
+	post({ type: 'sourceChunk', token: 'fixed', offset: 0, bytes: memory });
+	post({ type: 'sourceChunk', token: 'fixed', offset: memory.length, bytes: Uint8Array.of(7) });
+	const assembled = new Uint8Array(await fixed);
+	assert.equal(assembled[10], 90);
+	assert.equal(assembled.at(-1), 7);
+
+	for (const bytes of [undefined, new Uint8Array()]) {
+		offerPushedSource('a', 'empty', 100);
+		const empty = takePushedSource('a');
+		post({ type: 'sourceChunk', token: 'empty', offset: 0, bytes });
+		await assert.rejects(empty, /invalid.*chunk/i);
 	}
 
 	// An error chunk rejects.
@@ -125,6 +157,22 @@ async function main() {
 	assert.deepEqual(requests.pop(), { type: 'sourceRequest', token: 'fresh', offset: 0 });
 	post(chunk('fresh', 0, 100));
 	assert.ok(Buffer.from(await fresh).equals(Buffer.from(file)));
+
+	// A switch can abort while it is reading a prefetch, too. Its
+	// listener and retry timer must be gone before the next switch.
+	for (const alreadyAborted of [false, true]) {
+		const signal = new AbortController();
+		offerPrefetch('pending', 'loading', 100, 8);
+		startPrefetch();
+		assert.equal(requests.pop()?.token, 'loading');
+		post(chunk('loading', 0, 30));
+		offerPushedSource('pending', 'switched', 100, 8);
+		if (alreadyAborted) signal.abort();
+		const pending = takePushedSource('pending', signal.signal);
+		if (!alreadyAborted) signal.abort();
+		post(chunk('loading', 30, 100));
+		await assert.rejects(pending, error => error.name === 'AbortError');
+	}
 
 	// Byte ranges (a PSD's layer section) of the current image, or of the
 	// page's first image, whose token the bootstrap names.

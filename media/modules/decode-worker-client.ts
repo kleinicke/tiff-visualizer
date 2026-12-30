@@ -1,7 +1,8 @@
 "use strict";
 
-import { readParallel, selectedFile, takeSelectedSource } from './selected-file.js';
+import { fetchSource, readParallel, selectedFile, takeSelectedSource } from './selected-file.js';
 import { sharedTiffModule } from './shared-tiff-module.js';
+import type { TiffImageStream } from './tiff-stream-prefix.js';
 
 /**
  * Main-thread client for the decode Web Worker (media/decode-worker.js).
@@ -74,14 +75,32 @@ async function fetchFirstArrayBuffer(urls: string[]): Promise<ArrayBuffer | null
 	return null;
 }
 
+interface BootstrapSource {
+	imageSourceUri?: string;
+	speculativeDecodePromise?: Promise<any>;
+	imageBufferPromise?: Promise<ArrayBuffer>;
+	imageBufferClaimed?: boolean;
+	imageStream?: TiffImageStream | null;
+}
+
 /**
  * The bootstrap's globals live as long as the page. Keeping the claimed
  * promises there kept the whole file in memory beside the decoded samples.
  * Other modules only ask whether there were such promises.
  */
-function dropClaimedSource(warmup: { speculativeDecodePromise?: Promise<any>; imageBufferPromise?: Promise<ArrayBuffer> }): void {
+function dropClaimedSource(warmup: BootstrapSource): void {
 	if (warmup.speculativeDecodePromise) { warmup.speculativeDecodePromise = Promise.resolve(null); }
-	if (warmup.imageBufferPromise) { warmup.imageBufferPromise = Promise.resolve(new ArrayBuffer(0)); }
+	if (warmup.imageBufferPromise) {
+		const stream = warmup.imageStream;
+		if (stream) {
+			// A streamed decode skips the worker transfer, so the stream still
+			// holds the file. The last chunk can arrive after the claim. Drop
+			// only this reference, keeping the processor's buffer usable.
+			const release = () => { stream.bytes = null; };
+			void warmup.imageBufferPromise.then(release, release);
+		}
+		warmup.imageBufferPromise = Promise.resolve(new ArrayBuffer(0));
+	}
 }
 
 export class DecodeWorkerClient {
@@ -561,14 +580,10 @@ export class DecodeWorkerClient {
 	 * worker-decoded formats.
 	 */
 	static async takeSpeculativeDecode(src: string, signal: AbortSignal | undefined, format: string, streamedMs = 0): Promise<any | null> {
-		const warmup = (globalThis as any).__tiffVisualizerDecoderWarmup as {
-			imageSourceUri?: string;
+		const warmup = (globalThis as any).__tiffVisualizerDecoderWarmup as BootstrapSource & {
 			speculativeFormat?: string;
-			speculativeDecodePromise?: Promise<any>;
 			speculativeDecodeMetrics?: { durationMs?: number; fileBytes?: number };
 			speculativeDecodeClaimed?: boolean;
-			imageBufferPromise?: Promise<ArrayBuffer>;
-			imageBufferClaimed?: boolean;
 			releaseImageStream?: () => void;
 		} | undefined;
 		if (warmup?.imageSourceUri !== src || warmup.speculativeFormat !== format ||
@@ -619,11 +634,8 @@ export class DecodeWorkerClient {
 	}
 
 	static async fetchArrayBuffer(src: string, signal: AbortSignal | undefined, format: string): Promise<ArrayBuffer> {
-		const warmup = (globalThis as any).__tiffVisualizerDecoderWarmup as {
-			imageSourceUri?: string;
-			imageBufferPromise?: Promise<ArrayBuffer>;
+		const warmup = (globalThis as any).__tiffVisualizerDecoderWarmup as BootstrapSource & {
 			sourceReadMetrics?: { responseMs?: number; arrayBufferMs?: number };
-			imageBufferClaimed?: boolean;
 		} | undefined;
 		if (warmup?.imageSourceUri === src && warmup.imageBufferPromise && !warmup.imageBufferClaimed) {
 			warmup.imageBufferClaimed = true;
@@ -688,7 +700,7 @@ export class DecodeWorkerClient {
 			return bytes;
 		}
 		const responseStart = performance.now();
-		const response = await fetch(src, { signal });
+		const response = await fetchSource(src, signal);
 		if (!response.ok) { throw new Error(`Could not read ${format} (HTTP ${response.status})`); }
 		PerfTrace.detail(`fetch-${format}-response`, performance.now() - responseStart);
 		const readStart = performance.now();
@@ -788,8 +800,7 @@ export class DecodeWorkerClient {
 		}
 		let localBuffer = response ? response.buffer : buffer;
 		if (!localBuffer || localBuffer.byteLength === 0) {
-			const refetched = await fetch(src, { signal });
-			localBuffer = await refetched.arrayBuffer();
+			localBuffer = await this.fetchArrayBuffer(src, signal, format);
 		}
 		// A processor whose local path can reach the codec module learns that
 		// the worker only lacked a codec, rather than falling back blindly.
