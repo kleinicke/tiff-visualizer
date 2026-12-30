@@ -8,6 +8,7 @@ import { PfmProcessor } from './pfm-processor.js';
 import { extraMetadataFields, reportIncompleteImage } from './incomplete-image.js';
 import { DecodeWorkerClient, type DecodeWorkerLike } from './decode-worker-client.js';
 import { DecoderVerdict, RangedFile } from './ranged-source.js';
+import { extensionOf } from './format-registry.js';
 import { isSourceOffered } from './pushed-source.js';
 import { displayTransform } from './icc-display.js';
 import { PerfTrace } from './perf-trace.js';
@@ -442,9 +443,13 @@ export class ScientificArrayProcessor extends PfmProcessor {
 	/** A LIF or LOF, or the files of a LAS X project, whose XML begins with none of the binary signatures. */
 	private async _openLeica(src: string, worker: DecodeWorkerLike, signal?: AbortSignal): Promise<RangedFile | null> {
 		const file = await RangedFile.open(src, signal);
-		if (!file || ![0x3c, 0xef, 0xfe, 0xff].includes(file.firstByte ?? 0)) { return file; }
+		// Old VS Code resource servers send the entire file for every Range.
+		// Without a usable probe, a project still needs its XML and siblings.
+		const isProject = file ? [0x3c, 0xef, 0xfe, 0xff].includes(file.firstByte ?? 0)
+			: ['xlef', 'xlcf', 'xlif'].includes(extensionOf(this.settingsManager.settings.resourceUri || src));
+		if (!isProject) { return file; }
 		const { openLasXProject } = await import('./las-x-project.js');
-		const { file: project, missing } = await openLasXProject(src, worker, signal);
+		const { file: project, missing } = await openLasXProject(src, worker, signal, !!file);
 		if (missing.length) {
 			const more = missing.length > 3 ? ` and ${missing.length - 3} more` : '';
 			this.vscode.postMessage({ type: 'showMessage', level: 'warning',

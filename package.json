@@ -802,7 +802,7 @@
     "test:raw-layout": "node test/raw-layout-test.js",
     "test:zarr": "node test/zarr-test.mjs",
     "test:unreadable-file": "node test/unreadable-file-test.js",
-    "test:format-sniffer": "node test/image-format-sniffer-test.js",
+    "test:format-sniffer": "node test/image-format-sniffer-test.js && node test/desktop-image-request-test.js",
     "test:geotiff": "node test/geotiff-test.js",
     "test:main-thread-wasm-wiring": "node test/main-thread-wasm-wiring-test.js",
     "test:tiff-parallel-routing": "node test/tiff-parallel-routing-test.js",
