@@ -16,6 +16,7 @@
  * was chosen for display speed.
  */
 
+import { CANVAS_SAFE_AXIS } from './canvas-limits.js';
 import { omeCoordinatesToIfd, omeIfdToCoordinates, type OmeMetadata } from './ome-tiff.js';
 
 export type TiffPageKind = 'image' | 'overview' | 'mask';
@@ -285,8 +286,20 @@ export function levelLabel(level: TiffPageEntry): string {
 	return `${scale} · ${level.width}x${level.height}`;
 }
 
-/** Intermediate display tiles for generated previews; never decode these as TIFF IFDs. */
+/** Stored strips can fit the pixel budget but be too long for a canvas to draw. */
 export function scenePageDirectory(directory: TiffPageEntry[], fileBacked = false): TiffPageEntry[] {
+	const levels = withGeneratedLevels(directory, fileBacked);
+	// Split only the display grid. The decoder still needs the file's block sizes.
+	const oversized = (level: TiffPageEntry) => Math.min(level.width, level.blockWidth) > CANVAS_SAFE_AXIS
+		|| Math.min(level.height, level.blockHeight) > CANVAS_SAFE_AXIS;
+	if (!levels.some(oversized)) { return levels; }
+	return levels.map(level => oversized(level)
+		? { ...level, blockWidth: Math.min(level.blockWidth, 2048), blockHeight: Math.min(level.blockHeight, 2048) }
+		: level);
+}
+
+/** Intermediate display tiles for generated previews; never decode these as TIFF IFDs. */
+function withGeneratedLevels(directory: TiffPageEntry[], fileBacked: boolean): TiffPageEntry[] {
 	const base = directory.find(level => level.generated);
 	const source = base && directory.find(level => level.index === base.parent);
 	if (!base || !source || source.blockWidth <= 0 || source.blockHeight <= 0) { return directory; }

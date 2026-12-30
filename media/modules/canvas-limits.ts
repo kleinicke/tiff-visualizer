@@ -1,3 +1,6 @@
+/** Conservative per-axis limit for canvases shared across viewer hosts. */
+export const CANVAS_SAFE_AXIS = 16_384;
+
 /** Chromium does not back a 2D canvas with more pixels than this: drawing does nothing and reads return zeros. */
 export const MAX_CANVAS_AREA = 268_435_456;
 

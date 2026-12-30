@@ -36,7 +36,7 @@ import { bandDescription } from './modules/gdal-metadata.js';
 import { nanIsTransparent, nextNanColor as nextNanColor_, resolveNanColor } from './modules/nan-color.js';
 import type { TiffPageEntry } from './modules/tiff-pages.js';
 import { PngProcessor } from './modules/png-processor.js';
-import { MAX_CANVAS_AREA } from './modules/canvas-limits.js';
+import { CANVAS_SAFE_AXIS, MAX_CANVAS_AREA } from './modules/canvas-limits.js';
 import { TgaProcessor } from './modules/tga-processor.js';
 import { WebImageProcessor } from './modules/web-image-processor.js';
 import { CameraRawProcessor } from './modules/camera-raw-processor.js';
@@ -1760,8 +1760,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	 * own to ask. `canvasCanHold` still probes for the cases past these, which
 	 * differ between platforms and hosts.
 	 */
-	const CANVAS_SAFE_AXIS = 16384;
-	const CANVAS_SAFE_AREA = 16384 * 16384;
+	const CANVAS_SAFE_AREA = CANVAS_SAFE_AXIS * CANVAS_SAFE_AXIS;
 	/** An ImageData's backing store is one typed array: 2^31-1 bytes at most. */
 	const IMAGE_DATA_MAX_BYTES = 2 ** 31 - 1;
 	/**

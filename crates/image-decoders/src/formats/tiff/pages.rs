@@ -105,6 +105,11 @@ impl TiffPageFacts {
         self.tile_width > 0 && self.tile_length > 0
     }
 
+    // The short side can round to the same pixel count at several levels.
+    fn long_side(&self) -> u32 {
+        self.width.max(self.height)
+    }
+
     /// Whether this is `full` at a smaller size: both axes shrunk by the same
     /// factor. Writers round every level differently, so each axis may be off
     /// by a pixel or two percent.
@@ -132,7 +137,7 @@ impl TiffPageFacts {
             && self.samples_per_pixel == full.samples_per_pixel
             && self.bits_per_sample == full.bits_per_sample
             && self.photometric == full.photometric
-            && u64::from(self.width) * 3 <= u64::from(full.width) * 2
+            && u64::from(self.long_side()) * 3 <= u64::from(full.long_side()) * 2
             && self.has_shape_of(full)
     }
 }
@@ -208,7 +213,8 @@ pub fn classify_pages(facts: &[TiffPageFacts]) -> Vec<TiffPageInfo> {
         }
         let reduction = match (kind, parent) {
             (TiffPageKind::Overview, Some(parent)) => {
-                ((f64::from(facts[parent].width) / f64::from(page.width)).round() as u32).max(1)
+                let ratio = f64::from(facts[parent].long_side()) / f64::from(page.long_side());
+                (ratio.round() as u32).max(1)
             }
             _ => 1,
         };
@@ -415,6 +421,27 @@ mod tests {
             tile_length: tile,
             rows_per_strip: 16,
             ..TiffPageFacts::default()
+        }
+    }
+
+    #[test]
+    fn overview_reduction_uses_the_long_axis() {
+        // Rounding a short side up to a whole pixel can hide the entire reduction.
+        for (width, height) in [(1u32, 66_336u32), (113, 66_336), (66_336, 1)] {
+            let facts = [1, 2, 4, 8, 16].map(|scale| {
+                page(
+                    width.div_ceil(scale),
+                    height.div_ceil(scale),
+                    0,
+                    u64::from(scale > 1),
+                )
+            });
+            let levels = classify_pages(&facts);
+            let factors: Vec<_> = levels.iter().map(|level| level.reduction).collect();
+            assert_eq!(factors, [1, 2, 4, 8, 16]);
+            // Tiled writers sometimes omit the reduced-image flag.
+            let tiled = facts.map(|f| page(f.width, f.height, 256, 0));
+            assert_eq!(parents(&tiled), [None, Some(0), Some(0), Some(0), Some(0)]);
         }
     }
 
