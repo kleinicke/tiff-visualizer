@@ -29,15 +29,26 @@ export class HeicProcessor extends WebImageProcessor {
         PerfTrace.mark('heic-container');
 
         const start = performance.now();
-        let engine = 'browser HEVC decoder';
+        // A hardware video decoder can expand the grey auxiliary picture
+        // from video range and clip distinct opacity values to 255. Prefer
+        // the host's whole-image converter for files with transparency.
+        const systemFirst = !!plan.alpha && systemDecodeAvailable();
+        let engine = systemFirst ? 'system image converter' : 'browser HEVC decoder';
         let decoded: { image: ImageData; hasAlpha: boolean };
         try {
-            decoded = await decodeHeic(file, plan, signal);
+            decoded = systemFirst ? await this._systemDecode(file, signal) : await decodeHeic(file, plan, signal);
         } catch (error) {
-            if (!(error instanceof HevcUnavailableError)) throw error;
-            console.warn(`[HEIC] ${error.message}; ${systemDecodeAvailable() ? 'asking the system converter' : 'no system converter here'}`);
-            decoded = await this._systemDecode(file, signal);
-            engine = 'system image converter';
+            signal?.throwIfAborted();
+            if (systemFirst) {
+                engine = 'browser HEVC decoder';
+                try { decoded = await decodeHeic(file, plan, signal); }
+                catch (fallback) { throw fallback instanceof HevcUnavailableError ? error : fallback; }
+            } else {
+                if (!(error instanceof HevcUnavailableError)) throw error;
+                console.warn(`[HEIC] ${error.message}; ${systemDecodeAvailable() ? 'asking the system converter' : 'no system converter here'}`);
+                decoded = await this._systemDecode(file, signal);
+                engine = 'system image converter';
+            }
         }
         signal?.throwIfAborted();
         PerfTrace.mark('decode-heic');

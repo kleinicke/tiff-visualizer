@@ -46,9 +46,6 @@ function requestDocuments(vscode: { postMessage: (message: any) => any }, resour
 	});
 }
 
-/** The end of `Content-Range`: the size of the whole file. */
-const sizeOf = (response: Response): number => Number(/\/(\d+)$/.exec(response.headers.get('content-range') || '')?.[1]);
-
 /** A folder whose files have addresses below `src`. */
 export class ResourceFiles implements ZarrFiles {
 	private readonly _sizes = new Map<string, number>();
@@ -68,13 +65,26 @@ export class ResourceFiles implements ZarrFiles {
 		const response = await this._fetch(key, signal, start === undefined ? undefined : `bytes=${start}-${start + length - 1}`);
 		if (response.status === 404) { return null; }
 		if (!response.ok) { throw new Error(`${key} could not be read (${response.status})`); }
-		const bytes = new Uint8Array(await response.arrayBuffer());
-		if (start === undefined) { return bytes; }
+		let range: { total: number, length: number } | undefined;
 		if (response.status === 206) {
-			this._sizes.set(key, sizeOf(response));
-			return bytes;
+			// Older VS Code versions send a complete shard with status 206,
+			// even for the one-byte probe. Only slice it when the range and
+			// the body both confirm that we have every byte.
+			const match = /^bytes (\d+)-(\d+)\/(\d+)$/i.exec(response.headers.get('content-range') || '');
+			const from = Number(match?.[1]), end = Number(match?.[2]) + 1, total = Number(match?.[3]);
+			const whole = from === 0 && end === total;
+			if (!Number.isSafeInteger(total) || end <= from ||
+				(!whole && (from !== start || end !== Math.min(start + length, total)))) {
+				await response.body?.cancel();
+				throw new Error(`${key} returned an invalid chunk range`);
+			}
+			range = { total, length: end - from };
 		}
-		this._sizes.set(key, bytes.length);
+		const bytes = new Uint8Array(await response.arrayBuffer());
+		if (range && bytes.length !== range.length) { throw new Error(`${key} returned an incomplete chunk range`); }
+		if (start === undefined) { return bytes; }
+		this._sizes.set(key, range?.total ?? bytes.length);
+		if (range && bytes.length !== range.total) { return bytes; }
 		this._whole = { key, bytes };
 		return bytes.subarray(start, start + length);
 	}
