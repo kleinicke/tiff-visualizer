@@ -6,8 +6,11 @@ Builds solely from this repository. The independent 3D plugin lives in
 
 ## Build and try
 
-Requires JDK 21, Node 24, root npm dependencies (`npm ci`) and the existing
-WASM artifacts used by the website build.
+Use JDK 21, Node 24, the root npm dependencies (`npm ci`) and the committed
+WASM artifacts. The build uses the bundled compiler in a macOS IDE app.
+Gradle uses the IDE installed at `/Applications/PyCharm.app`
+for compilation and verification. Use `-PlocalIde=/path/to/IDE` to change it
+or `-PverificationIde=/path/to/IDE` to verify against a different installation.
 
 ```sh
 cd jetbrains
@@ -16,8 +19,9 @@ cd jetbrains
 ./gradlew runIde
 ```
 
-Install `build/distributions/scientific-image-visualizer-jetbrains-0.4.4.zip`
-using Settings → Plugins → gear → Install Plugin from Disk, then restart.
+To test the ZIP, choose Settings → Plugins → gear → Install Plugin from Disk.
+Select the newly built `scientific-image-visualizer-jetbrains-<version>.zip`
+in `build/distributions`, then restart.
 Remove the old `Scientific Image and 3D Visualizers` prototype first: its old ID
 means it is not replaced automatically. The standalone 3D Visualizer can remain installed.
 
@@ -77,9 +81,9 @@ their IDE identity and alternative editor. Geometry formats are not registered.
 All viewer assets are bundled locally, including workers and WASM.
 Native image status widgets, macOS pan/pinch adapters and the image engine are retained.
 
-Compatibility starts at build 243 with no artificial upper build limit.
-Plugin Verifier passes PyCharm 2024.3.5 and 2026.2.3; future IDE API changes
-can still require updates. JCEF is required. Display settings and view state persist for the IDE session (`ViewerSessionState`). Exports are sent to `ViewerServer` and saved by `ExportDialog`; browser downloads behave differently in each JCEF version.
+Compatibility starts at build 243 and requires JCEF. Gradle checks the chosen
+installation only. Display settings and view state persist for the IDE session
+(`ViewerSessionState`). Exports go through `ViewerServer` and `ExportDialog`.
 Format registration does not establish full variant support in this host.
 
 Without a local IDE, `scripts/test-host.sh` compiles and runs the tests for
@@ -105,7 +109,22 @@ the website format matrix through the real `ViewerServer` and compares decoded
 data and rendering with `test/web/goldens/format-matrix.json`. It needs only a
 JDK 21; CI runs it.
 
-A clean IDE install and physical trackpad checks are still needed.
+To check the actual embedded browser, open a small TIFF in a project in
+`runIde`. From the repository root, run the following in a second terminal.
+The first check intercepts the exported PNG before the native save dialog.
+The second reloads the editor with each supplied file. The bundled tiled TIFF
+checks the switch between half and full detail in both zoom directions.
+
+```sh
+node jetbrains/scripts/check-live-ide.mjs
+node jetbrains/scripts/check-jcef-transfer.mjs test-samples/house.tif test-samples/large/preview_pool_f32.tif
+```
+
+In LightEdit, run the first check with `--light-edit` to verify the embedded
+status bar. A project window exercises the IDE’s native status widgets.
+Set `JCEF_ENDPOINT` for a test instance on another port.
+
+A clean installation and physical trackpad tests remain part of release testing.
 See [release checklist](RELEASE.md) for the remaining publication gates and
 [prototype history](PROTOTYPE-HISTORY.md) for earlier development results.
 
@@ -124,11 +143,3 @@ Use the signing environment variables listed in RELEASE.md, or pass
 `private.pem` to `signPlugin verifyPluginSignature`. Keep private keys outside
 source control. Dependency notices are collected automatically from the local
 npm and Cargo dependency installations during packaging.
-
-Verify an installed IDE without downloading another SDK with
-`./gradlew verifyPlugin -PverificationIde=/Applications/PyCharm.app`.
-
-Local builds and tests use the installed `/Applications/PyCharm.app` (override with
-`-PlocalIde=/path/to/IDE`). Verification defaults to that same current IDE; older
-IDE versions are no longer downloaded or tested. The declared minimum compatibility
-version is unchanged; historical verification does not validate future changes.
