@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { readZarrDocuments } from '../../media/modules/zarr-folder';
 import { zarrFolder } from './zarrFolder';
+import { canWriteBeside } from './urlDownloads';
 import { Utils } from 'vscode-uri';
 import { linkedFileCandidates, readLinkedPaths } from '../../shared/linked-files';
 import { isImageFileName } from '../../media/modules/format-registry';
@@ -485,27 +486,24 @@ class PositionCopiedMessageHandler implements MessageHandler {
 // ---------------------------------------------------------------------------
 
 /**
- * Default directory for measurement output: next to the image being measured.
+ * Suggest a file next to the image for measurements, or in the workspace for a URL.
  *
  * Keeping results beside the data is the point of doing this inside an editor —
  * the CSV, the ROI sidecar, and the image end up in the same folder and the
  * same commit, instead of in whatever directory a separate application happened
  * to be pointed at.
  */
-function measurementDirectory(preview: ImagePreview): vscode.Uri {
-	return vscode.Uri.joinPath(preview.getCurrentImage(), '..');
-}
-
 async function writeMeasurementFile(
 	preview: ImagePreview,
 	fileName: string,
 	bytes: Uint8Array,
 	options: { open?: boolean } = {},
 ): Promise<void> {
-	const defaultUri = vscode.Uri.joinPath(measurementDirectory(preview), fileName);
-	const target = await vscode.window.showSaveDialog({ defaultUri });
-	if (!target) { return; }
+	let target: vscode.Uri | undefined;
 	try {
+		const defaultUri = preview.getManager().getExportUri(preview.getCurrentImage(), fileName);
+		target = await vscode.window.showSaveDialog({ defaultUri });
+		if (!target) { return; }
 		await vscode.workspace.fs.writeFile(target, bytes);
 	} catch (error) {
 		vscode.window.showErrorMessage(`Could not write ${fileName}: ${error}`);
@@ -549,7 +547,7 @@ class MeasureSaveBinaryMessageHandler implements MessageHandler {
 }
 
 /**
- * Save the ROI sidecar next to the image, without a dialog.
+ * Save beside a writable image. A remote or read-only image needs a save dialog.
  *
  * The path is derived from the image name (`image.tif.rois.json`) precisely so
  * that reopening the image can find it again; prompting for a location every
@@ -558,8 +556,12 @@ class MeasureSaveBinaryMessageHandler implements MessageHandler {
 class MeasureSaveSidecarMessageHandler implements MessageHandler {
 	handle(message: any, preview: ImagePreview): void {
 		const image = preview.getCurrentImage();
-		const target = image.with({ path: `${image.path}.rois.json` });
 		const bytes = new TextEncoder().encode(String(message.content ?? ''));
+		if (!canWriteBeside(image)) {
+			void writeMeasurementFile(preview, `${Utils.basename(image)}.rois.json`, bytes);
+			return;
+		}
+		const target = image.with({ path: `${image.path}.rois.json` });
 		void (async () => {
 			try {
 				await vscode.workspace.fs.writeFile(target, bytes);
@@ -639,9 +641,9 @@ class MeasureRequestImportMessageHandler implements MessageHandler {
 			const image = preview.getCurrentImage();
 			// Offer the conventional sidecar first, so the common case is one
 			// click rather than a directory hunt.
-			const defaultUri = kind === 'sidecar'
+			const defaultUri = kind === 'sidecar' && canWriteBeside(image)
 				? image.with({ path: `${image.path}.rois.json` })
-				: vscode.Uri.joinPath(measurementDirectory(preview), 'RoiSet.zip');
+				: preview.getManager().getExportUri(image, kind === 'sidecar' ? `${Utils.basename(image)}.rois.json` : 'RoiSet.zip');
 			const picked = await vscode.window.showOpenDialog({
 				defaultUri,
 				canSelectMany: false,
@@ -677,6 +679,7 @@ class MeasureCheckSidecarMessageHandler implements MessageHandler {
 	handle(_message: any, preview: ImagePreview): void {
 		void (async () => {
 			const image = preview.getCurrentImage();
+			if (/^https?$/.test(image.scheme)) { return; }
 			const sidecar = image.with({ path: `${image.path}.rois.json` });
 			let bytes: Uint8Array;
 			try {

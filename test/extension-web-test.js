@@ -42,11 +42,17 @@ async function main() {
 			registerCustomEditorProvider(id, provider) { providers.set(id, provider); return disposable(); },
 			registerWebviewPanelSerializer: disposable,
 			showQuickPick: async options => options[0],
-			showSaveDialog: async () => URI.parse('vscode-vfs://test/export.png'),
+			showSaveDialog: async options => options.defaultUri,
 			showInformationMessage() {},
 			showErrorMessage: message => errors.push(message),
 		},
-		workspace: { fs: { writeFile: async (uri, bytes) => writes.push({ uri, bytes }) } },
+		workspace: {
+			workspaceFolders: [{ uri: URI.parse('vscode-vfs://test/work') }],
+			fs: {
+				isWritableFileSystem: scheme => scheme !== 'readonly',
+				writeFile: async (uri, bytes) => writes.push({ uri, bytes }),
+			},
+		},
 	};
 	const module = { exports: {} };
 	const sandbox = vm.createContext({
@@ -78,9 +84,13 @@ async function main() {
 
 	// Drive the real command handler: activation alone cannot catch Node globals
 	// that are only accessed when a user exports a document.
+	const resource = URI.parse('vscode-vfs://test/sub/input.tif');
+	let current = resource;
+	let mode = 'layers';
 	Object.defineProperty(provider, 'activePreview', { value: {
-		resource: URI.parse('vscode-vfs://test/input.tif'),
-		getViewMode: () => 'layers',
+		resource,
+		getCurrentImage: () => current,
+		getViewMode: () => mode,
 		getLayerExportCompatibility: async () => [{ label: 'PNG', format: 'png' }],
 		exportLayerDocument: async () => ({ payload: 'AAH+/w==', warnings: [] }),
 	} });
@@ -88,6 +98,31 @@ async function main() {
 	assert.deepEqual(errors, [], 'export must not report a missing browser API');
 	assert.equal(writes.length, 1);
 	assert.deepEqual(Array.from(writes[0].bytes), [0, 1, 254, 255]);
+	assert.equal(writes[0].uri.toString(), 'vscode-vfs://test/sub/input.layers.png');
+
+	mode = 'collection';
+	current = URI.parse('vscode-vfs://other/Series%202/slice.004.tif?v=1#plane');
+	await commands.get('tiffVisualizer.exportLayers')();
+	assert.equal(writes[1].uri.toString(), 'vscode-vfs://other/Series%202/slice.004.png');
+
+	current = URI.parse('vscode-vfs://other/labels/scan.PNG');
+	await commands.get('tiffVisualizer.exportLayers')();
+	assert.equal(writes[2].uri.toString(), 'vscode-vfs://other/labels/scan-export.png');
+	for (const source of [
+		'https://example.test/tiles/img.tif?key=private',
+		'vscode-userdata:/storage/downloads/0123456789ab/img.tif',
+		'readonly:/archive/img.tif',
+	]) {
+		current = URI.parse(source);
+		await commands.get('tiffVisualizer.exportLayers')();
+		assert.equal(writes.at(-1).uri.toString(), 'vscode-vfs://test/work/img.png');
+	}
+	assert.equal(writes.length, 6);
+	assert.equal(provider.getExportUri(resource, '../data.csv').toString(), 'vscode-vfs://test/sub/data.csv');
+	assert.equal(provider.getExportUri(resource, '..'), undefined);
+	vscode.workspace.workspaceFolders = [];
+	assert.equal(provider.getExportUri(current, 'img.png'), undefined);
+	assert.deepEqual(errors, []);
 	context.subscriptions.forEach(item => item.dispose());
 	console.log('VS Code web bundle loading, activation, command registration and binary export passed.');
 }

@@ -373,13 +373,13 @@ export function registerImagePreviewCommands(
 			if (!selected) { return; }
 			const labels: Record<string, string> = { png: 'PNG Images', ora: 'OpenRaster Documents', xcf: 'GIMP XCF Documents', kra: 'Krita Documents', psd: 'Photoshop Documents' };
 			const suffix = activePreview.getViewMode() === 'layers' ? `.layers.${selected.format}` : `.${selected.format}`;
-			const sourcePath = activePreview.resource.path;
-			const filenameStart = sourcePath.lastIndexOf('/') + 1;
-			const extensionStart = sourcePath.lastIndexOf('.');
-			const defaultPath = extensionStart > filenameStart ? `${sourcePath.slice(0, extensionStart)}${suffix}` : `${sourcePath}${suffix}`;
+			const image = activePreview.getCurrentImage();
+			const name = uriBasename(image);
+			const dot = name.lastIndexOf('.');
+			const fileName = (dot > 0 ? name.slice(0, dot) : name) + suffix;
 			const saveUri = await vscode.window.showSaveDialog({
 				filters: { [labels[selected.format] || `${selected.format.toUpperCase()} Documents`]: [selected.format] },
-				defaultUri: vscode.Uri.file(defaultPath),
+				defaultUri: previewManager.getExportUri(image, fileName),
 			});
 			if (!saveUri) { return; }
 			const result = await activePreview.exportLayerDocument(selected.format, selected.colorBar);

@@ -38,7 +38,8 @@ TIFF stays at its original URL and is read in ranges so large tiled files can
 stream only the required blocks. Other formats are fetched into the extension's
 own storage. Nothing is written into your workspace. These copies are deleted
 after 30 days, and the oldest earlier when they exceed 1 GB together. **Clear
-Downloaded Images…** deletes them at once. Files open in a tab are kept.
+Downloaded Images…** removes unused copies. Cleanup keeps open images, exports,
+ROI files and older files it cannot identify as downloads.
 
 The same works in the [browser version](https://images.f-kleinicke.de): paste a
 link into the box on the start screen, or append `?url=<link>` to the address,
