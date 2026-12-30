@@ -22,6 +22,46 @@ const { GOLDEN_PATH, blockMeans, compare } = require('./format-matrix-common.cjs
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+// Hold the first range open after the header probe. A closed tab must
+// release both the host's HTTP request and callers waiting on the viewer.
+async function checkCloseDuringRead(vscode, automate, file) {
+	const { once } = require('node:events');
+	const bytes = fs.readFileSync(path.join(root, file));
+	let probe = true;
+	const server = require('node:http').createServer((request, response) => {
+		// Deny the direct webview fetch so the extension host reads the range.
+		if (request.headers.origin) { response.writeHead(403).end(); return; }
+		if (probe) {
+			probe = false;
+			const end = Math.min(bytes.length, Number(request.headers.range.split('-')[1]) + 1);
+			response.writeHead(206, { 'Content-Range': `bytes 0-${end - 1}/${bytes.length}` }).end(bytes.subarray(0, end));
+		} else {
+			server.emit('pendingRange', response);
+		}
+	});
+	let timer;
+	try {
+		server.listen(0, '127.0.0.1');
+		await once(server, 'listening');
+		const pending = once(server, 'pendingRange');
+		const url = 'http://127.0.0.1:' + server.address().port + '/slow.tif';
+		await vscode.commands.executeCommand('tiffVisualizer.openImageFromUrl', url);
+		const deadline = new Promise((_, reject) => {
+			timer = setTimeout(() => reject(new Error('Closing the TIFF left a pending request')), 10_000);
+		});
+		const [response] = await Promise.race([pending, deadline]);
+		const stopped = once(response, 'close');
+		const inspected = assert.rejects(automate(undefined, 'inspect'), /image preview was closed/i);
+		const closed = vscode.commands.executeCommand('workbench.action.closeAllEditors');
+		await Promise.race([Promise.all([stopped, inspected, closed]), deadline]);
+		console.log('PASS closing a remote TIFF stops the range read and inspection');
+	} finally {
+		clearTimeout(timer);
+		server.close();
+		server.closeAllConnections?.();
+	}
+}
+
 /** Matrix files opened again under names that say something else, or nothing; `.gz` names are compressed too. */
 const DISGUISED = [
 	['test-samples/png_u16_gray.png', 'scan.tif'],
@@ -129,6 +169,7 @@ exports.run = async () => {
 		}
 	}
 	fs.rmSync(disguises, { recursive: true, force: true });
+	if (files.includes(singleUse)) { await checkCloseDuringRead(vscode, automate, singleUse); }
 	console.log(`${cases.length - failures.length}/${cases.length} formats passed in VS Code`);
 	if (failures.length) throw new Error(`Formats failed in VS Code: ${failures.join(', ')}`);
 };

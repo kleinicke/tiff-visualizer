@@ -111,6 +111,7 @@ export class ImagePreview extends MediaPreview {
 	}
 
 	private postViewerMessage(message: HostToViewerMessage): Thenable<boolean> {
+		if (this.isDisposed) { return Promise.resolve(false); }
 		return this._webviewEditor.webview.postMessage(message);
 	}
 
@@ -371,27 +372,6 @@ export class ImagePreview extends MediaPreview {
 			}
 		}));
 
-		this._register(webviewEditor.onDidDispose(() => {
-			for (const request of this.depthRequests.values()) {
-				clearTimeout(request.timer); request.reject(new Error('The image preview was closed during depth export.'));
-			}
-			this.depthRequests.clear();
-			for (const request of this.automationRequests.values()) {
-				clearTimeout(request.timer); request.reject(new Error('The image preview was closed.'));
-			}
-			this.automationRequests.clear();
-			if (this.previewState === PreviewState.Active) {
-				this._sizeStatusBarEntry.hide(this);
-				this._zoomStatusBarEntry.hide(this);
-				this._normalizationStatusBarEntry.forceHide();
-				this._gammaStatusBarEntry.hide();
-				this._brightnessStatusBarEntry.hide();
-				this._layersStatusBarEntry.hide();
-				this._histogramStatusBarEntry.hide();
-				this._colorPickerModeStatusBarEntry.hide();
-			}
-		}));
-
 		// Initialize the image collection with the current image
 		this._imageCollection = [this.resource];
 
@@ -418,8 +398,25 @@ export class ImagePreview extends MediaPreview {
 	}
 
 	public override dispose(): void {
+		if (this.isDisposed) { return; }
+		// MediaPreview disposes the panel listeners as soon as the tab closes.
+		// A second onDidDispose listener can disappear before it runs.
+		for (const request of this.depthRequests.values()) {
+			clearTimeout(request.timer);
+			request.reject(new Error('The image preview was closed during depth export.'));
+		}
+		this.depthRequests.clear();
+		for (const request of this.automationRequests.values()) {
+			clearTimeout(request.timer);
+			request.reject(new Error('The image preview was closed.'));
+		}
+		this.automationRequests.clear();
+		this.cancelRemoteRanges();
+		this._switchGeneration++;
+		this._sourcePushGeneration++;
 		this._rangePushGeneration++;
 		this.cancelRawPreview();
+		this._pushableSources.clear();
 		this._rawFiles.clear();
 		if (this.previewState === PreviewState.Active) {
 			this._sizeStatusBarEntry.hide(this);
@@ -429,6 +426,7 @@ export class ImagePreview extends MediaPreview {
 			this._brightnessStatusBarEntry.hide();
 			this._layersStatusBarEntry.hide();
 			this._histogramStatusBarEntry.hide();
+			this._colorPickerModeStatusBarEntry.hide();
 		}
 		super.dispose();
 	}
@@ -1423,6 +1421,8 @@ export class ImagePreview extends MediaPreview {
 		const initial = this._initialProbe;
 		this._initialProbe = undefined;
 		const { stat, prefix } = initial ?? await this._manager.identifyResource(this.resource);
+		// A slow filesystem can finish probing after the tab has closed.
+		if (this.isDisposed) { return ''; }
 		const sourceSize = stat?.size;
 		if (nonce === this._latestRenderToken && this._imageCollection[this._currentImageIndex] === this.resource) {
 			this.setBinarySize(sourceSize);
@@ -2089,7 +2089,7 @@ export class ImagePreview extends MediaPreview {
 			const token = getNonce();
 			this._latestRenderToken = token;
 			const content = await this.getWebviewContents(token);
-			if (this.previewState === PreviewState.Disposed || token !== this._latestRenderToken) {
+			if (this.isDisposed || this.previewState === PreviewState.Disposed || token !== this._latestRenderToken) {
 				this._pushableSources.delete(token);
 				return;
 			}
@@ -2101,6 +2101,7 @@ export class ImagePreview extends MediaPreview {
 				if (previous !== token) { this._pushableSources.delete(previous); }
 			}
 			// The replaced page's push, if any, stops; the new page holds no prefetch.
+			this.cancelRemoteRanges();
 			this._sourcePushGeneration++;
 			this._rangePushGeneration++;
 			this.cancelRawPreview();
@@ -2197,6 +2198,11 @@ export class ImagePreview extends MediaPreview {
 		void pushSourceRange(webview, source.resource, source.size, token, id, offset, length, current, source.version);
 	}
 
+	private cancelRemoteRanges(): void {
+		for (const controller of this._remoteRanges.values()) { controller.abort(); }
+		this._remoteRanges.clear();
+	}
+
 	/** Reads a range of an image that is open here; the page cannot send the host anywhere else. */
 	private async onRemoteRangeRequest(message: { id?: unknown; url?: unknown; offset?: unknown; length?: unknown }): Promise<void> {
 		const id = String(message.id);
@@ -2207,6 +2213,8 @@ export class ImagePreview extends MediaPreview {
 		const answer = resource
 			? await fetchRemoteRange(resource.toString(), Number(message.offset), Number(message.length), controller.signal)
 			: { error: 'this image is not open' };
+		// A replacement page starts numbering requests from one again.
+		if (this._remoteRanges.get(id) !== controller) { return; }
 		this._remoteRanges.delete(id);
 		if (!controller.signal.aborted && this.previewState !== PreviewState.Disposed) {
 			void this.postViewerMessage({ type: 'remoteRangeResult', id, ...answer });
