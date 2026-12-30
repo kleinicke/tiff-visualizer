@@ -194,16 +194,19 @@ public class ViewerServerTest {
         try (ViewerServer server = new ViewerServer(source, "image", (name, content) -> received.add(java.util.Map.entry(name, content)));
                 ViewerServer without = new ViewerServer(source, "image")) {
             HttpClient client = HttpClient.newHttpClient();
+            java.util.function.BiFunction<ViewerServer, byte[], HttpRequest.Builder> put = (target, bytes) ->
+                HttpRequest.newBuilder(URI.create(target.url()).resolve("../export?name=..%2Fa%20b%2B%C3%A9..x-export.png"))
+                    .PUT(HttpRequest.BodyPublishers.ofByteArray(bytes));
+            var discard = HttpResponse.BodyHandlers.discarding();
+            // Rejection happens before reading the body. A multi-MB upload still in flight
+            // can reset the connection on Linux before the client receives the 403.
+            byte[] probe = {1, 2, 3};
+            assertEquals(403, client.send(put.apply(server, probe).build(), discard).statusCode());
+            assertEquals(403, client.send(put.apply(without, probe).header("Sec-Fetch-Site", "same-origin").build(), discard).statusCode());
+            assertTrue(received.isEmpty());
             byte[] body = new byte[3_000_000];
             new java.util.Random(1).nextBytes(body);
-            java.util.function.Function<ViewerServer, HttpRequest.Builder> put = target ->
-                HttpRequest.newBuilder(URI.create(target.url()).resolve("../export?name=..%2Fa%20b%2B%C3%A9..x-export.png"))
-                    .PUT(HttpRequest.BodyPublishers.ofByteArray(body));
-            var discard = HttpResponse.BodyHandlers.discarding();
-            assertEquals(403, client.send(put.apply(server).build(), discard).statusCode());
-            assertEquals(403, client.send(put.apply(without).header("Sec-Fetch-Site", "same-origin").build(), discard).statusCode());
-            assertTrue(received.isEmpty());
-            assertEquals(204, client.send(put.apply(server).header("Sec-Fetch-Site", "same-origin").build(), discard).statusCode());
+            assertEquals(204, client.send(put.apply(server, body).header("Sec-Fetch-Site", "same-origin").build(), discard).statusCode());
             var export = received.poll(10, java.util.concurrent.TimeUnit.SECONDS);
             assertNotNull(export);
             try {

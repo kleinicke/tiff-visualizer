@@ -28,6 +28,7 @@ import { sharedTiffModule } from './shared-tiff-module.js';
  */
 import { planHdr, type HdrPlan } from './hdr-plan.js';
 import { cropDetailSamples, isPackedTiffRgb, nativeTiffLayout, nativeTiffRaster, previewCarrier, sampleRawPreview } from './native-tiff.js';
+import type { TiffPageSource } from './ranged-tiff.js';
 import { tiffFirstIfdPrefix, tiffMetadataBytes, type TiffImageStream } from './tiff-stream-prefix.js';
 import type { CziTile } from './czi-tiles.js';
 import {
@@ -893,7 +894,7 @@ export async function tryParallelTiffPreview(
 		} catch { return null; }
 		if (!header) { return null; }
 		if (plan.compression === 1 && typeof wasm.decode_tiff_preview_range === 'function') {
-			const raw = nativeTiffLayout(plan, stream?.total ?? bytes.byteLength, false, true);
+			const raw = nativeTiffLayout(plan, stream?.total ?? bytes.byteLength);
 			if (raw) {
 				return await decodeRawPreview(buffer, bytes, plan, raw, header, wasm, reduction, planStart, stream, onDispatched);
 			}
@@ -1431,12 +1432,20 @@ export async function tryStreamingStripParallelDecode(
 		if (!prefix?.singleImage || !stream.bytes) { return null; }
 		await stream.whenAvailable(prefix.needed);
 		const head = prefix.metadata();
+		let result: StreamedTiffDecode;
 		if (wasm?.tiff_preview_reduction?.(head) > 0) {
 			const preview = await tryParallelTiffPreview(head, wasm, stream, onDispatched);
-			return preview ? { preview } : null;
+			if (!preview) { return null; }
+			result = { preview };
+		} else {
+			const strips = await tryStripParallelDecode(head, wasm, stream, onDispatched);
+			if (!strips) { return null; }
+			result = { strips };
 		}
-		const strips = await tryStripParallelDecode(head, wasm, stream, onDispatched);
-		return strips ? { strips } : null;
+		// An IFD can put every strip before the last chunk. A failed
+		// revision check there invalidates even a completed decode.
+		await stream.whenAvailable(stream.total);
+		return result;
 	} catch (error) {
 		console.warn('[StripPool] Streaming decode unavailable, waiting for the whole file:', error);
 		return null;
@@ -1523,7 +1532,17 @@ export async function decodeTiffPageStrips(buffer: ArrayBuffer, metadata: Uint8A
 	if (typeof wasm?.tiff_float_strip_plan_page !== 'function' || typeof wasm.tiff_strip_metadata_page !== 'function') { return null; }
 	const started = performance.now();
 	let plan: any;
-	try { plan = wasm.tiff_float_strip_plan_page(metadata, pageIndex); } catch { return null; }
+	try {
+		plan = wasm.tiff_float_strip_plan_page(metadata, pageIndex);
+		// Rust inspects JPEG markers for lossless or mislabeled RGB blocks
+		// and verifies JPEG 2000 tile dimensions. Other codecs need only the
+		// directory for both planning and tags, often KB instead of MB.
+		if (plan && metadata.byteLength < buffer.byteLength && needsImageBlocks(plan.compression)) {
+			plan.free();
+			metadata = new Uint8Array(buffer);
+			plan = wasm.tiff_float_strip_plan_page(metadata, pageIndex);
+		}
+	} catch { return null; }
 	if (!plan) { return null; }
 	try {
 		const readTags = (bytes: Uint8Array) => wasm.tiff_strip_metadata_page(bytes, pageIndex);
@@ -1540,11 +1559,48 @@ export async function decodeTiffPageStrips(buffer: ArrayBuffer, metadata: Uint8A
 		if (offsets.some((offset, i) => offset + counts[i] > buffer.byteLength)) { return null; }
 		const decoded = await decodeStripPlan(new Uint8Array(buffer), metadata, wasm, plan, started, undefined, undefined, pageIndex, 1);
 		if (!decoded) { return null; }
-		// Keep the range such a page has always had. For the extended codecs it
-		// covers every stored sample, alpha included and unrounded; for the
-		// others the viewer computes it, without alpha.
+		// Keep the decoder range for extended codecs. The integer RGBA
+		// range excludes alpha. Preserve unrounded extrema for wide data.
+		// Other codecs leave the range to the viewer.
 		if (!EXTENDED_TIFF_COMPRESSIONS.has(plan.compression)) { return { ...decoded, min: NaN, max: NaN }; }
 		return decoded.exactData ? { ...decoded, ...finiteRange(decoded.exactData) } : decoded;
+	} finally { plan.free(); }
+}
+
+function needsImageBlocks(compression: number): boolean {
+	return compression === 7 || (compression >= 33003 && compression <= 33005) || compression === 34712;
+}
+
+/** Direct reads for a page already stored in the order expected by its synthetic IFD. */
+export async function decodeDirectPage(source: TiffPageSource, wasm: any) {
+	if (typeof wasm?.tiff_float_strip_plan_page !== 'function' || typeof wasm.tiff_strip_metadata_page !== 'function') { return null; }
+	const started = performance.now();
+	const { header, total } = source;
+	const length = total - header.byteLength;
+	let plan: any;
+	try { plan = wasm.tiff_float_strip_plan_page(header, 0); } catch { return null; }
+	if (!plan) { return null; }
+	try {
+		if (plan.compression === 1) {
+			const layout = nativeTiffLayout(plan, total);
+			if (!layout || layout.first !== header.byteLength || layout.byteLength !== length || length > 128 * 1024 * 1024) { return null; }
+			const pixels = await source.read(header.byteLength, length);
+			return nativeTiffRaster(pixels, header, plan, b => wasm.tiff_strip_metadata_page(b, 0), started, undefined, 0, header.byteLength);
+		}
+		if (needsImageBlocks(plan.compression) || !shouldUseParallelTiffPlan(plan, length, true)) { return null; }
+		// Each worker will own a complete sequence of adjacent blocks.
+		const offsets: Float64Array = plan.offsets, counts: Float64Array = plan.counts;
+		if (offsets.length !== counts.length) { return null; }
+		let at = header.byteLength;
+		for (let i = 0; i < offsets.length; i++) {
+			if (!counts[i] || offsets[i] !== at || counts[i] > 0xffffffff) { return null; }
+			at += counts[i];
+		}
+		if (at !== total) { return null; }
+		const result = await decodeStripPlan(header, header, wasm, plan, started, source);
+		// PackBits used one worker here. As before, let the viewer measure
+		// the range without counting an alpha channel.
+		return result && plan.compression === TIFF_COMPRESSION_PACKBITS ? { ...result, min: NaN, max: NaN } : result;
 	} finally { plan.free(); }
 }
 
@@ -1581,7 +1637,7 @@ let nextPageWorker = 0;
 
 async function decodeStripPlan(
 	bytes: Uint8Array, metadata: Uint8Array, wasm: any, plan: any, planStart: number,
-	stream?: TiffImageStream, onDispatched?: () => void, pageIndex = 0,
+	stream?: TiffImageStream | TiffPageSource, onDispatched?: () => void, pageIndex = 0,
 	desiredWorkers = parallelTiffWorkerCount(plan),
 ): Promise<StripParallelResult | null> {
 	const stripCount: number = plan.strip_count;
@@ -1704,24 +1760,39 @@ async function decodeStripPlan(
 	const workerTimes = new Map<Worker, number>();
 	const dispatchStart = performance.now();
 	let dispatched = 0;
+	let readFailed = false;
 	// Several small pages or map tiles can decode at once, one worker each.
 	const firstWorker = ranges.length === 1 ? nextPageWorker++ : 0;
 	const jobs = ranges.map(async (range, index) => {
 		// Blocks, not units: a tile row contributes `blocksPerUnit` of them.
 		const firstBlock = range.first * blocksPerUnit;
 		const lastBlock = range.last * blocksPerUnit;
-		let source = bytes;
-		if (stream) {
-			let rangeEnd = 0;
-			for (let i = firstBlock; i < lastBlock; i++) {
-				rangeEnd = Math.max(rangeEnd, offsets[i] + counts[i]);
+		let blob: Uint8Array, rangeCounts: Uint32Array;
+		if (stream && 'read' in stream) {
+			const start = offsets[firstBlock];
+			const end = offsets[lastBlock - 1] + counts[lastBlock - 1];
+			try {
+				blob = new Uint8Array(await stream.read(start, end - start));
+			} catch (error) {
+				// A refused or stale range must never be retried as another page.
+				readFailed = true;
+				throw error;
 			}
-			await stream.whenAvailable(rangeEnd);
-			source = stream.bytes!;
-			// Released and transferred after an earlier range failed.
-			if (source.byteLength === 0) { throw new Error('stream bytes were released'); }
+			rangeCounts = new Uint32Array(counts.subarray(firstBlock, lastBlock));
+		} else {
+			let source = bytes;
+			if (stream && 'whenAvailable' in stream) {
+				let rangeEnd = 0;
+				for (let i = firstBlock; i < lastBlock; i++) {
+					rangeEnd = Math.max(rangeEnd, offsets[i] + counts[i]);
+				}
+				await stream.whenAvailable(rangeEnd);
+				source = stream.bytes!;
+				// An earlier range may have triggered a fallback transfer.
+				if (source.byteLength === 0) { throw new Error('stream bytes were released'); }
+			}
+			({ blob, rangeCounts } = packTiffRange(source, offsets, counts, firstBlock, lastBlock, jpegTables));
 		}
-		const { blob, rangeCounts } = packTiffRange(source, offsets, counts, firstBlock, lastBlock, jpegTables);
 		if (++dispatched === ranges.length) { onDispatched?.(); }
 		return activePool.run({
 			raw: !!raw,
@@ -1842,6 +1913,7 @@ async function decodeStripPlan(
 			if (part.max > max) { max = part.max; }
 		}));
 	} catch (error) {
+		if (readFailed) { throw error; }
 		console.warn('[StripPool] Range decode failed, falling back:', error);
 		return null;
 	} finally {

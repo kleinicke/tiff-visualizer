@@ -38,6 +38,8 @@ export class ImageNavigation<Metadata> {
   private candidate: CachedImage<Metadata> | null = null;
   constructor(private host: NavigationHost, private maxCachedBytes = DECODED_CACHE_MAX_BYTES) {}
   get signal(): AbortSignal { return this.controller.signal; }
+  /** A slider can already name the next slice while its pixels still wait for settings. */
+  get loading(): boolean { return this.state === 'loading'; }
 
   private settle(state: 'loading' | 'ready' | 'failed'): void {
     this.state = state;

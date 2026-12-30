@@ -13,6 +13,389 @@ Machine caveat: M1 Pro, 16 GB, heavy swap, and background load averages of
 end-to-end times. Long single-window runs get throttled (see the practical
 notes); compare batched runs only.
 
+## Integer previews, float ranges and CPU rendering, 29 December 2026
+
+A raw little-endian tile with 32-bit samples could enter the floating-point
+preview decoder even when its sample format was signed or unsigned integer.
+For example, the bit pattern for unsigned 10 produced about 1.4 × 10⁻⁴⁴.
+The fast path now requires a floating-point sample format. Compare the
+same integer tiles in both byte orders, through a single decoder and the
+preview pool. Check the sample under the pointer as well as the canvas.
+The Rust regression is `raw_tile_previews_observe_the_32_bit_sample_format`.
+
+Two separate experiments used the M1 Pro and VS Code 1.151 against
+`28ae2f83`. The table gives warm medians in milliseconds. Use
+`scripts/benchmark-vscode.mjs`, alternate builds in fresh windows and skip
+each first iteration. The last column counts pairs with a faster measured
+phase, either decode or render.
+
+| TIFF | Phase | Phase time | Time to visible | Faster pairs |
+| --- | --- | ---: | ---: | ---: |
+| Raw float32, 5,120 × 5,120 | Decode | 19.5 → 14.5 | 286 → 248.5 | 18/24 |
+| Raw float32, 8,192 × 8,192 | Decode | 49.5 → 42 | 607 → 547 | 22/24 |
+| Raw float32, 16,384 × 8,192, preview | Decode | 117 → 101 | 241 → 219.5 | 18/24 |
+| Raw gray16, 16,389 × 8,241 | Render | 488.5 → 394 | 900 → 816 | 14/16 |
+| Deflate gray16, 16,411 × 1,051 | Render | 57 → 46.5 | 201.5 → 177.5 | 16/16 |
+| Deflate RGB16, 1,051 × 16,411 | Render | 84 → 71 | 378 → 359 | 16/16 |
+| Deflate RGBA8, 16,411 × 1,051 | Render | 81 → 65 | 227.5 → 217.5 | 15/16 |
+
+**Float range.** Use `ITER=4` in 16 windows in ABBA BAAB BAAB ABBA order.
+Repeat the 5,120-square depth map in both dimensions, trimming to size.
+Use one strip at 8,192 square and 16-row strips elsewhere. For 4,096 or
+more samples the SIMD scan substitutes a known finite value for invalid
+inputs and counts the valid ones independently. Check with
+`npm run test:rust-stats`, including all-invalid planes, late finite samples
+and both signs of zero. The first 8,192-square open had a slower visible
+median (643 → 682.5) even with faster decoding (52 → 48). An unchanged
+RGB8 control also moved by 7.5 ms on warm opens. Website and JetBrains
+server tests in Chromium showed little change in frame time. Attribute
+only the measured scan savings to this change. Other CPUs need testing.
+
+**CPU fallback.** Use `ITER=5` in eight windows in BAAB ABBA order. Use
+little-endian strips of 127 rows for raw gray16 with values in [20, 65515],
+and 125 rows for level-1 Deflate with a full range and variable RGBA alpha.
+These images exceed the test GPU's texture size on one axis. Eligible
+integer images of at least 16,777,216 pixels use one reusable band of
+about 1 MiB or less for the canvas upload. The largest case previously
+needed a temporary 515 MiB RGBA frame. The first visible median there
+went from 903.5 to 826 ms in four pairs. A GPU-rendered RGB8 control
+split the warm pairs evenly. Check `test/image-renderer-bytes-test.js`
+and `test/web/wide-image-capture.spec.ts` for byte comparisons and the
+last partial band after range changes. The export path still returns a
+complete frame.
+
+## Large local TIFFs in VS Code, 29 December 2026
+
+Switching images used to send the entire next TIFF through the webview,
+even if opening it in a new editor would only send a preview. Both paths
+can now start from incoming strips or a host preview. A validated single
+image that fits at full resolution skips the host preview worker. On
+uncompressed unsigned 8- and 16-bit strips the worker can seek directly
+to the remaining preview rows once it has seen both possible extremes.
+Alpha does not count towards the RGB range. A late extreme, narrower
+range or floating-point data can still require scanning the whole raster.
+
+Warm medians in ms on VS Code 1.151 against `b1bb48ea`. The open and
+switch columns use the viewer's `visible` time. The last column is the
+median of the longest gaps between animation frames during a switch.
+
+| Raw TIFF | Separate editor | Next in collection | Frame gap |
+| --- | ---: | ---: | ---: |
+| RGB8 photo, 48,384 × 3,024 | 186 → 149 | 669.5 → 89 | 96.5 → 16.9 |
+| RGB8, early extremes, 48,771 × 2,757 | 168.5 → 134.5 | 603.5 → 75 | 77.3 → 16.3 |
+| RGBA8, late extremes, 65,537 × 1,171 | 172 → 165.5 | 414 → 98.5 | 46.8 → 17.2 |
+| Gray16, narrow range, 32,778 × 4,119 | 163 → 152.5 | 363 → 104.5 | 43.1 → 13.3 |
+| Float32, 16,384 × 8,192 | 249 → 259 | 881 → 218 | 102.7 → 21.2 |
+| Float32, 8,192 × 8,192, full resolution | 595.5 → 492.5 | 513 → 445.5 | 201.8 → 100.7 |
+
+Run `scripts/benchmark-vscode.mjs` with `ITER=5`, once for individual
+opens and once with `SCENARIO=collection` for ArrowRight switches. Use
+eight fresh windows per experiment in ABBA BAAB order. Skip each first
+round, leaving 16 comparisons per file. Use contiguous little-endian
+strips, 16 rows for the repeated photo and larger depth map, one strip
+for the smaller depth map and 127 rows for the synthetic integers.
+For the latter, keep values 20 codes inside the range and put the
+extremes in the first or last three rows as indicated. Alternate
+transparent and opaque alpha.
+
+The five preview cases won all 80 warm switch comparisons. The smaller
+depth map still needs every sample and won 11 of 16. Separate opens
+showed smaller gains. A second run from the same directory put the
+larger float file at 257.5 → 228 ms and the photo at 202 → 151.5 ms.
+The float result varied with load. A separate 216-open check of smaller
+integer files found changes of at most 5 ms in either direction.
+
+Repeating the collection run with both builds in the same directory
+confirmed all 120 preview wins, including first switches. Full-resolution
+switches varied. On the 8,192-square float file the first switch took
+473.5 → 501.5 ms in eight pairs and repeat switches took 420 → 383.5 ms.
+The first switch was also slower in a smaller four-file collection.
+Frame gaps typically shrank, but do not assume faster full-resolution
+switching. When testing the first switch, verify the on-screen counter.
+An early collection update used to race the creation of that control,
+which could leave the arrow keys inactive until another host update.
+
+For 1:1 detail, narrow crops of wide uncompressed rasters can use
+concurrent row reads on desktop. Eleven requests from the photo at the
+recorded viewport read 2.30 MiB instead of 104.46 MiB, taking 2.57 ms
+instead of 7.34 ms in the host reader over 18 warm pairs. Keep contiguous
+reads for browser crops where individual File slices cost more. During
+rapid switching, check the preview and visible 1:1 pixels against the
+old build and the original rows. Include a file edit during transfer
+and a retry after an edit. Both must discard the partial image.
+
+
+## Floating-point TIFF predictors and EXR, 29 December 2026
+
+A single-channel TIFF with floating-point prediction (Predictor 3)
+recovers the bytes of each row by taking a running sum. EXR ZIP and RLE
+need the same operation with a bias. The SIMD path now shifts lanes using
+contiguous shuffle indices and computes four 16-byte sums per group.
+Only the carry between vectors is serial. The scalar tail and the
+multi-channel predictor are unchanged.
+
+Warm medians in ms against `f68faf00`. The decoder column times one WASM
+instance processing prepacked ranges. It excludes file reads, packing,
+scheduling and rendering. The other columns include those stages. VS Code 1.151 uses the visible time in the viewer log.
+Website and JetBrains use a GPU fence and the next frame in Chromium.
+The JetBrains run uses the Java ViewerServer and excludes IDE startup.
+
+| Image | Decoder | VS Code | Website | JetBrains host |
+| --- | ---: | ---: | ---: | ---: |
+| Deflate strips | 183.51 → 178.26 | 217 → 208.5 | 147 → 165 | 239.5 → 235.5 |
+| Deflate tiles | 162.48 → 155.81 | 222.5 → 211 | 143 → 128 | 229 → 228.5 |
+| LZW strips | 126.07 → 120.18 | 226.5 → 225.5 | 157.5 → 156.5 | 311.5 → 289 |
+| LZW tiles | 136.06 → 130.22 | 225 → 225 | 145 → 134 | 295 → 261.5 |
+| Zstd tiles | 104.99 → 100.64 | 223 → 219 | 120.5 → 135.5 | 243 → 244.5 |
+| Zstd float64 | — | 223.5 → 222 | 134.5 → 140.5 | 245 → 244.5 |
+| EXR ZIP | 266.46 → 259.83 | 252.5 → 250.5 | 145.5 → 147 | 258 → 255 |
+| 105 MP TIFF | — | 583.5 → 552.5 | 506.5 → 540.5 | 396.5 → 391 |
+| 419 MP TIFF | 1611.94 → 1525.05 | 578 → 559.5 | 394.5 → 383.5 | 453.5 → 444 |
+| Raw control | — | 233 → 232.5 | 160.5 → 163 | 223.5 → 226 |
+
+The 419 MP image opens at 1/8 resolution. It reached the screen sooner
+in 15 of 20 warm VS Code pairs, 14 of 16 website pairs and 13 of 16
+JetBrains pairs. The 105 MP image opens at full resolution. Its results
+varied, as did those for the smaller files. The faster decoder alone
+does not predict the time to the first image.
+
+First opens were noisy. In eight pairs of fresh VS Code profiles the
+tiled LZW decode took 92.5 → 131 ms, slower in every pair. With both
+builds run from the same directory and worker tracing enabled, 16 new
+pairs gave 99 → 96 ms, faster in ten pairs. The slowest worker finished
+sooner in 12. In another 16 pairs, each in a fresh Chromium process with
+the file and decoder bytes in memory, WASM compilation took 4.16 → 4.02 ms
+and the slowest worker 44.46 → 39.56 ms. The decoded 100 MiB raster was
+identical across all 64 LZW strip and tile runs in Chromium. There is no
+consistent first-open speedup.
+
+For the decoder comparison, save the old `media/wasm` directory, compile
+the new build and run `RANGE_MIB=10 ITER=13 node scripts/benchmark-tiff-ranges.mjs
+<old-media-wasm> <files...>` on 5120 × 5120 float images from the codec
+matrix. For the 20480 × 20480, 64-row Deflate TIFF use `PREVIEW=8 ITER=7`
+with the same range size. The EXR row uses the same batching and run order
+with `decode_exr_zip_f32_blocks`. Alternate builds for each range and run,
+exclude the first pass, compare every output byte and check the preview
+extrema. For the host runs use `BATCH=0 ITER=6` in eight VS Code sessions
+(ABBA BAAB) and 17 interleaved opens per build in each browser host.
+
+Forty complete RGBA readbacks matched between builds across ten files
+at default settings and with gamma and brightness adjusted. Compare
+fresh browser launches in the same order. On this machine the first
+gamma render and later renders of one Deflate image differ by one
+shade at 28 of 26,214,400 pixels even with two copies of the old build.
+
+## Packed RGBA TIFFs, 29 December 2026
+
+The renderer, histogram and picker can read 8- and 16-bit integer RGB
+plus alpha directly from the interleaved pixels. Keeping a second set of
+four planes doubled raster storage. Contiguous uncompressed pixels can
+now share the input buffer. Scattered strips, padded tiles and swapped
+16-bit samples still need assembly or conversion. The decoder checks
+layout and byte counts first. Grayscale data bands keep their selectors.
+
+Warm median time to the visible image in ms against `33aa3455`. VS Code
+1.151 ran `scripts/benchmark-vscode.mjs` in eight sessions (ABBA BAAB),
+five opens per file per session, 16 warm measurements per build. All 520
+opens finished without a fallback. The website and Java ViewerServer each
+ran 338 opens in Chromium, 12 warm pairs per file, measured through a GPU
+fence. The server test excludes IDE startup. Background load varied, so
+read the small differences against the unchanged three-channel control.
+
+| TIFF | VS Code | Website | JetBrains host |
+| --- | ---: | ---: | ---: |
+| 4096² RGBA8 raw | 265.5 → 217.5 | 205.5 → 128.5 | 284.5 → 206.5 |
+| 3584² RGBA16 raw | 345 → 235 | 253 → 160 | 301.5 → 224.5 |
+| Raw big-endian tiles | 392.5 → 291.5 | 246 → 182.5 | 356.5 → 259 |
+| PackBits strips | 368 → 286.5 | 246.5 → 184.5 | 337.5 → 256.5 |
+| PackBits big-endian tiles | 388.5 → 287.5 | 271.5 → 197 | 353 → 258 |
+| Deflate strips | 218 → 195.5 | 154.5 → 104 | 256.5 → 228 |
+| Deflate tiles | 198 → 197 | 137.5 → 102.5 | 255 → 225 |
+| LZW strips | 218 → 199 | 139 → 113 | 269 → 228 |
+| Rotated big-endian LZW | 324.5 → 226 | 223 → 148 | 346 → 262 |
+| 3584² RGB16 raw control | 208 → 199.5 | 128.5 → 134 | 211.5 → 210.5 |
+
+The 16-bit files share a 3584 × 3584 colour ramp spanning 10922–50242
+and alpha values of 0, 32767 and 65535. Use 16-row strips, `tiffcp`
+with `-c zip:2`, `-c lzw:2` or `-c packbits`, 256² raw tiles, 128²
+Deflate tiles and 256 × 128 PackBits tiles. The rotated variant has
+orientation 6. The raw RGBA16 image arrived sooner in all 40 warm pairs
+across the three hosts. Both PackBits layouts improved in 15 of 16
+VS Code pairs. Tiled Deflate in VS Code was flat.
+
+In a separate trial, overlapping reads with PackBits decompression saved
+22 ms on the 98 MiB RGBA16 strips and 23 ms on the tiles in VS Code.
+Streaming 100 MiB RGBA8 added 20 ms on strips and 7 ms on tiles there.
+Only 16-bit RGBA joins RGB16 and float32 under the existing PackBits
+thresholds.
+
+A separate 64-open VS Code run measured webview backing storage after
+garbage collection via CDP `Runtime.getHeapUsage` (four measurements per
+build and file). The 98 MiB RGBA16 raster went from 198 to 100 MiB on
+raw, swapped raw tiles, LZW and both PackBits layouts. Raw RGBA8 went
+from 130 to 66 MiB and a 4032 × 3024 RGBA8 photo from 95 to 48.5 MiB.
+The RGB16 control stayed at 75.5 MiB. This measures retained buffers in
+one webview. GPU and process memory are outside the measurement.
+
+Alpha used to set the initial Auto range on some compressed files.
+Switching to RGB24 and back changed the contrast. The decoder and viewer
+now measure the three colour channels, preserving the original fourth
+sample. A 3-page LZMA fixture has RGB 100–163 and alpha 60000 on page
+one. Its first render now matches the uncompressed equivalent and the
+render after switching modes. `test/web/tiff-page-ranges.spec.ts`
+checks both ends of each ramp and the alpha values in both page directions.
+
+Decoded samples and metadata matched across 58 generated layouts
+(1,712,454,329 sample bytes). Of 510 full-resolution frame comparisons
+on 51 files, 28 changed as expected and matched uncompressed references.
+Another 160 captures checked larger images for repeatability, including
+100 comparisons between equivalent encodings. Each file was opened twice
+and captured at load, Auto, RGB24, Auto again and gamma adjustment.
+
+## PNG sample decoding, 29 December 2026
+
+A native PNG preview can appear while the worker is still decoding the
+samples used for measurements and display adjustments. Measure both.
+The WASM band reader now reconstructs rows with SIMD after the PNG crate
+inflates them. This applies to non-interlaced, non-animated images with
+3, 4, 6 or 8 stored bytes per pixel, at least 1 MiB decoded, and rows of
+512 bytes to 1 MiB. Indexed images and transparency keys use the existing
+reader. If the fast path stops, the regular reader handles partial rows
+and checksum recovery. It skips any complete bands already delivered.
+
+Warm medians in ms, using the same viewer bundles with the original
+decoder from `fa525ebf` and the rebuilt decoder. Website and JetBrains
+figures measure a completed frame in Chromium. The JetBrains measurement
+includes the Java server and excludes IDE startup.
+
+| PNG | VS Code preview | VS Code samples ready | Website | JetBrains host |
+| --- | ---: | ---: | ---: | ---: |
+| 5120 × 5120 RGB16 depth | 85.5 → 86 | 492.5 → 454 | 322 → 314.5 | 433 → 401.5 |
+| 2048 × 2048 RGB16 | 107 → 101.5 | 224 → 209 | 112 → 107.5 | 226.5 → 220 |
+| 2048 × 2048 gray16 control | 76.5 → 67.5 | 139 → 130 | 63 → 62 | 177 → 180 |
+
+The `scripts/benchmark-vscode.mjs` run used VS Code 1.151, eight sessions
+in ABBA BAAB order, five files, six opens each. Session load started at
+4.49–5.00 on ten cores. All 240 opens reported a frame. After discarding
+the first open of each file in each session, depth samples were ready
+earlier in 17 of 20 pairs. The native preview barely changed. On both
+browser hosts, the decoder was faster in all 16 warm pairs for each RGB16
+file. The depth frame arrived earlier in 15 of 16 pairs on the Java host,
+and in only 8 of 16 on the website. Rendering varied enough to obscure
+the website gain.
+
+In isolation the WASM decoder took 181.72 → 159.01 ms on that depth file
+and 85.81 → 36.76 ms on its 8-bit version (22 warm runs per build).
+An 8-bit PNG displayed by the browser can bypass this work entirely.
+A 25 MP photograph spent most of its time inflating, with little change
+overall (204.69 → 200.48 ms).
+
+`npm run test:png-bands` checks all five filters, odd widths, recovered
+rows and the original sample values. A larger differential run matched
+6,351 cases including 6,276 damaged inputs, comparing dimensions, full
+destination bytes, rows returned and errors. The two builds matched all
+72 full-resolution RGBA comparisons on 18 images, with default settings
+and after a gamma change, twice each. The core WASM file grew by 7,458 bytes.
+
+## Opening one page of a large local TIFF, 29 December 2026
+
+A rebuilt page keeps the directory and its values ahead of the image
+blocks. The decoder can plan strips and read tags from that prefix.
+JPEG and JPEG 2000 still need the encoded blocks for inspection. When
+blocks are contiguous and in directory order, workers read their own
+ranges directly, avoiding a second copy of the encoded page. An eligible
+uncompressed raster can serve as the sample array itself. For local
+VS Code files the host can send just that raster in 1 MiB pieces, up to
+four in flight. A failed transfer must never trigger a whole-stack retry.
+Scattered pages, crops and sparse files retain their existing assembly path.
+
+Median warm time to a visible first frame in milliseconds, before → after,
+compared with `1c6b4349`. VS Code 1.151 ran 16 warm opens per build per
+file. Chromium and the JetBrains Java host with Chromium ran 12 each,
+alternating builds. JetBrains figures exclude IDE startup.
+
+| Two-page TIFF unless noted | VS Code | Browser | JetBrains host |
+| --- | ---: | ---: | ---: |
+| Float32, uncompressed | 508 → 381.5 | 248.5 → 227 | 431.5 → 292.5 |
+| Float32, ImageJ uncompressed | 570.5 → 390 | 299 → 203 | 375.5 → 292.5 |
+| Float32, PackBits | 661.5 → 524.5 | 328.5 → 212 | 534 → 377.5 |
+| Float32, LZW | 416 → 359 | 222.5 → 169 | 337 → 299.5 |
+| Float32, Deflate strips | 385 → 368.5 | 211 → 173.5 | 368 → 307.5 |
+| Float32, Deflate tiles | — | 215.5 → 170 | 340 → 306.5 |
+| RGB8, uncompressed | 269.5 → 235.5 | 108 → 103 | 272.5 → 226 |
+| RGB8, LZW | 301 → 263 | 130 → 121 | 268 → 254.5 |
+| Single-page uncompressed control | 349.5 → 333.5 | 186.5 → 218 | 265 → 267.5 |
+
+The M1 Pro was busy. The one-minute load average at VS Code start
+varied from 6 to 51 on ten cores. Treat small changes as inconclusive.
+On the last four sessions alone, uncompressed float took 461 → 368.5 ms,
+ImageJ 548.5 → 393 ms and PackBits 661.5 → 505 ms. The single-page
+control took 335 → 353 ms. First opens varied too much for a claim.
+
+To reproduce, write the codec matrix's `depth_f32_none_rows16.tif`
+and its vertical flip as two 5120 × 5120 planes with 16 rows per
+strip. Use tifffile's ImageJ mode with axes ZYX for the contiguous
+stack. Use `tiffcp -L` with `-c packbits -r 32`, `-c lzw:3 -r 16`
+or `-c zip:3 -t -w 256 -l 256`. Use the matrix's
+`depth_multipage_f32_deflate.tif` for stripped Deflate. Repeat the
+two-page setup with `photo_rgb8_none_rows16.tif` and `-c lzw:1 -r 32`.
+Run `ITER=5 BATCH=3 node scripts/benchmark-vscode.mjs` with `BENCH_DIR`
+pointing at the eight timed files, in ABBA BAAB session order. Discard
+each file's first open in each session.
+
+All 470 comparable page and crop decodes matched the full-page path
+on sample bytes and metadata, including 62 direct reads. The browser
+matched both before and after a gamma change on ten files, twice each.
+In VS Code, `SCENARIO=pages PAGE_STEPS=1 TIFF_PERF_CAPTURE=1` and
+`SCENARIO=collection TIFF_PERF_CAPTURE=1` matched all 24 captures on
+12 smaller two-page files, including BigTIFF and big-endian float.
+
+## Projecting a stack and changing slices, 28 December 2026
+
+A maximum or minimum now keeps the precision of the winning sample even
+if the visible plane fits in float32. Sums and means accumulate in double
+precision. Missing samples affect only their own pixels. Dense images
+save a four-byte count per sample, or 16 MiB for one 2048 × 2048 plane.
+The WASM functions work on spans of at most 65,536 samples. Small planes
+and older cached modules can still use the TypeScript path.
+
+Compared with `8d496bd0` on an M1 Pro. Start with the top-left 2048 × 2048
+of the codec matrix's `depth_f32_none_rows16.tif`. For planes 0 through 5,
+roll the rows by 119 times the plane index and add 0.25 times that index.
+Keep the NaNs and use three test pixels to check the results. Use 16 rows
+per strip and `tiffcp -L -c lzw:3 -r 16` for the compressed copy. For the
+uint16 version, replace NaNs with zero, multiply by 64 and clamp. For
+float64, crop to 1024 × 1024 and add 0.1 in double precision.
+
+On an open stack, choose Maximum, Mean, Minimum and Sum in that order.
+Time from the request until the overlay shows the result and two animation
+frames have elapsed. Drop the first cycle in each session. The table shows
+medians over all four operations in eight sessions per host, alternating
+builds in both orders. Each build has 48 warm actions per stack in VS Code
+1.151 and 64 in Chromium. Load exceeded five on ten cores, so small
+differences are inconclusive. These times exclude opening the file.
+
+| Six-plane stack | VS Code (ms) | Browser (ms) |
+| --- | ---: | ---: |
+| TIFF, float32, uncompressed | 349.5 → 297.5 | 201.5 → 166.9 |
+| TIFF, float32, LZW predictor 3 | 241.5 → 197.9 | 167.3 → 128.3 |
+| TIFF, uint16, uncompressed | 254.8 → 201.2 | 152.6 → 120.9 |
+| NPY, float32 | 410.5 → 362.1 | 234.6 → 193.6 |
+| NPY, float64 | 225.8 → 214.9 | 124.1 → 117.5 |
+| NRRD, float32 | 409.3 → 351.6 | 234.1 → 200.7 |
+
+Check the four operations separately. An intermediate build improved
+the combined median but slowed LZW Sum in the browser. Moving the final
+precision and finite-count checks into WASM brought Sum down from
+168.4 to 150.7 ms against the original build.
+
+On a same-size slice the viewer can reuse the WebGL canvas. This keeps
+the viewport and avoids switching renderers on a round trip. All TIFF
+renders matched exactly. Across the 24 projections, 147 of 352,321,536
+RGBA components changed by one level in both hosts, all on NPY and NRRD
+images that previously switched to CPU rendering. Alpha and the source
+samples checked at each step matched. The CPU-only renders matched exactly.
+
 ## Reading TIFF LZW codes in groups, 28 December 2026
 
 A single 64-bit load covers four 9–12 bit codes at any bit offset. If

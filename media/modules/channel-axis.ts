@@ -57,7 +57,7 @@ export async function loadChannelPlanes(axis: ChannelAxis, host: {
 	let failed = 0;
 	let missing = 0;
 	for (let channel = 0; channel < axis.count; channel++) {
-		if (!host.isCurrent()) { return null; }
+		if (host.signal?.aborted || !host.isCurrent()) { return null; }
 		const why = axis.missing?.(channel);
 		if (why) { missing++; notes.push(`${why}.`); continue; }
 		host.onStatus(`Loading channel ${channel + 1} of ${axis.count}…`);
@@ -65,21 +65,31 @@ export async function loadChannelPlanes(axis: ChannelAxis, host: {
 		try {
 			decoded = await axis.decode(channel, host.signal);
 		} catch (error) {
-			if (!host.isCurrent()) { return null; }
+			if (host.signal?.aborted || !host.isCurrent()) { return null; }
 			console.warn('[Channels] Could not decode channel', channel, error);
 		}
+		if (host.signal?.aborted || !host.isCurrent()) { return null; }
 		if (!decoded?.data || !decoded.width || !decoded.height) { failed++; continue; }
 		const name = axis.names[channel] || `Channel ${channel + 1}`;
 		if (decoded.notice) { notes.push(`${name}: ${decoded.notice}.`); }
 		const pixels = decoded.width * decoded.height;
 		const stride = decoded.channels || 1;
-		const data = new Float32Array(pixels);
-		if (stride === 1) { data.set(decoded.data); } else {
-			for (let p = 0; p < pixels; p++) { data[p] = Number(decoded.data[p * stride]); }
+		// These samples are read-only. Keep an existing float plane when
+		// it owns the whole buffer, never a small view into a large stack.
+		const samples = decoded.data;
+		let data: Float32Array;
+		if (stride === 1 && samples instanceof Float32Array && samples.length === pixels
+			&& samples.buffer.byteLength === samples.byteLength) {
+			data = samples;
+		} else {
+			data = new Float32Array(pixels);
+			if (stride === 1) { data.set(samples); } else {
+				for (let p = 0; p < pixels; p++) { data[p] = Number(samples[p * stride]); }
+			}
 		}
 		planes.push({ index: channel, name, data, width: decoded.width, height: decoded.height });
 	}
-	if (!host.isCurrent()) { return null; }
+	if (host.signal?.aborted || !host.isCurrent()) { return null; }
 	const note = missing > 3 ? `${missing} of ${axis.count} channels are not in this file.` : notes.join(' ');
 	if (planes.length < 2) {
 		return { planes: [], status: failed || !missing
@@ -100,7 +110,7 @@ interface OmePages {
 	rawTiffData?: { data?: ArrayLike<number>, ifd: { width: number, height: number, t277?: number } } | null;
 	projection?: { axis: string, method: string };
 	/** Projected as the page on screen is. */
-	decodeStoredPage(page: number): Promise<DecodedChannel | null>;
+	decodeStoredPage(page: number, signal?: AbortSignal): Promise<DecodedChannel | null>;
 }
 
 /** The C axis of an OME-TIFF or ImageJ stack, whose channels are pages. */
@@ -130,7 +140,8 @@ export function omeChannelAxis(
 		colors: Array.from(ome.channels || [], channel => channel?.colorCss || undefined),
 		position: `z${at.z}|t${at.t}|level${Math.max(0, level)}${tiff.projection ? `|${tiff.projection.axis}-${tiff.projection.method}` : ''}`,
 		missing: c => pageOf(c) === null ? omeMissingPlaneMessage(ome, 'C', { ...at, c }) : null,
-		async decode(c) {
+		async decode(c, signal) {
+			signal?.throwIfAborted();
 			const page = pageOf(c)!;
 			const shown = tiff.rawTiffData;
 			// The visible page is already decoded; re-decoding it would be
@@ -140,14 +151,19 @@ export function omeChannelAxis(
 			}
 			// The open file's other pages decode from their own strips, with
 			// no second read of the file and no copy of it for the worker.
-			const stored = await tiff.decodeStoredPage(page);
+			const stored = await tiff.decodeStoredPage(page, signal);
+			signal?.throwIfAborted();
 			if (stored) { return stored; }
-			if (!fileBytes) { fileBytes = await (await fetchSource(src)).arrayBuffer(); }
+			if (!fileBytes) {
+				fileBytes = await (await fetchSource(src, signal)).arrayBuffer();
+				signal?.throwIfAborted();
+			}
 			// The visible page may have been decoded without the worker.
-			if (!worker.canDecode('tiff')) { await worker.start(); }
+			if (!worker.canDecode('tiff')) { await worker.start(); signal?.throwIfAborted(); }
 			const pending = worker.decode('tiff', fileBytes, { pageIndex: page, returnSource: true });
 			fileBytes = null;
 			const result = pending ? await pending : null;
+			signal?.throwIfAborted();
 			if (result?.sourceBuffer?.byteLength) { fileBytes = result.sourceBuffer; }
 			if (result?.ok && result.result?.data) { return result.result; }
 			console.warn('[Channels] Decode of channel page failed', page, result?.error);

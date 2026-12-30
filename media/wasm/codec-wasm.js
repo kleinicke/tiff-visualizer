@@ -9746,6 +9746,140 @@ export function local_threshold_mask_fast(plane, width, height, method, radius, 
 }
 
 /**
+ * @param {Float32Array} best
+ * @param {Float32Array | number[]} plane
+ * @param {boolean} maximum
+ */
+export function projection_extrema_f32(best, plane, maximum) {
+    const val3 = +maximum;
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passArrayF32ToWasm0(best, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArrayF32ToWasm0(plane, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 4, 4); }
+        throw e;
+    }
+    __wbg_call_guard();
+    wasm.projection_extrema_f32(ptr0, len0, best, ptr1, len1, val3);
+}
+
+/**
+ * @param {Float64Array} best
+ * @param {Float64Array | number[]} plane
+ * @param {boolean} maximum
+ */
+export function projection_extrema_f64(best, plane, maximum) {
+    const val3 = +maximum;
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passArrayF64ToWasm0(best, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArrayF64ToWasm0(plane, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 8, 8); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 8, 8); }
+        throw e;
+    }
+    __wbg_call_guard();
+    wasm.projection_extrema_f64(ptr0, len0, best, ptr1, len1, val3);
+}
+
+/**
+ * Finish a span of a double-precision projection. Return its count of
+ * finite values, with the top bit set if the float32 display buffer
+ * cannot preserve every finite value. The caller sends at most 65536.
+ * @param {Float64Array} values
+ * @param {Uint32Array | number[]} missing
+ * @param {number} planes
+ * @param {boolean} mean
+ * @returns {number}
+ */
+export function projection_finish_f64(values, missing, planes, mean) {
+    const val3 = +planes;
+    const val4 = +mean;
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passArrayF64ToWasm0(values, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArray32ToWasm0(missing, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 8, 8); }
+        throw e;
+    }
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.projection_finish_f64(ptr0, len0, values, ptr1, len1, val3, val4);
+    return ret >>> 0;
+}
+
+/**
+ * Ignore NaNs for both the sum and the mean. An empty missing-count
+ * slice avoids an allocation for dense images. Return true when the
+ * caller needs to start counting gaps from this span.
+ * @param {Float64Array} values
+ * @param {Float32Array | number[]} plane
+ * @param {Uint32Array} missing
+ * @returns {boolean}
+ */
+export function projection_sum_f32(values, plane, missing) {
+    let ptr0, len0, ptr1, len1, ptr2, len2;
+    try {
+        ptr0 = passArrayF64ToWasm0(values, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArrayF32ToWasm0(plane, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passArray32ToWasm0(missing, wasm.__wbindgen_malloc);
+        len2 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 4, 4); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 8, 8); }
+        throw e;
+    }
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.projection_sum_f32(ptr0, len0, values, ptr1, len1, ptr2, len2, missing);
+    return ret !== 0;
+}
+
+/**
+ * Ignore NaNs for both the sum and the mean. An empty missing-count
+ * slice avoids an allocation for dense images. Return true when the
+ * caller needs to start counting gaps from this span.
+ * @param {Float64Array} values
+ * @param {Float64Array | number[]} plane
+ * @param {Uint32Array} missing
+ * @returns {boolean}
+ */
+export function projection_sum_f64(values, plane, missing) {
+    let ptr0, len0, ptr1, len1, ptr2, len2;
+    try {
+        ptr0 = passArrayF64ToWasm0(values, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArrayF64ToWasm0(plane, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passArray32ToWasm0(missing, wasm.__wbindgen_malloc);
+        len2 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 4, 4); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 8, 8); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 8, 8); }
+        throw e;
+    }
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.projection_sum_f64(ptr0, len0, values, ptr1, len1, ptr2, len2, missing);
+    return ret !== 0;
+}
+
+/**
  * # Errors
  *
  * Not a PSD/PSB, a bitmap document, or truncated.
@@ -10303,6 +10437,24 @@ export function tiff_region_decode_available(data, page_index) {
     __wbg_call_guard();
     ret = wasm.tiff_region_decode_available(ptr0, len0, val2);
     return ret !== 0;
+}
+
+/**
+ * The same RGB range for native TIFF views as for decoded blocks.
+ * @param {Uint8Array | number[]} data
+ * @param {number} bits
+ * @returns {Float64Array}
+ */
+export function tiff_rgba_range(data, bits) {
+    const val2 = +bits;
+    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    let ret;
+    __wbg_call_guard();
+    ret = wasm.tiff_rgba_range(ptr0, len0, val2);
+    var v3 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+    return v3;
 }
 
 /**

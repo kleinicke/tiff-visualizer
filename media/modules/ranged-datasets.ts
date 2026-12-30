@@ -145,7 +145,11 @@ export function readsInRanges(prefix: Uint8Array | undefined, size: number): boo
  * of a stack or the levels of a pyramid. Counts up to one more than `limit`.
  * 0 when a directory cannot be read; `read` returns fewer bytes at the end.
  */
-export async function countTiffImages(read: (offset: number, length: number) => Uint8Array | Promise<Uint8Array>, limit: number): Promise<number> {
+export async function countTiffImages(
+	read: (offset: number, length: number) => Uint8Array | Promise<Uint8Array>,
+	limit: number,
+	singleImage?: (width: number, height: number, mayBeFloat32: boolean) => void,
+): Promise<number> {
 	const viewOf = async (offset: number, length: number) => {
 		const bytes = await read(offset, length);
 		return bytes.length === length ? new DataView(bytes.buffer, bytes.byteOffset, length) : null;
@@ -172,9 +176,26 @@ export async function countTiffImages(read: (offset: number, length: number) => 
 		// One directory can also stand for a stack: MetaMorph (33629), volumes
 		// (32997), and ImageJ and tifffile, which say so in the description.
 		let thumbnail = false, nested = false, stack = false;
+		let width: number | undefined, height: number | undefined;
+		let bits: number | undefined, channels: number | undefined;
 		for (let entry = 0; images === 1 && entry < entries; entry++) {
 			const tag = directory.getUint16(entry * entryBytes, little);
 			if (tag === 254) { thumbnail = (directory.getUint32(entry * entryBytes + entryBytes - offsetBytes, little) & 1) === 1; }
+			if (singleImage && (tag === 256 || tag === 257 || tag === 258 || tag === 277)) {
+				// Only unambiguous inline unsigned values are a hint.
+				// Duplicate or unsupported fields keep the normal preview probe.
+				const at = entry * entryBytes;
+				const type = directory.getUint16(at + 2, little);
+				const value = at + entryBytes - offsetBytes;
+				const field = offsetAt(directory, at + 4) !== 1 ? 0
+					: type === 3 ? directory.getUint16(value, little)
+					: type === 4 ? directory.getUint32(value, little)
+					: big && type === 16 ? offsetAt(directory, value) : 0;
+				if (tag === 256) { width = width === undefined ? field : 0; }
+				if (tag === 257) { height = height === undefined ? field : 0; }
+				if (tag === 258) { bits = bits === undefined ? field : 0; }
+				if (tag === 277) { channels = channels === undefined ? field : 0; }
+			}
 			if (tag === 330) { nested = true; }
 			if (tag === 33629 || tag === 32997) { stack = true; }
 			if (tag === 270) {
@@ -186,13 +207,30 @@ export async function countTiffImages(read: (offset: number, length: number) => 
 		if (nested) { return thumbnail ? 1 : 2; }
 		offset = offsetAt(directory, entries * entryBytes);
 		if (images === 1 && !offset && stack) { return 2; }
+		if (images === 1 && !offset && width && height) {
+			singleImage?.(width, height, (!bits || bits === 32) && (!channels || channels === 1));
+		}
 	}
 	return images;
 }
 
-/** Whether a local TIFF of `size` bytes opens by range in an editor that otherwise sends it whole. */
-export async function tiffReadsInRanges(read: (offset: number, length: number) => Promise<Uint8Array>, size: number): Promise<boolean> {
-	if (size < TIFF_RANGE_MIN_BYTES) { return false; }
-	const images = await countTiffImages(read, TIFF_RANGE_MAX_DIRECTORIES);
-	return images > 1 && images <= TIFF_RANGE_MAX_DIRECTORIES;
+const MAX_CANVAS_PIXELS = 16_384 * 16_384;
+// Above this size a single 8-bit channel could exceed the canvas limit.
+export const RAW_PREVIEW_MIN_BYTES = MAX_CANVAS_PIXELS;
+
+/** Use the directory walk to avoid starting a host worker for an image
+ * that fits the full-resolution limit. Rust still chooses
+ * the decode path and checks all layout and pixel data. */
+export async function localTiffRead(
+	read: (offset: number, length: number) => Uint8Array | Promise<Uint8Array>,
+	size: number,
+): Promise<'immediate' | 'ranges-only' | 'raw-preview'> {
+	if (size < TIFF_RANGE_MIN_BYTES) { return 'immediate'; }
+	let preview = size > RAW_PREVIEW_MIN_BYTES;
+	const images = await countTiffImages(read, TIFF_RANGE_MAX_DIRECTORIES, preview ? (width, height, mayBeFloat32) => {
+		// See FloatStripPlan::needs_scalar_preview and MAX_CANVAS_SIDE.
+		preview = width > 32_767 || height > 32_767 || width * height > (mayBeFloat32 ? 130_000_000 : MAX_CANVAS_PIXELS);
+	} : undefined);
+	if (images > 1 && images <= TIFF_RANGE_MAX_DIRECTORIES) { return 'ranges-only'; }
+	return preview ? 'raw-preview' : 'immediate';
 }

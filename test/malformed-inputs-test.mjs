@@ -209,7 +209,24 @@ const netpbm = (w, d) => {
   attempt(() => w.decode_ppm_fast(d));
   attempt(() => w.decode_ppm_display_fast(d));
 };
+// Streamed PNGs allocate their output in JavaScript. Keep corrupt dimensions
+// from reserving a large buffer outside the WASM growth check.
+function pngBands(decode, ArrayType, data) {
+  let height;
+  const rows = decode(data, (w, h, channels) => {
+    height = h;
+    const count = w * h * channels;
+    if (count * ArrayType.BYTES_PER_ELEMENT > 16 * 1024 * 1024) return undefined;
+    return new ArrayType(count);
+  });
+  if (rows === undefined ? height !== undefined : !(rows > 0 && rows <= height)) {
+    throw new WrongShape(`streamed ${rows} PNG rows for height ${height}`);
+  }
+  return rows;
+}
 const png = (w, d) => {
+  attempt(() => pngBands(w.decode_png8_into, Uint8Array, d));
+  attempt(() => pngBands(w.decode_png16_into, Uint16Array, d));
   attempt(() => w.decode_png_samples_fast(d));
   attempt(() => w.decode_png16_fast(d));
   attempt(() => w.decode_png_low(d));
@@ -320,6 +337,10 @@ const FIXTURES = fs.readdirSync(samples, { recursive: true, withFileTypes: true 
   .map((entry) => path.join(entry.parentPath, entry.name))
   // Folders of chunks rather than files: zarr-test.mjs damages those.
   .filter((file) => !path.relative(samples, file).startsWith(`zarr${path.sep}`))
+  // The external Xenium bundle contains tables, archives and sidecars.
+  // Its own tests read them together. Keep the image corpus reproducible
+  // whether or not the bundle needed by npm test is installed.
+  .filter((file) => !file.startsWith(path.join(samples, "scientific", "xenium") + path.sep))
   .filter((file) => fs.statSync(file).size <= FIXTURE_BYTES)
   .filter((file) => !NOT_DECODED_HERE.has(path.extname(file).slice(1)))
   .sort()

@@ -222,8 +222,12 @@ JetBrains IDEs, uncompressed little-endian RGB strips are read from the file as
 needed, so such a file can be larger than memory allows; other colour layouts
 are read into memory whole.
 
-The preview samples a regular grid and scans the full image for finite minimum
-and maximum values. As you zoom, the detail label replaces the preview label.
+The preview samples a regular grid. Auto uses the finite minimum and maximum
+across the original image, including pixels between grid points. For a raw
+unsigned image, once both limits of the sample type have been found, the
+viewer can skip directly to the remaining preview rows. Only the colour channels
+contribute to the RGB range. As you zoom, the detail label replaces the
+preview label when finer pixels appear.
 The picker reads the original pixel on demand and labels approximate values
 until the exact value arrives. The file stays unchanged. Compressed files stay
 in memory. On desktop, eligible large local uncompressed TIFFs can serve detail

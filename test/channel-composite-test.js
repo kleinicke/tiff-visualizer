@@ -411,7 +411,51 @@ async function main() {
 		assert.strictEqual(image.data[0], 255);
 	});
 
-	const { distinctChannelColors, loadChannelPlanes } = await import(moduleUrl('channel-axis.js'));
+	const { distinctChannelColors, loadChannelPlanes, omeChannelAxis } = await import(moduleUrl('channel-axis.js'));
+
+	const { parseImageJMetadata } = await import(moduleUrl('ome-tiff.js'));
+	const stack = {
+		omeMetadata: parseImageJMetadata('ImageJ=1.54f\nimages=2\nchannels=2\nhyperstack=true\n', 2, 1, 2),
+		pageIndex: 0, pageCount: 2, pageDirectory: [],
+	};
+	const controller = new AbortController();
+	let receivedSignal, fetches = 0, workerCalls = 0;
+	const interrupted = omeChannelAxis({
+		...stack,
+		async decodeStoredPage(page, signal) {
+			assert.strictEqual(page, 1);
+			receivedSignal = signal;
+			controller.abort();
+			return null;
+		},
+	}, 'test.tif', {
+		canDecode: () => true,
+		decode: () => { workerCalls++; return Promise.resolve({ ok: true, result: { data: [1, 2] } }); },
+	});
+	const originalFetch = globalThis.fetch;
+	let aborted;
+	try {
+		globalThis.fetch = async () => { fetches++; return new Response(new Uint8Array(8)); };
+		aborted = await interrupted.decode(1, controller.signal).then(() => false, error => error.name === 'AbortError');
+	} finally { globalThis.fetch = originalFetch; }
+
+	test('cancelling an ImageJ channel read cannot trigger a whole-file retry', () => {
+		assert.deepStrictEqual([aborted, fetches, workerCalls], [true, 0, 0]);
+		assert.strictEqual(receivedSignal, controller.signal);
+	});
+
+	const shown = Float32Array.of(12, 45);
+	const other = Float32Array.of(2, 3, 5, 7).subarray(2);
+	const channels = await loadChannelPlanes(omeChannelAxis({
+		...stack,
+		rawTiffData: { data: shown, ifd: { width: 2, height: 1 } },
+		async decodeStoredPage() { return { data: other, width: 2, height: 1, channels: 1 }; },
+	}, 'test.tif', {}), { isCurrent: () => true, onStatus: () => {} });
+	test('a float channel shares a dedicated raster without pinning a larger source', () => {
+		assert.strictEqual(channels.planes[0].data, shown);
+		assert.deepStrictEqual([...channels.planes[1].data], [5, 7]);
+		assert.notStrictEqual(channels.planes[1].data.buffer, other.buffer);
+	});
 
 	test('one colour for every channel is no colour', () => {
 		assert.deepStrictEqual(distinctChannelColors(['#FFFFFF', '#ffffff']), []);

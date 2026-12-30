@@ -92,4 +92,4 @@ function encodeApng(frames, plays = 0) {
 	return Buffer.concat([head, chunk('acTL', Buffer.concat([u32(frames.length), u32(plays)])), ...body, chunk('IEND', Buffer.alloc(0))]);
 }
 
-module.exports = { encodePng, encodeApng, withChunks, CHANNELS };
+module.exports = { encodePng, encodeApng, withChunks, chunk, CHANNELS };

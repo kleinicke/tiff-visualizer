@@ -477,6 +477,34 @@ async function main() {
 		console.log('✅ Signed int16 (WASM path): Float32 data reused, nodata-tainted stats recomputed');
 	}
 
+	// Alpha is still present in storage and rendering, but does not widen
+	// the Auto range or change the RGB24 stride after a settings update.
+	for (const bits of [8, 16]) {
+		const factor = bits === 8 ? 1 : 257;
+		const Carrier = bits === 8 ? Uint8Array : Uint16Array;
+		const data = Carrier.from([13, 30, 40, 0, 80, 90, 100, 128, 150, 200, 202, 255], x => x * factor);
+		const result = {
+			width: 3, height: 1, channels: 4, bitsPerSample: bits, sampleFormat: 1,
+			compression: 1, predictor: 1, photometricInterpretation: 2, planarConfiguration: 1,
+			data, min: NaN, max: NaN, allTagsJson: '[]', decodedWith: 'wasm (stub)',
+		};
+		const p = makeProcessor(TiffProcessor, { ...autoNormalizeSettings });
+		p._wasmAvailable = true;
+		p._wasmProcessor = { init: async () => true, decode: async () => result };
+		const { imageData } = await p.load(syntheticInt16Path);
+		assert.strictEqual(p.activeImage.raster.data, data);
+		assert.strictEqual(p.activeImage.planar, undefined);
+		assert.deepStrictEqual(p._lastStatistics, { min: 13 * factor, max: 202 * factor });
+		assert.strictEqual(p.getColorAtPixel(1, 0, 3, 1), bits === 8 ? '080 090 100' : '20560 23130 25700');
+		assert.deepStrictEqual([imageData.data[3], imageData.data[7], imageData.data[11]], [0, 128, 255]);
+		p.settingsManager.settings.rgbAs24BitGrayscale = true;
+		await p.renderWithSettings({});
+		assert.deepStrictEqual(p._lastStatistics, { min: 0x0d1e28, max: 0x96c8ca });
+		p.settingsManager.settings.rgbAs24BitGrayscale = false;
+		assert.deepStrictEqual((await p.renderWithSettings({})).data, imageData.data);
+		assert.deepStrictEqual(p._lastStatistics, { min: 13 * factor, max: 202 * factor });
+	}
+
 	// Integer RGB shares one interleaved buffer between rendering, histogram
 	// and picker. A 16-bit replica of the same colour must encode the same depth.
 	for (const bits of [8, 16, 32]) {

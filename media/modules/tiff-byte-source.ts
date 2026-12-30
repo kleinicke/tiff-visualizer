@@ -2,6 +2,8 @@
 import { CACHE_BYTES, HEADER_BLOCK, MAX_HEADER_READ } from './tiff-read-limits.js';
 export { HEADER_BLOCK } from './tiff-read-limits.js';
 import { RequestScheduler } from './request-scheduler.js';
+import { pushSourceRange, ExpiredRangeOffer, offeredRangeSize } from './pushed-source.js';
+import { releaseBuffer } from './release-buffer.js';
 import { readFileRange } from './ranged-source.js';
 
 export type Slice = { offset: number, length: number };
@@ -10,6 +12,8 @@ export type Slice = { offset: number, length: number };
 export interface TiffByteSource {
 	/** Bytes of a directory or a block index; the source may keep them. May end early at the end of the file. */
 	header(offset: number, length: number, signal?: AbortSignal): Promise<ArrayBuffer>;
+	/** A whole page of contiguous native samples, if the host offers one. */
+	pushRaster?(offset: number, length: number, signal?: AbortSignal): Promise<ArrayBuffer> | null;
 	/** Compressed blocks. */
 	fetch(slices: Slice[], signal?: AbortSignal): Promise<ArrayBuffer[]>;
 	/** Known once something was read. */
@@ -146,11 +150,38 @@ export abstract class CachedByteSource implements TiffByteSource {
 	async close(): Promise<void> { this.cache.clear(); }
 }
 
+/** Do not retry a rejected page as a whole, possibly multi-gigabyte file. */
+export class TiffRasterReadError extends Error {}
+
 /** A local file whose host answers byte ranges. */
 export class FileByteSource extends CachedByteSource {
 	constructor(private readonly src: string, total: number, loadSignal?: AbortSignal) {
 		super(8, loadSignal);
 		this.size = total;
+	}
+	private pushing = false;
+	pushRaster(offset: number, length: number, signal?: AbortSignal): Promise<ArrayBuffer> | null {
+		if (this.pushing || length < 16 * 1024 * 1024 || offeredRangeSize(this.src) !== this.size) { return null; }
+		const active = signal || this.loadSignal;
+		let bytes: Uint8Array<ArrayBuffer> | undefined;
+		let at = 0;
+		const pushed = pushSourceRange(this.src, this.size!, offset, length, chunk => {
+			bytes ??= new Uint8Array(length);
+			bytes.set(chunk, at);
+			at += chunk.byteLength;
+			releaseBuffer(chunk);
+		}, active);
+		if (!pushed) { return null; }
+		this.pushing = true;
+		return pushed.then(() => {
+			if (!bytes || at !== length) { throw new Error('the TIFF image data ends early'); }
+			return bytes.buffer;
+		}).catch(error => {
+			active?.throwIfAborted();
+			// Only a missing token, before any bytes arrived, can retry.
+			if (error instanceof ExpiredRangeOffer && !bytes) { return this.read(offset, length, active); }
+			throw new TiffRasterReadError(error instanceof Error ? error.message : String(error));
+		}).finally(() => { this.pushing = false; });
 	}
 	protected async read(offset: number, length: number, signal?: AbortSignal): Promise<ArrayBuffer> {
 		const wanted = Math.min(length, this.size! - offset);

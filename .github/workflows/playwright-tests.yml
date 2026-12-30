@@ -39,8 +39,15 @@ jobs:
     - name: Test VS Code web extension compatibility
       run: npm run test:extension-web
 
-    - name: Build extension
-      run: npm run compile:quick
+    # The prepublish step builds the extension. Exercise the files in the
+    # VSIX so omitted workers, decoders or webview assets fail the matrix.
+    - name: Package the VS Code extension
+      run: |
+        npm run docs:check
+        npm exec -- vsce package --no-dependencies -o "$RUNNER_TEMP/image.vsix"
+        unzip -q "$RUNNER_TEMP/image.vsix" 'extension/*' -d "$RUNNER_TEMP/image"
+        test -s "$RUNNER_TEMP/image/extension/docs/index.md"
+        echo "FORMAT_MATRIX_EXTENSION_PATH=$RUNNER_TEMP/image/extension" >> "$GITHUB_ENV"
 
     # Everything in `npm run test` that needs only committed fixtures; the
     # Xenium dataset is downloaded separately (see TESTING.md).

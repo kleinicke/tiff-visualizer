@@ -79,7 +79,7 @@ function makeStream(file, chunk, failAt = Infinity) {
 }
 
 /** Chunky Deflate RGB or uncompressed scalar float32 with a short last strip. */
-function largeFloatTiff(width, height, scalar = false, gap = 0) {
+function largeFloatTiff(width, height, scalar = false, gap = 0, level = -1) {
 	const channels = scalar ? 1 : 3;
 	const zlib = require('node:zlib');
 	const rowsPerStrip = 16;
@@ -89,7 +89,7 @@ function largeFloatTiff(width, height, scalar = false, gap = 0) {
 		const samples = new Float32Array(rows * width * channels);
 		for (let i = 0; i < samples.length; i++) { samples[i] = 1 + ((y * width * channels + i) % 251) * 0.5; }
 		if (scalar) samples.set([NaN, Infinity, -Infinity, -0, -17]);
-		strips.push(scalar ? Buffer.from(samples.buffer) : zlib.deflateSync(Buffer.from(samples.buffer)));
+		strips.push(scalar ? Buffer.from(samples.buffer) : zlib.deflateSync(Buffer.from(samples.buffer), { level }));
 	}
 	const tags = [
 		[256, 4, 1, width], [257, 4, 1, height], [258, 3, channels, scalar ? 32 : 'bits'], [259, 3, 1, scalar ? 1 : 8], [262, 3, 1, scalar ? 1 : 2],
@@ -158,7 +158,7 @@ async function main() {
 	codecWasm.initSync({ module: fs.readFileSync('media/wasm/codec-wasm.wasm') });
 	await wasm.default({ module_or_path: module });
 	const { tiffFirstIfdPrefix, tiffMetadataBytes, tiffDirectoriesImageFromSource, readResponseAsStream, readSourceStream, decodeTiffStream } = await import('../out/media/modules/tiff-stream-prefix.js');
-	const { decodeCompleteTiffStrips, decodeTiffPageStrips, tryStripParallelDecode, tryParallelTiffPreview, tryParallelTiffDetail, tryStreamingStripParallelDecode } = await import('../out/media/modules/strip-parallel-decode.js');
+	const { decodeCompleteTiffStrips, decodeDirectPage, decodeTiffPageStrips, tryStripParallelDecode, tryParallelTiffPreview, tryParallelTiffDetail, tryStreamingStripParallelDecode } = await import('../out/media/modules/strip-parallel-decode.js');
 
 	// 1. Prefix equivalence on every TIFF fixture.
 	const tiffs = fs.readdirSync('test-samples').filter(name => /\.tiff?$/i.test(name));
@@ -265,6 +265,64 @@ async function main() {
 		assert.strictEqual(await tiffMetadataBytes(bytes), bytes);
 	}
 
+	// Direct reads use the offsets from a rebuilt IFD. Check the original file
+	// bytes, including a short last strip, rather than only the output size.
+	{
+		const { RangedTiff } = await import('../out/media/modules/ranged-tiff.js');
+		const { MemoryByteSource } = await import('../out/media/modules/tiff-byte-source.js');
+		for (const scalar of [true, false]) {
+			// A stored Deflate stream is large enough to exercise multiple workers.
+			const file = largeFloatTiff(2048, 1025, scalar, 0, 0);
+			const reads = [];
+			class Source extends MemoryByteSource {
+				async fetch(slices) {
+					const [buffer] = await super.fetch(slices);
+					reads.push({ ...slices[0], buffer });
+					if (reads.length === 1) { await new Promise(resolve => setTimeout(resolve, 10)); }
+					return [buffer];
+				}
+			}
+			const source = new Source(file.buffer);
+			const tiff = await RangedTiff.open(source, wasm);
+			const { direct, assemble } = await tiff.prepare(0, null);
+			assert.ok(direct);
+			reads.length = 0;
+			const result = await decodeDirectPage(direct, wasm);
+			assert.ok(result);
+			if (scalar) {
+				assert.equal(reads.length, 1);
+				assert.strictEqual(result.data.buffer, reads[0].buffer);
+			} else {
+				assert.ok(reads.length > 1);
+				assert.ok(result.workers > 1);
+			}
+			let next = file.length - (direct.total - direct.header.length);
+			for (const { offset, length } of reads.sort((a, b) => a.offset - b.offset)) {
+				assert.equal(offset, next);
+				next += length;
+			}
+			assert.equal(next, file.byteLength);
+			const { bytes } = await assemble();
+			const reference = await decodeTiffPageStrips(bytes.buffer, bytes, wasm, 0);
+			assert.ok(Buffer.from(result.data.buffer, result.data.byteOffset, result.data.byteLength)
+				.equals(Buffer.from(reference.data.buffer, reference.data.byteOffset, reference.data.byteLength)));
+			assert.equal(result.allTagsJson, reference.allTagsJson);
+			assert.deepEqual([result.min, result.max], [reference.min, reference.max]);
+			assert.equal((await tiff.prepare(0, { x: 0, y: 0, width: 5, height: 2 })).direct, undefined);
+			const stop = new AbortController();
+			const cancelled = await tiff.prepare(0, null, stop.signal);
+			stop.abort();
+			await assert.rejects(decodeDirectPage(cancelled.direct, wasm), { name: 'AbortError' });
+			source.fetch = async () => [new ArrayBuffer(4)];
+			await assert.rejects(decodeDirectPage(direct, wasm), /ends early/);
+			await tiff.close();
+		}
+		const padded = largeFloatTiff(2048, 1025, true, 4);
+		const tiff = await RangedTiff.open(new MemoryByteSource(padded.buffer), wasm);
+		assert.equal((await tiff.prepare(0, null)).direct, undefined);
+		await tiff.close();
+	}
+
 	// Move a real float image's IFD and its two strip tables after the
 	// pixels, as libtiff does. Only the metadata pointers should relocate.
 	{
@@ -326,6 +384,19 @@ async function main() {
 		assert.ok(result?.strips);
 		assert.deepEqual(result.strips.data, expected);
 		assert.deepEqual([result.strips.min, result.strips.max], [-17, 126]);
+		// All strips can precede a large trailer. The host checks for
+		// same-size replacements before it sends the final piece, even
+		// when the decoder never reads the trailer itself.
+		const padded = new Uint8Array(raw.length + 1024 * 1024);
+		padded.set(raw);
+		const changed = {
+			bytes: padded, total: padded.length, received: raw.length, error: null,
+			async whenAvailable(end) {
+				if (end > this.received) { throw new Error('the file changed while it was read'); }
+			},
+		};
+		const stale = await tryStreamingStripParallelDecode(changed, wasm, () => {});
+		assert.ok(!stale, 'a failed final chunk invalidates an already decoded raster');
 		const bootstrap = makeStream(raw, 524288);
 		bootstrap.nativeWorker = true;
 		assert.equal(await tryStreamingStripParallelDecode(bootstrap, wasm), null);

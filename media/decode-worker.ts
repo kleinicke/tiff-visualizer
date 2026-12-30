@@ -17,12 +17,13 @@
  */
 
 import { gunzipNative } from './modules/gunzip.js';
+import { rgbaRange } from './modules/finite-range.js';
 import { scalarRange } from './modules/scalar-range.js';
 import { takeTiffExactSamples, takeTiffPageNotes, tiffFormatTypeFor } from './modules/tiff-format-utils.js';
 import { isPackedTiffRgb, nativeTiffRaster } from './modules/native-tiff.js';
 import { tiffMetadataBytes } from './modules/tiff-stream-prefix.js';
 import { planHdr } from './modules/hdr-plan.js';
-import initTiffWasm, { camera_raw_plan_ranged, decode_tga_rgba, decode_bmp_rgba, decode_sgi_fast, decode_czi_fast, decode_nd2_ranged, decode_fits_ranged, gunzip, decode_netcdf_ranged, decode_npy_ranged, decode_volume_ranged, decode_lif_ranged, czi_layout, czi_attachments, czi_region_plan, decode_czi_region, decode_czi_tile, decode_lif_fast, decode_nd2_fast, decode_sdt_fast, decode_dicom_fast, dicom_jpeg2000_frame, dicom_jpeg2000_frame_ranged, decode_dicom_ranged, decode_exr_channels, exr_zip_f32_plan_channels, decode_fits_plane, decode_hdr_fast, hdr_scanline_plan, decode_netcdf_fast, decode_npy_display_fast, decode_pfm_display_fast, decode_png16_fast, decode_ppm_display_fast, decode_tiff, decode_tiff_fast, decode_tiff_page, decode_tiff_page_fast, decode_tiff_region, decode_tiff_preview, tiff_preview_reduction, TiffRegionDecoder, NumpyDataset, VolumeDataset, SdtViews, tiff_float_strip_plan, tiff_strip_metadata, swap_sample_bytes, tiff_page_count, tiff_page_directory } from './wasm/tiff-wasm.js';
+import initTiffWasm, { tiff_rgba_range, camera_raw_plan_ranged, decode_tga_rgba, decode_bmp_rgba, decode_sgi_fast, decode_czi_fast, decode_nd2_ranged, decode_fits_ranged, gunzip, decode_netcdf_ranged, decode_npy_ranged, decode_volume_ranged, decode_lif_ranged, czi_layout, czi_attachments, czi_region_plan, decode_czi_region, decode_czi_tile, decode_lif_fast, decode_nd2_fast, decode_sdt_fast, decode_dicom_fast, dicom_jpeg2000_frame, dicom_jpeg2000_frame_ranged, decode_dicom_ranged, decode_exr_channels, exr_zip_f32_plan_channels, decode_fits_plane, decode_hdr_fast, hdr_scanline_plan, decode_netcdf_fast, decode_npy_display_fast, decode_pfm_display_fast, decode_png16_fast, decode_ppm_display_fast, decode_tiff, decode_tiff_fast, decode_tiff_page, decode_tiff_page_fast, decode_tiff_region, decode_tiff_preview, tiff_preview_reduction, TiffRegionDecoder, NumpyDataset, VolumeDataset, SdtViews, tiff_float_strip_plan, tiff_strip_metadata, swap_sample_bytes, tiff_page_count, tiff_page_directory } from './wasm/tiff-wasm.js';
 // The JPEG XL decoder is its own wasm-pack module. Importing the glue costs a
 // few KB of bundle; the ~2.8 MB payload is only handed over for a .jxl file or
 // for a TIFF or DICOM file with JPEG XL inside it.
@@ -457,11 +458,13 @@ async function decodeTiffSpeculatively(buffer: ArrayBuffer, pageIndex = 0, range
 				if (!preview) {
 					const native = nativeTiffRaster(buffer, metadata, plan, tiff_strip_metadata, started, swap_sample_bytes);
 					if (native) {
-						// Only mono and ordinary RGB are eligible. The viewer already
+						// Exclude the fourth sample for RGBA. The viewer already
 						// invalidates decoder extrema that coincide with GDAL_NODATA.
 						if (rangeFormats?.includes(tiffFormatTypeFor(native.sampleFormat, native.bitsPerSample, native.channels))) {
 							const start = performance.now();
-							const { min, max } = scalarRange(native.data);
+							const { min, max } = native.channels === 4
+								? rgbaRange(native.data, undefined, tiff_rgba_range)
+								: scalarRange(native.data);
 							native.min = min;
 							native.max = max;
 							native.decodeTimings.push({ name: 'decode-tiff-wasm-range', durationMs: performance.now() - start });

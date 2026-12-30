@@ -19,7 +19,63 @@ const { loadSourcePush } = require('./lib/source-push.js');
 
 function recordingWebview() {
 	const messages = [];
-	return { messages, postMessage: message => { messages.push(message); return Promise.resolve(true); } };
+	return { messages, postMessage: message => { messages.push(structuredClone(message)); return Promise.resolve(true); } };
+}
+
+/** Delay the receiver. The host can overlap disk reads and delivery, but
+ * must wait before sending more than its transfer budget. */
+async function slowReceiver(directory) {
+	const { pushSource } = loadSourcePush();
+	const mib = 1024 * 1024;
+	const size = 160 * mib + 29;
+	const file = path.join(directory, 'pending.tif');
+	const fd = fs.openSync(file, 'w');
+	try {
+		fs.ftruncateSync(fd, size);
+		fs.writeSync(fd, Uint8Array.of(81), 0, 1, size - 1);
+	} finally { fs.closeSync(fd); }
+	for (const mode of ['deliver', 'drop', 'replace']) {
+		const replies = [], pieces = [], errors = [];
+		let current = true;
+		let signal;
+		const full = new Promise(resolve => { signal = resolve; });
+		const start = size - 38 * mib - 13;
+		let at = start;
+		const webview = { postMessage(message) {
+			if (message.error) {
+				errors.push(message);
+				return Promise.resolve(true);
+			}
+			const { bytes, offset } = message;
+			pieces.push({ bytes, offset, length: bytes.length, last: bytes.at(-1) });
+			if (pieces.length === 16) signal();
+			if (pieces.length > 16) return Promise.resolve(true);
+			return new Promise(resolve => { replies.push(resolve); });
+		} };
+		const task = pushSource(webview, { scheme: 'file', fsPath: file }, mode, size, start, () => current);
+		await Promise.race([full, task.then(() => { throw new Error('transfer stopped before its budget'); })]);
+		await new Promise(resolve => setTimeout(resolve, 25));
+		const waiting = pieces.length;
+		const queued = pieces.reduce((n, item) => n + item.bytes.byteLength, 0);
+		if (mode === 'replace') current = false;
+		for (const reply of replies.reverse()) reply(mode !== 'drop');
+		await task;
+		await new Promise(resolve => setImmediate(resolve));
+		assert.equal(waiting, 16, 'pause after 32 MiB have been posted');
+		assert.equal(queued, 32 * mib, 'the receiver owns its pending pieces until delivery');
+		for (const item of pieces) {
+			assert.equal(item.offset, at);
+			at += item.length;
+			if (ArrayBuffer.prototype.transfer) assert.equal(item.bytes.byteLength, 0, 'release every delivered piece');
+		}
+		assert.equal(errors.length, mode === 'drop' ? 1 : 0);
+		if (mode === 'deliver') {
+			assert.equal(at, size);
+			assert.equal(pieces.at(-1).last, 81);
+		} else {
+			assert.equal(pieces.length, 16, 'the stale transfer cannot resume');
+		}
+	}
 }
 
 async function rawFilePreview(directory) {
@@ -169,13 +225,17 @@ async function rawFilePreview(directory) {
 	}
 
 	// Interleaved RGB past the canvas side limit: the grid holds whole pixels,
-	// the range covers every sample, and crops return stored pixels. (Raw
-	// RGBA keeps the in-memory path, as nativeTiffLayout takes packed RGB only.)
-	for (const [bits, channels] of [[8, 3], [16, 3]]) {
+	// the range excludes alpha, and crops return all stored channels.
+	for (const [bits, channels] of [[8, 3], [16, 3], [8, 4], [16, 4]]) {
 		const width = 32801, height = 53, first = 512, size = bits / 8;
 		const max = 2 ** bits - 1;
-		const sample = (x, y, c) => x === 7 && y === 1 && c === 1 ? max : x === 9 && y === 2 && c === 2 ? 0
-			: (x * (17 + c * 6) + y * (79 - c * 12) + c * 41) % (max - 1) + 1;
+		// For RGBA, only alpha ever reaches the type limits. Both RGB
+		// extremes are outside the preview grid, in the final band.
+		const low = channels === 4 ? 1 : 0, high = max - low;
+		const y0 = channels === 4 ? height - 2 : 1;
+		const sample = (x, y, c) => c === 3 ? (x % 2 ? max : 0)
+			: x === 7 && y === y0 && c === 1 ? high : x === 9 && y === y0 + 1 && c === 2 ? low
+			: (x * (17 + c * 6) + y * (79 - c * 12) + c * 41) % (high - low - 1) + low + 1;
 		const raster = Buffer.alloc(width * height * channels * size);
 		for (let y = 0, at = 0; y < height; y++) {
 			for (let x = 0; x < width; x++) {
@@ -213,11 +273,26 @@ async function rawFilePreview(directory) {
 		const rawPreview = { head: result.head, pixels: new Uint8Array(result.data.buffer), min: result.min, max: result.max, token: 'raw' };
 		const { preview } = await tryStreamingStripParallelDecode({ rawPreview, whenAvailable: async () => {} }, decoder);
 		assert.equal(preview.channels, channels, `${label}: preview channels`);
-		assert.deepEqual([preview.min, preview.max], [0, max], `${label}: range of every sample`);
+		assert.deepEqual([preview.min, preview.max], [low, high], `${label}: range of all colour samples`);
+		const { sampleFilePreview } = await import('../out/media/modules/native-tiff.js');
+		const plan = decoder.tiff_float_strip_plan(result.head);
+		let transferred = 0;
+		try {
+			const layout = { first, width, height, bits, channels, byteLength: raster.length };
+			const measured = await sampleFilePreview(plan.preview_input(), layout, decoder.tiff_preview_reduction(result.head),
+				(offset, length, view) => {
+					transferred += length;
+					view().set(raster.subarray(offset, offset + length));
+				}, 'seekable');
+			assert.deepEqual(measured.data, result.data);
+			assert.deepEqual([measured.min, measured.max], [low, high]);
+		} finally { plan.free(); }
+		if (channels === 4) assert.equal(transferred, raster.length, `${label}: alpha cannot shorten a scan`);
+		else assert.ok(transferred < raster.length / 2, `${label}: only preview rows after reaching both limits`);
 		const step = [2, 4, 8, 16, 32].find(n => Math.ceil(width / n) === preview.width && Math.ceil(height / n) === preview.height);
 		assert.ok(step, `${label}: preview ${preview.width}x${preview.height}`);
 		for (let y = 0; y < preview.height; y++) {
-			for (let x = 0; x < preview.width; x += 97) {
+			for (let x = 0; x < preview.width; x++) {
 				for (let c = 0; c < channels; c++) {
 					assert.equal(preview.data[(y * preview.width + x) * channels + c], sample(x * step, y * step, c), `${label}: grid (${x},${y},${c})`);
 				}
@@ -232,25 +307,110 @@ async function rawFilePreview(directory) {
 
 }
 
+/** Model a wide, interleaved TIFF with a real file and deliberately short row reads. */
+async function wideDetails(resource, bytes) {
+	const width = 32_769, height = 72, channels = 3, first = 41;
+	const crop = { x: width - 1137, y: 3, width: 1137, height: 69 };
+	const row = crop.width * channels;
+	const layout = { ...fs.statSync(resource.fsPath), width, height, first, channels, bits: 8 };
+	const expected = new Uint8Array(row * crop.height);
+	for (let i = 0; i < crop.height; i++) {
+		const start = first + ((i + crop.y) * width + crop.x) * channels;
+		expected.set(bytes.subarray(start, start + row), i * row);
+	}
+	for (const mode of ['short', 'error', 'eof', 'throw', 'changed']) {
+		let transferred = 0, pending = 0, peak = 0, calls = 0;
+		const disk = Object.create(fs);
+		disk.read = (fd, out, offset, length, at, done) => {
+			const interrupt = ++calls === 5;
+			if (interrupt && mode === 'throw') throw new Error('test failure');
+			pending++;
+			peak = Math.max(peak, pending);
+			fs.read(fd, out, offset, Math.min(801, length), at, (error, n) => {
+				pending--;
+				transferred += n;
+				if (interrupt && mode === 'error') return done(new Error('test failure'), 0);
+				if (interrupt && mode === 'eof') return done(null, 0);
+				if (interrupt && mode === 'changed') fs.futimesSync(fd, new Date(), new Date(layout.mtimeMs - 2000));
+				done(error, n);
+			});
+		};
+		const result = await loadSourcePush(disk).readRawRegion(resource, layout, crop);
+		assert.equal(pending, 0, 'all row reads finished before close');
+		assert.ok(peak >= 2 && peak <= 16, 'a bounded number of row reads overlap');
+		if (mode === 'short') {
+			assert.equal(transferred, expected.length, 'only visible columns were read');
+			assert.deepStrictEqual(result, expected);
+		} else {
+			assert.equal(result, undefined, mode);
+		}
+	}
+}
+
 async function main() {
 	const { canPushSource, pushSource, pushSourceRange, withLocalFile, PUSHED_SOURCE_MIN_BYTES } = loadSourcePush();
 	const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'source-push-'));
 	try {
 		// A TIFF directory in the identification prefix costs no second
 		// open. A range crossing the prefix boundary must read all its bytes.
-		const { tiffReadsInRanges, TIFF_RANGE_MIN_BYTES } = await import('../out/media/modules/ranged-datasets.js');
+		const { localTiffRead, TIFF_RANGE_MIN_BYTES } = await import('../out/media/modules/ranged-datasets.js');
 		const probe = { scheme: 'file', fsPath: path.join(directory, 'directory.tif') };
 		const header = new Uint8Array(44);
 		header.set([73, 73, 42, 0, 8, 0, 0, 0, 1, 0, 0, 1, 4, 0, 1, 0, 0, 0, 50, 0, 0, 0, 26]);
 		header.set(header.subarray(8, 22), 26);
-		const plan = read => tiffReadsInRanges(read, TIFF_RANGE_MIN_BYTES);
+		const plan = async read => (await localTiffRead(read, TIFF_RANGE_MIN_BYTES)) === 'ranges-only';
 		assert.equal(await withLocalFile(probe, plan, header), true);
 		fs.writeFileSync(probe.fsPath, header);
 		for (const end of [0, 12, 16, 25, 26, 43]) {
 			assert.equal(await withLocalFile(probe, plan, header.subarray(0, end)), true);
 		}
 		assert.equal(await withLocalFile({ ...probe, scheme: 'https' }, plan, header), undefined);
+		for (const little of [true, false]) for (const big of [false, true]) {
+			const directory = (width, height, duplicate = false, type = 4, extra = []) => {
+				const bytes = new Uint8Array(128);
+				const view = new DataView(bytes.buffer);
+				const word = (at, v) => view.setUint16(at, v, little);
+				const long = (at, v) => view.setUint32(at, v, little);
+				const offset = big ? (at, v) => view.setBigUint64(at, BigInt(v), little) : long;
+				word(0, little ? 0x4949 : 0x4d4d);
+				word(2, big ? 43 : 42);
+				if (big) word(4, 8);
+				const start = big ? 16 : 8;
+				offset(big ? 8 : 4, start);
+				const count = (duplicate ? 3 : 2) + extra.length;
+				if (big) offset(start, count); else word(start, count);
+				const fields = [[256, width], [257, height], ...extra];
+				if (duplicate) fields.push([256, 1]);
+				fields.forEach(([tag, value], i) => {
+					const at = start + (big ? 8 : 2) + (big ? 20 : 12) * i;
+					word(at, tag);
+					word(at + 2, type);
+					offset(at + 4, 1);
+					(type === 3 ? word : type === 16 ? offset : long)(at + (big ? 12 : 8), value);
+				});
+				return (at, n) => bytes.subarray(at, at + n);
+			};
+			const large = (...args) => localTiffRead(directory(...args), 400 * 1024 * 1024);
+			assert.equal(await large(10240, 10240), 'immediate');
+			assert.equal(await large(10000, 13000, false, 3), 'immediate');
+			assert.equal(await large(10000, 13001), 'raw-preview');
+			// Only single-channel float32 rasters have the lower pixel limit.
+			assert.equal(await large(16384, 8192, false, 3, [[258, 32], [277, 1]]), 'raw-preview');
+			assert.equal(await large(16384, 8192, false, 3, [[258, 16]]), 'immediate');
+			assert.equal(await large(16384, 16384, false, 3, [[277, 3]]), 'immediate');
+			assert.equal(await large(16384, 16385, false, 3, [[277, 3]]), 'raw-preview');
+			assert.equal(await large(32768, 8192, false, 3, [[258, 16]]), 'raw-preview');
+			assert.equal(await large(16384, 8192, false, 3, [[258, 16], [258, 32]]), 'raw-preview');
+			assert.equal(await large(16384, 8192, false, 3, [[277, 3], [277, 1]]), 'raw-preview');
+			assert.equal(await large(32768, 2048), 'raw-preview');
+			assert.equal(await large(2048, 32768), 'raw-preview');
+			assert.equal(await large(10240, 0), 'raw-preview');
+			assert.equal(await large(50000, 2048, true), 'raw-preview');
+			assert.equal(await large(10000, 10000, false, 5), 'raw-preview');
+			if (big) assert.equal(await large(10240, 10240, false, 16), 'immediate');
+		}
 		await rawFilePreview(directory);
+		await slowReceiver(directory);
 		// Two full 8 MB chunks and a partial one.
 		const bytes = new Uint8Array(17 * 1024 * 1024 + 12345);
 		for (let i = 0; i < bytes.length; i++) bytes[i] = (i * 2654435761) >>> 24;
@@ -258,6 +418,7 @@ async function main() {
 		fs.writeFileSync(file, bytes);
 		const resource = { scheme: 'file', fsPath: file };
 
+		await wideDetails(resource, bytes);
 		assert.ok(canPushSource(resource), 'a local file can be pushed from Node');
 		assert.ok(!canPushSource({ scheme: 'vscode-remote', fsPath: file }), 'other schemes keep fetching');
 		assert.ok(PUSHED_SOURCE_MIN_BYTES > 0);
@@ -278,6 +439,29 @@ async function main() {
 			}
 			assert.equal(expected, bytes.length);
 			assert.ok(Buffer.from(assembled).equals(Buffer.from(bytes)), 'chunks reassemble to the file');
+		}
+
+		{
+			// Whole-file transfers can resume after the first pieces have
+			// arrived. A changed suffix must not finish the old image.
+			const mtime = fs.statSync(file).mtimeMs;
+			const resumed = recordingWebview();
+			await pushSource(resumed, resource, 'resume', bytes.length, 8 * 1024 * 1024, () => true, mtime - 2000);
+			assert.equal(resumed.messages.length, 1);
+			assert.match(resumed.messages[0].error, /changed/);
+			assert.equal(resumed.messages[0].bytes, undefined);
+
+			const pieces = [];
+			await pushSource({ postMessage: async message => {
+				pieces.push(message);
+				if (pieces.length === 1) { fs.utimesSync(file, new Date(), new Date(mtime - 5000)); }
+				return true;
+			} }, resource, 'changing', bytes.length, 0, () => true, Math.floor(mtime));
+			assert.equal(pieces.length, 3);
+			assert.equal(pieces[1].offset, 8 * 1024 * 1024);
+			assert.equal(pieces[2].offset, 16 * 1024 * 1024);
+			assert.match(pieces[2].error, /changed/);
+			assert.equal(pieces[2].bytes, undefined);
 		}
 
 		{
@@ -363,6 +547,22 @@ async function main() {
 			await pushSourceRange(changed, resource, bytes.length + 1, 'range', 5, 0, 10, () => true);
 			assert.equal(changed.messages.length, 1);
 			assert.match(changed.messages[0].error, /changed/);
+			// A range-only TIFF offer belongs to one revision, even when the
+			// source is overwritten with another image of the same size.
+			const mtime = fs.statSync(resource.fsPath).mtimeMs;
+			const replaced = recordingWebview();
+			await pushSourceRange(replaced, resource, bytes.length, 'page', 8, 0, length, () => true, mtime - 2000);
+			assert.equal(replaced.messages.length, 1);
+			assert.match(replaced.messages[0].error, /changed/);
+			const midway = [];
+			await pushSourceRange({ postMessage: async message => {
+				midway.push(message);
+				if (midway.length === 1) { fs.utimesSync(resource.fsPath, new Date(), new Date(mtime - 5000)); }
+				return true;
+			} }, resource, bytes.length, 'page', 9, 0, 2 * 1024 * 1024, () => true, Math.floor(mtime));
+			assert.equal(midway.length, 2);
+			assert.equal(midway[0].offset, 0);
+			assert.match(midway[1].error, /changed/);
 			// A replaced request stops without an error.
 			const stopped = recordingWebview();
 			await pushSourceRange(stopped, resource, bytes.length, 'range', 6, 0, length, () => stopped.messages.length < 2);

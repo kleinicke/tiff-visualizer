@@ -7,7 +7,7 @@ import { getColormapLut, labelColorIndex } from './colormaps.js';
 import { demosaicPlane, extractViewWithStats, shouldDebayer } from './debayer.js';
 import type { ImageSettings } from './settings-manager.js';
 import { getWasmModuleSync } from './tiff-wasm-wrapper.js';
-import type { RenderOptions } from './types.js';
+import type { CanvasBands, RenderOptions } from './types.js';
 
 /** Convert unsigned RGB samples into the depth code used by the RGB24 shader. */
 export function packRgb24(r: number, g: number, b: number, sixteenBit: boolean): number {
@@ -52,9 +52,9 @@ function byteSamples(data: ArrayLike<number>, pixels: number, channels: number, 
  * sample values, so the pixels are the same by construction.
  */
 function renderByteTables(data: ByteSamples, width: number, height: number, channels: number,
-    color: ArrayLike<number>, alpha: ArrayLike<number> | null): ImageData {
+    color: ArrayLike<number>, alpha: ArrayLike<number> | null, target?: ImageData): ImageData {
     const pixels = width * height;
-    const out = new Uint8ClampedArray(pixels * 4);
+    const out = target?.data ?? new Uint8ClampedArray(pixels * 4);
     const out32 = new Uint32Array(out.buffer);
     // One word per sample value and channel position, so a pixel is three or
     // four lookups and one store.
@@ -86,7 +86,7 @@ function renderByteTables(data: ByteSamples, width: number, height: number, chan
             out32[i] = (red[data[s]] | green[data[s + 1]] | blue[data[s + 2]] | cover[data[s + 3]]) >>> 0;
         }
     }
-    return new ImageData(out, width, height);
+    return target ?? new ImageData(out, width, height);
 }
 
 /** What the general loops store for an alpha sample, for each sample value. */
@@ -114,15 +114,15 @@ function wordSamples(data: ArrayLike<number>, pixels: number, channels: number, 
  * function keeps the byte loops monomorphic.
  */
 function renderWordTables(data: Uint16Array, width: number, height: number, channels: number,
-    color: Uint8Array | Uint8ClampedArray, alpha: Uint8Array | Uint8ClampedArray | null): ImageData {
+    color: Uint8Array | Uint8ClampedArray, alpha: Uint8Array | Uint8ClampedArray | null, target?: ImageData): ImageData {
     const pixels = width * height;
-    const out = new Uint8ClampedArray(pixels * 4);
+    const out = target?.data ?? new Uint8ClampedArray(pixels * 4);
     const out32 = new Uint32Array(out.buffer);
     const opaque = 0xff000000;
     if (channels === 1) {
+        // Replicate one byte into the R, G and B fields.
         for (let i = 0; i < pixels; i++) {
-            const c = color[data[i]];
-            out32[i] = (opaque | c | (c << 8) | (c << 16)) >>> 0;
+            out32[i] = (opaque | color[data[i]] * 0x010101) >>> 0;
         }
     } else if (channels === 3) {
         for (let i = 0, s = 0; i < pixels; i++, s += 3) {
@@ -137,7 +137,7 @@ function renderWordTables(data: Uint16Array, width: number, height: number, chan
             out32[i] = (opaque | color[data[s]] | (color[data[s + 1]] << 8) | (color[data[s + 2]] << 16)) >>> 0;
         }
     }
-    return new ImageData(out, width, height);
+    return target ?? new ImageData(out, width, height);
 }
 
 /** What the 16-bit general loops store for an alpha sample, per sample value;
@@ -714,9 +714,37 @@ export class ImageRenderer {
         return { min, max, rgb24, sixteenBit, useFloatPath, useLut };
     }
 
+    /** A single lookup table per image, one reusable RGBA band. The last
+     * band may cover fewer rows, so upload only the rectangle just written. */
+    static canvasBands(data: ArrayLike<number>, width: number, height: number, channels: number, isFloat: boolean,
+        stats: { min: number, max: number }, settings: ImageSettings, options: RenderOptions): CanvasBands | null {
+        if (options.flipY || options.collectHistogram || width <= 0 || height <= 0) { return null; }
+        if (!(data instanceof Uint16Array || data instanceof Uint8Array || data instanceof Uint8ClampedArray)) { return null; }
+        const tables = this.colorTables(data, width, height, channels, isFloat, stats, settings, options);
+        if (!tables) { return null; }
+        const { color, alpha } = tables;
+        // Up to 1 MiB of RGBA data, with at least one complete row.
+        const rows = Math.min(height, Math.max(1, Math.floor(1024 * 1024 / (width * 4))));
+        return {
+            width, height,
+            draw(context) {
+                const band = new ImageData(new Uint8ClampedArray(rows * width * 4), width, rows);
+                for (let y = 0; y < height; y += rows) {
+                    const count = Math.min(height - y, rows);
+                    const start = y * width * channels;
+                    if (data instanceof Uint16Array) {
+                        renderWordTables(data.subarray(start), width, count, channels, color, alpha, band);
+                    } else {
+                        renderByteTables(data.subarray(start), width, count, channels, color, alpha, band);
+                    }
+                    context.putImageData(band, 0, y, 0, 0, width, count);
+                }
+            },
+        };
+    }
+
     /**
-     * The tables the CPU renderer draws a colour (three- or four-sample)
-     * integer image through: output byte per sample value for the colour
+     * The tables used to render integer samples. One output byte per value for the colour
      * samples, and for the fourth sample. Null when it would take its general
      * loops instead (float or RGB24 display, a nodata value, a short buffer).
      * A display colormap leaves colour images unchanged, so the WebGL renderer
@@ -725,7 +753,8 @@ export class ImageRenderer {
     static colorTables(data: ArrayLike<number>, width: number, height: number, channels: number, isFloat: boolean,
         stats: { min: number, max: number } | null | undefined, settings: ImageSettings, options: RenderOptions = {}):
         { color: Uint8Array | Uint8ClampedArray, alpha: Uint8Array | Uint8ClampedArray | null, bits: 8 | 16 } | null {
-        if (channels !== 3 && channels !== 4) { return null; }
+        if (channels !== 1 && channels !== 3 && channels !== 4) { return null; }
+        if (channels === 1 && settings?.displayColormap && settings.displayColormap !== 'none') { return null; }
         if (shouldDebayer(settings?.debayer, channels)) { return null; }
         const plan = this._renderPlan(data, channels, isFloat, stats, settings, options);
         if (plan.rgb24 || plan.useFloatPath) { return null; }
@@ -1289,7 +1318,6 @@ export class ImageRenderer {
      * @private
      */
     static _renderUint16Direct(data: ArrayLike<number>, width: number, height: number, channels: number, min: number, max: number, options: RenderOptions = {}): ImageData {
-        const out = new Uint8ClampedArray(width * height * 4);
         const nanColor = options.nanColor || { r: 255, g: 0, b: 255 };
         // 'transparent' draws a pixel with no value as a hole rather than a
         // colour, so a layer underneath shows through and an exported PNG
@@ -1316,6 +1344,7 @@ export class ImageRenderer {
                 channels === 4 ? wordAlphaTable(alphaFromExtraSample, alphaScale) : null);
         }
 
+        const out = new Uint8ClampedArray(width * height * 4);
         for (let i = 0; i < width * height; i++) {
             let r = 0, g = 0, b = 0, alpha = 255;
 
@@ -1408,7 +1437,6 @@ export class ImageRenderer {
      * @private
      */
     static _renderUint16WithLUT(data: ArrayLike<number>, width: number, height: number, channels: number, min: number, max: number, settings: ImageSettings, options: RenderOptions = {}): ImageData {
-        const out = new Uint8ClampedArray(width * height * 4);
         const nanColor = options.nanColor || { r: 255, g: 0, b: 255 };
         // 'transparent' draws a pixel with no value as a hole rather than a
         // colour, so a layer underneath shows through and an exported PNG
@@ -1432,13 +1460,13 @@ export class ImageRenderer {
 
         // A Uint16Array sample is at most 65535, so the loop below reads
         // lut[value] for every sample: the table itself.
-        const table = this._uint16LutTable(settings, min, max);
-        const words = table ? wordSamples(data, width * height, channels, nodataValue) : null;
-        if (words && table) {
-            return renderWordTables(words, width, height, channels, table,
+        const words = lut.length === 65536 ? wordSamples(data, width * height, channels, nodataValue) : null;
+        if (words) {
+            return renderWordTables(words, width, height, channels, lut,
                 channels === 4 ? wordAlphaTable(alphaFromExtraSample, alphaScale) : null);
         }
 
+        const out = new Uint8ClampedArray(width * height * 4);
         for (let i = 0; i < width * height; i++) {
             let r = 0, g = 0, b = 0, alpha = 255;
 

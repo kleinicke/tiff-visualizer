@@ -7,12 +7,12 @@ const { deflateSync } = require('node:zlib');
  * every preview grid, the last strip or tile row is partial, and tile padding
  * holds values outside the image's range.
  */
-function colorTiff({ bits, channels, le = true, compression = 1, predictor = 1, tile = null, width = 32801, height = 53, stripRows = 13 }) {
+function colorTiff({ bits, channels, le = true, compression = 1, predictor = 1, tile = null, width = 32801, height = 53, stripRows = 13, sampleAt }) {
 	const max = 2 ** bits - 1;
 	const size = bits / 8;
-	const sample = (x, y, c) => x === 7 && y === 1 ? (c === 1 ? max : 3)
+	const sample = sampleAt ?? ((x, y, c) => x === 7 && y === 1 ? (c === 1 ? max : 3)
 		: x === 9 && y === 2 ? (c === 2 ? 0 : 5)
-			: (x * (17 + c * 6) + y * (79 - c * 12) + c * 41) % (max - 1) + 1;
+			: (x * (17 + c * 6) + y * (79 - c * 12) + c * 41) % (max - 1) + 1);
 	const blockWidth = tile ? tile[0] : width;
 	const blockHeight = tile ? tile[1] : stripRows;
 	const across = tile ? Math.ceil(width / blockWidth) : 1;

@@ -1,10 +1,10 @@
 import { releaseBuffer } from './release-buffer.js';
 import { swapSamples, type SwapBytes } from './swap-samples.js';
 
-/** Ordinary integer RGB has no independently selectable data bands or alpha.
+/** Ordinary integer RGB and RGBA have no independently selectable data bands.
  * Keep only the interleaved buffer shared by rendering and sample consumers. */
 export function isPackedTiffRgb(channels: number, photo: number, format: number, bits: number) {
-	return channels === 3 && photo === 2 && format === 1 && (bits === 8 || bits === 16);
+	return (channels === 3 || channels === 4) && photo === 2 && format === 1 && (bits === 8 || bits === 16);
 }
 
 /**
@@ -12,7 +12,7 @@ export function isPackedTiffRgb(channels: number, photo: number, format: number,
  * preview needs contiguous little-endian bands. A complete raster can also
  * assemble separate strips or padded tiles and swap byte order afterwards.
  */
-export function nativeTiffLayout(plan: any, sourceLength: number, wholeRaster = false, rgbaPreview = false) {
+export function nativeTiffLayout(plan: any, sourceLength: number, wholeRaster = false) {
 	if (!plan || plan.compression !== 1 || plan.predictor !== 1
 		|| plan.orientation !== 1 || plan.planar_configuration !== 1
 		|| (!wholeRaster && (!plan.little_endian || plan.tile_width))
@@ -21,10 +21,7 @@ export function nativeTiffLayout(plan: any, sourceLength: number, wholeRaster = 
 	const format = plan.sample_format;
 	const channels = plan.channels;
 	const photo = plan.photometric_interpretation;
-	// Only the preview sampler accepts alpha here. A full-size RGBA decode
-	// also has to expose the separate data bands and their metadata.
-	const rgba = rgbaPreview && channels === 4 && photo === 2 && format === 1 && (bits === 8 || bits === 16);
-	if (!(channels === 1 && photo <= 1) && !rgba && !isPackedTiffRgb(channels, photo, format, bits)) { return null; }
+	if (!(channels === 1 && photo <= 1) && !isPackedTiffRgb(channels, photo, format, bits)) { return null; }
 	const Carrier = format === 1 && bits === 8 ? Uint8Array
 		: format === 1 && bits === 16 ? Uint16Array
 			: format === 3 && bits === 32 ? Float32Array : null;
@@ -114,11 +111,13 @@ function assembleTiles(buffer: ArrayBuffer, layout: NonNullable<ReturnType<typeo
 export function nativeTiffRaster(
 	buffer: ArrayBuffer, metadata: Uint8Array, plan: any,
 	readTags: (bytes: Uint8Array) => any, started: number,
-	swap?: SwapBytes, pageIndex?: number,
+	swap?: SwapBytes, pageIndex?: number, payloadOffset = 0,
 ) {
-	const layout = nativeTiffLayout(plan, buffer.byteLength, !!swap);
+	const layout = nativeTiffLayout(plan, buffer.byteLength + payloadOffset, !!swap);
 	if (!layout) { return null; }
-	const { Carrier, width, height, channels, photo, bits, format, first, length, byteLength, rows, counts, tileWidth, tileLength } = layout;
+	const { Carrier, width, height, channels, photo, bits, format, length, byteLength, rows, counts, tileWidth, tileLength } = layout;
+	const first = layout.first - payloadOffset;
+	if (payloadOffset && (first !== 0 || byteLength !== buffer.byteLength || tileWidth || layout.scattered)) { return null; }
 	const tags = readTags(metadata);
 	try {
 		if ((pageIndex === undefined && tags.page_count !== 1) || tags.photometric_interpretation !== photo) { return null; }
@@ -182,7 +181,8 @@ type BandDecoder = (offset: number, length: number, counts: Uint32Array, first: 
  * computes the finite range over every source sample, including those off
  * the preview grid. A callback may reuse its storage after each band. */
 async function sampleBands(width: number, height: number, step: number, bits: number, decode: BandDecoder,
-	compressed?: NonNullable<ReturnType<typeof compressedPreviewLayout>>, window?: BandWindow, channels = 1) {
+	compressed?: NonNullable<ReturnType<typeof compressedPreviewLayout>>, access?: BandWindow | 'seekable', channels = 1) {
+	const window = access === 'seekable' ? undefined : access;
 	// Interleaved colour keeps whole pixels: `channels` samples per grid point.
 	const stride = Math.ceil(width / step) * channels;
 	const Carrier = previewCarrier(bits);
@@ -191,6 +191,15 @@ async function sampleBands(width: number, height: number, step: number, bits: nu
 	const rows = compressed?.strips.rows ?? previewRows(width * channels);
 	const units = window?.end ?? Math.ceil(height / rows);
 	let min = Infinity, max = -Infinity;
+	function store(part: PreviewPart, y: number) {
+		try {
+			const samples = part.take_data();
+			data.set(samples, Math.ceil(y / step) * stride);
+			releaseBuffer(samples);
+			if (part.min < min) { min = part.min; }
+			if (part.max > max) { max = part.max; }
+		} finally { part.free(); }
+	}
 	for (let i = window?.start ?? 0; i < units;) {
 		let last = i + 1;
 		let offset: number, length: number, counts: Uint32Array;
@@ -205,15 +214,19 @@ async function sampleBands(width: number, height: number, step: number, bits: nu
 			length = Math.min(rows, height - i * rows) * rowBytes;
 			counts = Uint32Array.of(length);
 		}
-		const part = await decode(offset, length, counts, i, rows);
-		try {
-			const samples = part.take_data();
-			data.set(samples, Math.ceil(i * rows / step) * stride);
-			releaseBuffer(samples);
-			if (part.min < min) { min = part.min; }
-			if (part.max > max) { max = part.max; }
-		} finally { part.free(); }
+		store(await decode(offset, length, counts, i, rows), i * rows);
 		i = last;
+		// Once both unsigned limits have been seen, no remaining sample
+		// can change Auto. Seek to each remaining preview row directly.
+		// A one-row band keeps the grid anchored to the original image.
+		if (access === 'seekable' && !compressed && step >= 4
+			&& (bits === 8 || bits === 16) && min === 0 && max === 2 ** bits - 1) {
+			const count = Uint32Array.of(rowBytes);
+			for (let y = Math.ceil(i * rows / step) * step; y < height; y += step) {
+				store(await decode(y * rowBytes, rowBytes, count, y, 1), y);
+			}
+			break;
+		}
 	}
 	return { data, min, max };
 }
@@ -276,7 +289,7 @@ export function scalarPreviewLayout(plan: any, size: number, prefix: {
 }, color = false) {
 	const start = prefix.tailOffset ? prefix.headerBytes : prefix.needed;
 	const end = prefix.tailOffset || size;
-	const raw = nativeTiffLayout(plan, size, false, color);
+	const raw = nativeTiffLayout(plan, size);
 	if (!raw) { return compressedPreviewLayout(plan, start, end); }
 	if ((raw.channels !== 1 && !color) || raw.first < start || raw.first + raw.byteLength > end) { return null; }
 	const { first, width, height, bits, byteLength, channels } = raw;
@@ -293,14 +306,14 @@ interface FilePreviewInput {
 /** Takes ownership of the decoder input. Recreate the view after each
  * await since unrelated WASM allocations can replace the memory buffer. */
 export async function sampleFilePreview(input: FilePreviewInput, layout: NonNullable<ReturnType<typeof scalarPreviewLayout>>, step: number,
-	fill: (offset: number, length: number, view: () => Uint8Array) => void | Promise<void>, window?: BandWindow) {
+	fill: (offset: number, length: number, view: () => Uint8Array) => void | Promise<void>, access: BandWindow | 'seekable') {
 	try {
 		const memory = input.memory;
 		return await sampleBands(layout.width, layout.height, step, layout.bits, async (offset, length, counts, i, rows) => {
 			const address = input.input_ptr(length);
 			await fill(offset, length, () => new Uint8Array(memory.buffer, address, length));
 			return input.sample(counts, i, rows, step);
-		}, 'strips' in layout ? layout : undefined, window, 'channels' in layout ? layout.channels : 1);
+		}, 'strips' in layout ? layout : undefined, access, 'channels' in layout ? layout.channels : 1);
 	} finally { input.free(); }
 }
 

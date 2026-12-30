@@ -39,3 +39,34 @@ test('an image wider than a canvas can be captured', async ({ page }) => {
   expect(capture.png.length).toBeGreaterThan(0);
   expect(problems).toEqual([]);
 });
+
+test('a TIFF wider than a texture redraws through the last partial band', async ({ page }) => {
+  const width = 16411, height = 1051;
+  const problems = collectProblems(page);
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
+  await page.locator('#web-file-input').setInputFiles({
+    name: 'wide.tif', mimeType: 'image/tiff', buffer: wideTiff(width, height),
+  });
+  await expect(page.locator('body')).toHaveClass(/(^|\s)ready(\s|$)/, { timeout: 30_000 });
+
+  // Read the rightmost pixel of every row. Each row starts at a different
+  // position in the ramp, including the last row of the shortened band.
+  const canvas = page.locator('body > canvas:not(.measure-overlay)');
+  for (const [min, max] of [[0, 255], [39, 200]]) {
+    await page.evaluate(({ min, max }) => window.postMessage({
+      type: 'updateSettings',
+      settings: { gpuAcceleration: false, normalization: { min, max, autoNormalize: false, gammaMode: false } },
+    }, window.origin), { min, max });
+    const expected = Array.from({ length: height }, (_, y) => {
+      const sample = ((y + 1) * width - 1) % 251;
+      return Math.round((Math.min(max, Math.max(min, sample)) - min) * 255 / (max - min));
+    });
+    await expect.poll(() => canvas.evaluate((element: HTMLCanvasElement) => {
+      const ctx = element.getContext('2d');
+      if (!ctx) { return []; }
+      const column = ctx.getImageData(element.width - 1, 0, 1, element.height).data;
+      return Array.from(column.filter((_, i) => i % 4 === 0));
+    })).toEqual(expected);
+  }
+  expect(problems).toEqual([]);
+});

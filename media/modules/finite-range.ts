@@ -139,6 +139,38 @@ export function rgbaByteRange(raster: Uint8Array | Uint8ClampedArray, pixels: nu
 	return lo > hi ? EMPTY() : { min: lo, max: hi };
 }
 
+/** RGB extrema from packed TIFF samples. The decoder also uses this range
+ * for each strip and preview. Use bounded chunks for native file views. */
+export function rgbaRange(data: Uint8Array | Uint16Array | Float32Array, nodata?: number,
+	scan?: (bytes: Uint8Array, bits: number) => Float64Array): FiniteRange {
+	let min = Infinity, max = -Infinity;
+	if (nodata === undefined && !(data instanceof Float32Array)) {
+		if (scan && data.byteLength >= 1 << 20) {
+			const bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+			const bits = data.BYTES_PER_ELEMENT * 8;
+			const step = 512 * 1024;
+			for (let start = 0; start < bytes.length; start += step) {
+				const [lo, hi] = scan(bytes.subarray(start, start + step), bits);
+				if (lo < min) { min = lo; }
+				if (hi > max) { max = hi; }
+				if (min === 0 && max === 2 ** bits - 1) { break; }
+			}
+			return { min, max };
+		}
+		if (data instanceof Uint8Array) { return rgbaByteRange(data, data.length / 4); }
+	}
+	// A finite nodata marker or a masked-out float sample needs an explicit check.
+	for (let i = 0; i < data.length; i += 4) {
+		for (let c = 0; c < 3; c++) {
+			const v = data[i + c];
+			if (v === nodata || !Number.isFinite(v)) { continue; }
+			if (v < min) { min = v; }
+			if (v > max) { max = v; }
+		}
+	}
+	return { min, max };
+}
+
 /** Combine ranges of several planes. */
 export function mergeRanges(ranges: FiniteRange[]): FiniteRange {
 	let min = Infinity, max = -Infinity;

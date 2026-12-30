@@ -2,6 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { buildSync } from 'esbuild';
 import fs from 'node:fs';
 import path from 'path';
+import { largeIndexFixture } from '../lib/large-index-tiff.js';
 import { automation, captureViewerMessages, collectProblems, openInViewer } from './viewer-automation';
 
 // The page's service worker would fetch past the routes below.
@@ -10,13 +11,13 @@ test.use({ serviceWorkers: 'block' });
 const REMOTE = 'https://tiff.test/';
 
 /** Serve the sample files as a bucket would: byte ranges only. */
-async function serveRanges(page: Page, busy = 0) {
+async function serveRanges(page: Page, busy = 0, fixture?: Buffer) {
   const requested: number[] = [];
   await page.route(REMOTE + '**', async route => {
     const headers = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-expose-headers': 'content-range' };
     if (route.request().method() === 'OPTIONS') { return route.fulfill({ status: 204, headers }); }
     if (requested.length && busy-- > 0) { return route.fulfill({ status: 503, headers }); }
-    const source = fs.readFileSync(path.resolve('test-samples', path.basename(new URL(route.request().url()).pathname)));
+    const source = fixture ?? fs.readFileSync(path.resolve('test-samples', path.basename(new URL(route.request().url()).pathname)));
     const [, from, to] = /^bytes=(\d+)-(\d+)$/.exec(route.request().headers().range ?? '')!;
     const end = Math.min(Number(to), source.length - 1);
     requested.push(end - Number(from) + 1);
@@ -160,18 +161,25 @@ for (const [width, height] of [[17, 19], [256, 256]]) {
 }
 
 test('streams the massive remote COG through lazy indices and bounded requests', async ({ page }) => {
-  const sample = process.env.TIFF_REMOTE_SAMPLE;
-  test.skip(!sample, 'Set TIFF_REMOTE_SAMPLE to test a live massive COG');
   test.setTimeout(120_000);
+  const live = process.env.TIFF_REMOTE_SAMPLE;
+  const requested = live ? null : await serveRanges(page, 0, largeIndexFixture(true));
   const messages: string[] = [];
   page.on('console', message => messages.push(message.text()));
   await page.addInitScript(() => localStorage.setItem('scientific-image-visualizer.webview-state', JSON.stringify({ scale: 4, offsetX: 200, offsetY: 300 })));
-  await page.goto('/?source=' + encodeURIComponent(sample!), { waitUntil: 'domcontentloaded' });
+  await page.goto('/?source=' + encodeURIComponent(live || REMOTE + 'large-index.tif'), { waitUntil: 'domcontentloaded' });
   await expect(page.locator('.pyramid-scene')).toBeVisible({ timeout: 60_000 });
   await expect(page.locator('#web-status-zoom')).toHaveText('Whole Image');
   const fit = await page.locator('.pyramid-scene').boundingBox();
   expect(fit!.width).toBeLessThanOrEqual(page.viewportSize()!.width);
   expect(fit!.height).toBeLessThanOrEqual(page.viewportSize()!.height - 92);
+  if (requested) {
+    // The tooltip drops its tile count once the entire overview has painted.
+    await expect(page.locator('.dataset-resolution')).toHaveAttribute('title', /^Scene overview: 1\/64\./, { timeout: 60_000 });
+    expect(requested[0]).toBeLessThanOrEqual(16 * 1024);
+    expect(requested.length).toBeGreaterThan(1);
+    expect(requested.reduce((sum, size) => sum + size, 0)).toBeLessThan(1024 * 1024);
+  }
   // Read a screenshot: the overview may own a WebGL context, so asking that
   // canvas for a 2D context would return null even when its pixels are visible.
   const screenshot = await page.locator('.pyramid-base').screenshot();

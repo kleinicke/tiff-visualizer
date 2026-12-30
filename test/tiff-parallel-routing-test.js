@@ -39,12 +39,16 @@ const root = path.join(__dirname, '..');
 	const packBits = { ...large, compression: 32773, predictor: 1, planar_configuration: 1, photometric_interpretation: 1 };
 	const rgb16 = { ...packBits, width: 4096, height: 4096, channels: 3, sample_format: 1, bits_per_sample: 16,
 		photometric_interpretation: 2 };
-	for (const plan of [packBits, { ...packBits, tile_width: 256, tile_length: 256, strip_count: 20 }, rgb16]) {
+	const rgba16 = { ...rgb16, channels: 4, width: 3584, height: 3584 };
+	assert.equal(policy.shouldUseParallelTiffPlan({ ...rgba16, width: 5120, height: 5120, bits_per_sample: 8 }, 100 * mib, true), false);
+	assert.equal(policy.shouldUseParallelTiffPlan({ ...rgba16, photometric_interpretation: 1 }, 98 * mib, true), false);
+	for (const plan of [packBits, { ...packBits, tile_width: 256, tile_length: 256, strip_count: 20 }, rgb16,
+		rgba16, { ...rgba16, tile_width: 256, tile_length: 128, strip_count: 28 }]) {
 		assert.equal(policy.shouldUseParallelTiffPlan(plan, 100 * mib), false, 'completed PackBits stays on one worker');
 		assert.equal(policy.shouldUseParallelTiffPlan(plan, 100 * mib, true), true, 'large PackBits stream');
 		assert.equal(policy.shouldUseParallelTiffPlan(plan, 8 * mib, true), false, 'short PackBits stream');
 		for (const fields of [{ strip_count: 3 }, { height: 2048 }, { orientation: 6 }, { planar_configuration: 2 },
-			{ predictor: 2 }, { channels: 4 }]) {
+			{ predictor: 2 }, { channels: 5 }]) {
 			assert.equal(policy.shouldUseParallelTiffPlan({ ...plan, ...fields }, 100 * mib, true), false,
 				`ineligible PackBits stream ${JSON.stringify(fields)}`);
 		}

@@ -180,6 +180,64 @@ async function main() {
 	}
 	report(`ImageRenderer.colorTables: ${compared} table renders identical to the CPU`);
 
+	// Include a partial final band, nonzero view offsets, and alpha that
+	// changes on every row. Each upload must copy only newly written rows.
+	const bandWidth = 1027, bandHeight = 519;
+	let draws = 0;
+	for (const Carrier of [Uint8Array, Uint8ClampedArray, Uint16Array]) {
+		const max = Carrier === Uint16Array ? 65535 : 255;
+		for (const channels of [1, 3, 4]) {
+			const samples = new Carrier(1 + bandWidth * bandHeight * channels).subarray(1);
+			for (let i = 0; i < samples.length; i++) { samples[i] = (i * 13 + (i >>> 7)) & max; }
+			for (const [variant, options] of [[1, {}], [9, { extraSamplesAreAlpha: false }]]) {
+				const settings = variants[variant][1];
+				const stats = { min: 11, max: max - 3 };
+				const args = [samples, bandWidth, bandHeight, channels, false, stats, settings];
+				const expected = ImageRenderer.render(...args, { ...options });
+				const bands = ImageRenderer.canvasBands(...args, options);
+				assert.ok(bands);
+				assert.deepStrictEqual([bands.width, bands.height], [bandWidth, bandHeight]);
+				let buffer;
+				let next = 0;
+				let partial = false;
+				bands.draw({
+					putImageData(image, dx, dy, x, y, w, h) {
+						assert.deepStrictEqual([dx, dy, x, y, w], [0, next, 0, 0, bandWidth]);
+						assert.strictEqual(image.width, bandWidth);
+						assert.ok(image.data.byteLength <= 1024 * 1024);
+						if (buffer) { assert.strictEqual(image.data, buffer); }
+						buffer = image.data;
+						assert.strictEqual(h, Math.min(image.height, bandHeight - next));
+						const start = next * w * 4, length = h * w * 4;
+						assert.ok(Buffer.from(image.data.buffer, image.data.byteOffset, length)
+							.equals(Buffer.from(expected.data.buffer, expected.data.byteOffset + start, length)));
+						next += h;
+						if (h < image.height) { partial = true; }
+						draws++;
+					},
+				});
+				assert.strictEqual(next, bandHeight);
+				assert.ok(partial);
+			}
+		}
+	}
+	const decline = (samples, channels = 1, settings = {}, options = {}, isFloat = false) => {
+		assert.strictEqual(ImageRenderer.canvasBands(samples, 2, 1, channels, isFloat,
+			{ min: 0, max: 255 }, { ...variants[0][1], ...settings }, options), null);
+	};
+	const mono = new Uint16Array(2);
+	decline(mono, 1, { displayColormap: 'viridis' });
+	decline(mono, 1, { debayer: { enabled: true, view: 'rgb' } });
+	decline(mono, 1, {}, { flipY: true });
+	decline(mono, 1, {}, { collectHistogram: true });
+	decline(mono, 1, {}, { nodataValue: 0 });
+	decline(mono, 1, {}, {}, true);
+	decline(new Float32Array(2));
+	decline(new Uint8Array(4), 2);
+	decline(new Uint8Array(5), 3);
+	decline(new Uint8Array(6), 3, {}, { rgbAs24BitGrayscale: true });
+	report('ImageRenderer canvas bands matched complete CPU renders in ' + draws + ' uploads');
+
 	// RGBA bytes take a word-wise range scan that skips alpha; the general
 	// loop over a plain array is the reference.
 	for (const [lo, hi] of [[0, 255], [3, 250], [40, 41], [0, 200], [17, 255]]) {

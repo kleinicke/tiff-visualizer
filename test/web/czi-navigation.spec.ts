@@ -1,7 +1,9 @@
 import { test, expect } from '@playwright/test';
 import path from 'node:path';
+import { automation, captureViewerMessages } from './viewer-automation';
 
 test('CZI keeps the latest requested plane while decoding and clears its loading light', async ({ page }) => {
+  await captureViewerMessages(page);
   await page.addInitScript(() => {
     const NativeWorker = window.Worker;
     window.Worker = class extends NativeWorker {
@@ -30,23 +32,31 @@ test('CZI keeps the latest requested plane while decoding and clears its loading
   await expect(page.locator('.dataset-overlay')).not.toHaveClass(/dataset-overlay--loading/, { timeout: 15000 });
   await expect(slider).toHaveValue(target);
   await expect(page.locator('body')).toHaveClass(/ready/);
-  // Keep requesting planes for several decode cycles. Completed canvases must
-  // appear before input stops, rather than starving the preview until keyup.
+  // Each Z plane has the same ramp offset by 40. Keep the range fixed
+  // so we can see the pixels change even when the canvas is reused.
+  await automation(page, 'display', { settings: {
+    normalization: { min: 0, max: 255, autoNormalize: false, gammaMode: false },
+  } });
   await page.evaluate(() => {
-    const state = { frames: 0, presses: 0, running: true };
+    const state = { frames: 0, presses: 0 };
     (window as any).__scrub = state;
-    const observer = new MutationObserver(records => {
-      if (!state.running) return;
-      for (const record of records) for (const node of record.addedNodes) {
-        if (node instanceof HTMLCanvasElement && !node.classList.contains('measure-overlay')) state.frames++;
-      }
-    });
-    observer.observe(document.body, { childList: true });
+    const sample = document.createElement('canvas');
+    sample.width = sample.height = 1;
+    const ctx = sample.getContext('2d', { willReadFrequently: true })!;
+    const read = () => {
+      const shown = document.querySelector<HTMLCanvasElement>('body > canvas:not(.measure-overlay)')!;
+      ctx.drawImage(shown, 0, 0);
+      return ctx.getImageData(0, 0, 1, 1).data[0];
+    };
+    (window as any).__shown = read;
+    let previous = read();
     const timer = setInterval(() => {
+      const value = read();
+      if (value !== previous) { state.frames++; previous = value; }
       state.presses++;
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', code: 'ArrowRight', bubbles: true }));
     }, 40);
-    (window as any).__stopScrub = () => { clearInterval(timer); state.running = false; observer.disconnect(); };
+    (window as any).__stopScrub = () => clearInterval(timer);
   });
   try {
     await expect.poll(() => page.evaluate(() => (window as any).__scrub.frames), { timeout: 10000 }).toBeGreaterThanOrEqual(2);
@@ -56,5 +66,6 @@ test('CZI keeps the latest requested plane while decoding and clears its loading
   await expect(slider).toHaveValue(finalTarget);
   await expect(page.locator('.dataset-overlay')).not.toHaveClass(/dataset-overlay--loading/, { timeout: 15000 });
   await expect(slider).toHaveValue(finalTarget);
-
+  await expect.poll(() => page.evaluate(() => (window as any).__shown())).toBe(40 * Number(finalTarget));
+  expect((await automation(page, 'pixel', { x: 1, y: 1 })).values).toEqual([1 + 40 * Number(finalTarget)]);
 });

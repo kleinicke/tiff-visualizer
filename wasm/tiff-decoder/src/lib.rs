@@ -3,6 +3,7 @@ pub use decoder_bindings::*;
 
 mod compositor;
 mod measure;
+mod projection;
 mod pipeline {
     pub mod stats {
         pub use scientific_image_decoders::stats::*;
@@ -128,6 +129,13 @@ pub fn scalar_range_f32(data: &[f32]) -> Vec<f64> {
         }
     }
     vec![min, max, range.non_finite_count]
+}
+
+/// The same RGB range for native TIFF views as for decoded blocks.
+#[wasm_bindgen]
+pub fn tiff_rgba_range(data: &[u8], bits: u32) -> Vec<f64> {
+    let (min, max) = scientific_image_decoders::tiff_rgba_range(data, bits);
+    vec![min, max]
 }
 
 #[wasm_bindgen]

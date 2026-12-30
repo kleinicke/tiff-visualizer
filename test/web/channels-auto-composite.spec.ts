@@ -71,6 +71,20 @@ test('autoComposite opens an ImageJ hyperstack in composite mode with configured
   expect(errors).toEqual([]);
 });
 
+test('a different stack with the same filename has its own channel planes', async ({ page }) => {
+  const stack = (channels: number) => ({
+    name: 'same.tif', mimeType: 'image/tiff', buffer: imagejHyperstack(channels),
+  });
+  await openWithChannelDefaults(page, stack(2));
+  await page.evaluate(() => window.postMessage({ type: 'toggleChannels' }, '*'));
+  const panel = page.locator('.channels-panel');
+  await expect(panel.locator('.channel-row')).toHaveCount(2);
+  await page.locator('#web-file-input').setInputFiles(stack(3));
+  await expect(page.locator('.dataset-overlay [data-axis="C"] .dataset-axis-value')).toHaveText('1 / 3');
+  await expect(panel.locator('.channel-row')).toHaveCount(3);
+  await expect(panel.getByRole('button', { name: 'Composite' })).toHaveClass(/active/);
+});
+
 test('autoComposite leaves an ordinary RGB image in the decoded view', async ({ page }) => {
   await openWithChannelDefaults(page, path.resolve('test-samples', 'pred_ref_rgb8.tif'));
   await page.evaluate(() => window.postMessage({ type: 'toggleChannels' }, '*'));

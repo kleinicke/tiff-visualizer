@@ -53,6 +53,108 @@ function skipWhenGpuDied(error: string | undefined): void {
 // developer machine, so timing gates scale rather than turning into flakes.
 const performanceScale = process.env.CI ? 4 : 1;
 
+async function loadChannelCompositor(page: import('@playwright/test').Page): Promise<void> {
+	const bundle = buildSync({
+		stdin: {
+			contents: "export * from './channel-composite'; export * from './webgpu-channel-compositor';",
+			resolveDir: path.join(__dirname, '..', '..', 'media', 'modules'),
+		},
+		bundle: true, write: false, format: 'iife', globalName: 'ChannelTest', platform: 'browser', target: 'chrome120',
+	}).outputFiles[0].text;
+	await page.addScriptTag({ content: bundle });
+}
+
+test('a dropped WebGPU canvas keeps channel compositing on the CPU', async ({ page }) => {
+	await loadChannelCompositor(page);
+	const result = await page.evaluate(async () => {
+		const { WebGPUChannelCompositor, compositeChannels } = (window as any).ChannelTest;
+		const errors: string[] = [];
+		let destroyed = 0;
+		const device = {
+			destroy() { destroyed++; },
+			pushErrorScope() {},
+			async popErrorScope() { throw new DOMException('Instance dropped in popErrorScope', 'OperationError'); },
+		};
+		Object.defineProperty(navigator, 'gpu', { configurable: true, value: {
+			requestAdapter: async () => ({ requestDevice: async () => device }),
+			getPreferredCanvasFormat: () => 'rgba8unorm',
+		} });
+		const original = HTMLCanvasElement.prototype.getContext;
+		HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, type: string, ...args: any[]) {
+			return type === 'webgpu' ? { configure() {}, getCurrentTexture: () => ({ createView() {} }) }
+				: original.call(this, type, ...args);
+		} as typeof original;
+		const gpu = new WebGPUChannelCompositor((message: string) => errors.push(message));
+		const ready = await Promise.all([gpu.initialize(), gpu.initialize()]);
+		const planes = [{ index: 0, width: 2, height: 1, data: Float32Array.of(10, 0) }];
+		const settings = [{ visible: true, color: '#ff0000', min: 0, max: 10, opacity: 1, colormap: 'none' }];
+		const image = gpu.render(planes, settings, 2, 1) ?? compositeChannels(planes, settings, 2, 1);
+		return { ready, destroyed, unavailable: gpu.isUnavailable(), errors, pixels: Array.from(image.data) };
+	});
+	expect(result.errors).toHaveLength(1);
+	expect(result.errors[0]).toContain('canvas texture is unavailable');
+	expect(result.errors[0]).toContain('Instance dropped in popErrorScope');
+	expect(result.ready).toEqual([false, false]);
+	expect(result.destroyed).toBe(1);
+	expect(result.unavailable).toBe(true);
+	expect(result.pixels).toEqual([255, 0, 0, 255, 0, 0, 0, 255]);
+});
+
+test('WebGPU channel composites follow the samples across equal-sized slices', async ({ page }) => {
+	await page.route('http://127.0.0.1/**', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }));
+	await page.goto('http://127.0.0.1/');
+	test.skip(!(await hasWebGpuAdapter(page)), 'This runner exposes no WebGPU adapter');
+	await loadChannelCompositor(page);
+	const result = await page.evaluate(async () => {
+		const { WebGPUChannelCompositor, compositeChannels } = (window as any).ChannelTest;
+		const errors: string[] = [];
+		const gpu = new WebGPUChannelCompositor((message: string) => errors.push(message));
+		if (!await gpu.initialize()) { return { errors }; }
+		const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!;
+		const make = (red: number[], green: number[]) => [red, green].map((samples, index) => ({
+			index, width: samples.length, height: 1, data: Float32Array.from(samples),
+		}));
+		const settings = ['#ff0000', '#00ff00'].map(color => ({ visible: true, color, min: 0, max: 10, opacity: 1, colormap: 'none' }));
+		const outputs: Record<string, { actual: number[], expected: number[] }> = {};
+		const check = (name: string, planes: ReturnType<typeof make>, options: object = {}) => {
+			const width = planes[0].width;
+			const image = gpu.render(planes, settings, width, 1, options);
+			if (!image) { throw new Error('GPU declined ' + name); }
+			ctx.canvas.width = width;
+			ctx.drawImage(image, 0, 0);
+			outputs[name] = {
+				actual: Array.from(ctx.getImageData(0, 0, width, 1).data),
+				expected: Array.from(compositeChannels(planes, settings, width, 1, options).data),
+			};
+		};
+		const first = make([10, 0], [0, 10]);
+		const next = make([0, 10], [10, 0]);
+		check('first', first);
+		check('next Z', next);
+		check('solo', next, { soloIndex: 1 });
+		check('both', next);
+		check('one replaced', [next[0], first[1]]);
+		settings[0].colormap = 'viridis';
+		check('black point', make([0, -1, 0.0001, 10], [0, 0, 0, 0]));
+		settings[0].colormap = 'none';
+		check('finite endpoints', make([NaN, Infinity, -Infinity, 3.402823466e38, -3.402823466e38], Array(5).fill(NaN)),
+			{ nanColor: [7, 15, 233] });
+		const width = gpu.device.limits.maxTextureDimension2D + 1;
+		const tooWide = make(Array(width).fill(10), Array(width).fill(0));
+		const declined = gpu.render(tooWide, settings, width, 1) === null;
+		await gpu.device.queue.onSubmittedWorkDone();
+		gpu.dispose();
+		return { errors, outputs, declined };
+	});
+	if (!result.outputs) { skipWhenGpuDied(result.errors[0]); }
+	expect(result.outputs, result.errors.join('\n')).toBeDefined();
+	for (const [name, pair] of Object.entries(result.outputs!)) {
+		expect(pair.actual, name).toEqual(pair.expected);
+	}
+	expect(result.declined).toBe(true);
+	expect(result.errors).toEqual([]);
+});
+
 test('WebGPU composites PSD-style colorize and screen stacks with strict parity', async ({ page }) => {
 	const server = http.createServer((_request, response) => {
 		response.setHeader('Content-Type', 'text/html');

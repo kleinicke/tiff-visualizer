@@ -67,12 +67,15 @@ for (const compressed of [false, true]) {
     await slider.fill('2'); await slider.dispatchEvent('input');
     await expect.poll(() => pixel(page)).toEqual([120, 170, 220]);
     // Shared NumPy defaults auto-normalize [120, 220] across RGB channels.
-    // Verify the rendered pixels as well as the unchanged scientific samples.
-    await expect.poll(() => page.locator('body > canvas:not(.measure-overlay)').first().evaluate((source: HTMLCanvasElement) => {
+    // Green is exactly 127.5. WebGL stores 128, while the CPU table uses
+    // 50 * (255 / 100), just below the half-byte boundary in double precision.
+    const main = page.locator('body > canvas:not(.measure-overlay)').first();
+    const gpu = await main.evaluate((source: HTMLCanvasElement) => !!source.getContext('webgl2'));
+    await expect.poll(() => main.evaluate((source: HTMLCanvasElement) => {
       const copy = document.createElement('canvas'); copy.width = source.width; copy.height = source.height;
       const ctx = copy.getContext('2d')!; ctx.drawImage(source, 0, 0);
       return Array.from(ctx.getImageData(0, 0, 1, 1).data);
-    })).toEqual([0, 127, 255, 255]);
+    })).toEqual([0, gpu ? 128 : 127, 255, 255]);
     await array.selectOption('6');
     await expect.poll(() => pixel(page)).toEqual([8]);
     await expect(overlay.locator('input[type=range]')).toHaveCount(0);

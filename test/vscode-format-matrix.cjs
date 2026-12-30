@@ -143,7 +143,8 @@ if (require.main === module) {
 		try {
 			await runTests({
 				...(process.env.FORMAT_MATRIX_VSCODE_EXECUTABLE ? { vscodeExecutablePath: process.env.FORMAT_MATRIX_VSCODE_EXECUTABLE } : {}),
-				extensionDevelopmentPath: root, extensionTestsPath: __filename,
+				extensionDevelopmentPath: process.env.FORMAT_MATRIX_EXTENSION_PATH || root,
+				extensionTestsPath: __filename,
 				extensionTestsEnv: { FORMAT_FILTER: process.env.FORMAT_FILTER || '', FORMAT_RENDER_TOLERANCE: process.env.FORMAT_RENDER_TOLERANCE || '' },
 				launchArgs: [root, `--user-data-dir=${path.join(temp, 'profile')}`, '--disable-workspace-trust', '--skip-welcome', '--disable-extensions'],
 			});
