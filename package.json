@@ -456,7 +456,7 @@
         {
           "command": "tiffVisualizer.browseAndAddToCollection",
           "title": "Add Image to Visualizer Collection",
-          "when": "resourceFilename =~ /\\.(tif|tiff|tf2|tf8|btf|geotiff|svs|qptiff|scn|stk|lsm|exr|pfm|phm|pf4|dpt|ppm|pgm|pbm|pnm|pam|png|apng|jpg|jpeg|jpe|jfif|jif|jps|mpo|thm|npy|npz|nii|nrrd|mha|mrc|mrcs|ccp4|safetensors|pt|pth|mat|raw|hdr|rgbe|xyze|rgb|rgba|sgi|bw|tga|icb|vda|webp|avif|bmp|dib|ico|cur|heic|heif|hif|dng|cr2|cr3|nef|nrw|arw|srf|sr2|raf|rw2|rwl|orf|ori|pef|srw|3fr|fff|iiq|mrw|erf|dcr|kdc|mef|mos|jxl|jxr|wdp|hdp|jp2|jpf|jpx|j2k|j2c|jpc|jph|jhc|jls|fits|fit|fts|fz|ftz|dcm|dicom|nc|nc4|cdf|h5|hdf5|czi|nd2|lif|lof|xlef|xlcf|xlif|sdt|ora|kra|krz|psd|pdd|psdt|psb|xcf|afphoto|afdesign|afpub|af|(nii|fits?|fts|tiff?|exr|pfm|p[pgba]m|npy|nc|dcm|mrc|xcf)\\.gz)$/i && tiffVisualizer.activeMode != 'layers'",
+          "when": "!explorerResourceIsFolder && resourceFilename =~ /\\.(tif|tiff|tf2|tf8|btf|geotiff|svs|qptiff|scn|stk|lsm|exr|pfm|phm|pf4|dpt|ppm|pgm|pbm|pnm|pam|png|apng|jpg|jpeg|jpe|jfif|jif|jps|mpo|thm|npy|npz|nii|nrrd|mha|mrc|mrcs|ccp4|safetensors|pt|pth|mat|raw|hdr|rgbe|xyze|rgb|rgba|sgi|bw|tga|icb|vda|webp|avif|bmp|dib|ico|cur|heic|heif|hif|dng|cr2|cr3|nef|nrw|arw|srf|sr2|raf|rw2|rwl|orf|ori|pef|srw|3fr|fff|iiq|mrw|erf|dcr|kdc|mef|mos|jxl|jxr|wdp|hdp|jp2|jpf|jpx|j2k|j2c|jpc|jph|jhc|jls|fits|fit|fts|fz|ftz|dcm|dicom|nc|nc4|cdf|h5|hdf5|czi|nd2|lif|lof|xlef|xlcf|xlif|sdt|ora|kra|krz|psd|pdd|psdt|psb|xcf|afphoto|afdesign|afpub|af|(nii|fits?|fts|tiff?|exr|pfm|p[pgba]m|npy|nc|dcm|mrc|xcf)\\.gz)$/i && tiffVisualizer.activeMode != 'layers'",
           "group": "1_image@1"
         },
         {
@@ -468,19 +468,19 @@
         {
           "command": "tiffVisualizer.addLayer",
           "title": "Add Image as Layer",
-          "when": "resourceFilename =~ /\\.(tif|tiff|tf2|tf8|btf|geotiff|svs|qptiff|scn|stk|lsm|exr|pfm|phm|pf4|dpt|ppm|pgm|pbm|pnm|pam|png|apng|jpg|jpeg|jpe|jfif|jif|jps|mpo|thm|npy|npz|nii|nrrd|mha|mrc|mrcs|ccp4|safetensors|pt|pth|mat|raw|hdr|rgbe|xyze|rgb|rgba|sgi|bw|tga|icb|vda|webp|avif|bmp|dib|ico|cur|heic|heif|hif|dng|cr2|cr3|nef|nrw|arw|srf|sr2|raf|rw2|rwl|orf|ori|pef|srw|3fr|fff|iiq|mrw|erf|dcr|kdc|mef|mos|jxl|jxr|wdp|hdp|jp2|jpf|jpx|j2k|j2c|jpc|jph|jhc|jls|fits|fit|fts|fz|ftz|dcm|dicom|nc|nc4|cdf|h5|hdf5|czi|nd2|lif|lof|xlef|xlcf|xlif|sdt|ora|kra|krz|psd|pdd|psdt|psb|xcf|afphoto|afdesign|afpub|af|(nii|fits?|fts|tiff?|exr|pfm|p[pgba]m|npy|nc|dcm|mrc|xcf)\\.gz)$/i && tiffVisualizer.hasActivePreview && tiffVisualizer.activeMode == 'layers'",
+          "when": "!explorerResourceIsFolder && resourceFilename =~ /\\.(tif|tiff|tf2|tf8|btf|geotiff|svs|qptiff|scn|stk|lsm|exr|pfm|phm|pf4|dpt|ppm|pgm|pbm|pnm|pam|png|apng|jpg|jpeg|jpe|jfif|jif|jps|mpo|thm|npy|npz|nii|nrrd|mha|mrc|mrcs|ccp4|safetensors|pt|pth|mat|raw|hdr|rgbe|xyze|rgb|rgba|sgi|bw|tga|icb|vda|webp|avif|bmp|dib|ico|cur|heic|heif|hif|dng|cr2|cr3|nef|nrw|arw|srf|sr2|raf|rw2|rwl|orf|ori|pef|srw|3fr|fff|iiq|mrw|erf|dcr|kdc|mef|mos|jxl|jxr|wdp|hdp|jp2|jpf|jpx|j2k|j2c|jpc|jph|jhc|jls|fits|fit|fts|fz|ftz|dcm|dicom|nc|nc4|cdf|h5|hdf5|czi|nd2|lif|lof|xlef|xlcf|xlif|sdt|ora|kra|krz|psd|pdd|psdt|psb|xcf|afphoto|afdesign|afpub|af|(nii|fits?|fts|tiff?|exr|pfm|p[pgba]m|npy|nc|dcm|mrc|xcf)\\.gz)$/i && tiffVisualizer.hasActivePreview && tiffVisualizer.activeMode == 'layers'",
           "group": "1_image@3"
         },
         {
           "command": "tiffVisualizer.openRawFile",
           "title": "Open as Raw Data",
-          "when": "resourceExtname =~ /^\\.(raw|bin|dat|img)$/i",
+          "when": "!explorerResourceIsFolder && resourceExtname =~ /^\\.(raw|bin|dat|img)$/i",
           "group": "1_image@4"
         },
         {
           "command": "tiffVisualizer.openZarrFolder",
           "title": "Open as Zarr Dataset",
-          "when": "resourceExtname =~ /^\\.zarr$/i || resourceFilename =~ /^(zarr\\.json|\\.zarray|\\.zgroup|\\.zattrs|\\.zmetadata)$/",
+          "when": "(explorerResourceIsFolder && resourceExtname =~ /^\\.zarr$/i) || (!explorerResourceIsFolder && resourceFilename =~ /^(zarr\\.json|\\.zarray|\\.zgroup|\\.zattrs|\\.zmetadata)$/)",
           "group": "1_image@5"
         }
       ],
