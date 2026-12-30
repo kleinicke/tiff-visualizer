@@ -89,6 +89,10 @@ export class PyramidScene {
 		return true;
 	}
 
+	/** One base canvas per scene. Progress counts the whole grid, including
+	 * blocks outside the viewport, without walking it on each frame. */
+	get baseBlockCount(): number { return this._baseBlocks.size; }
+
 	baseLoadedSummary(level: TiffPageEntry, wanted: Rect): { blocks: number, totalBlocks: number, pixels: number } {
 		const addresses = this._addresses(level, wanted);
 		let blocks = 0;
@@ -138,16 +142,11 @@ export class PyramidScene {
 		return removed;
 	}
 
-	/** CSS pixels per full-resolution stored pixel. */
-	sceneScale(): number {
-		return this.element.clientWidth > 0 ? this.element.clientWidth / this.fullWidth : 0;
-	}
-
 	private _key(level: number, column: number, row: number): string {
 		return `${level}:${column}:${row}`;
 	}
 
-	private _addresses(level: TiffPageEntry, rect: Rect): PyramidTileAddress[] {
+	private _blockBounds(level: TiffPageEntry, rect: Rect) {
 		const blockWidth = Math.max(1, level.blockWidth);
 		const blockHeight = Math.max(1, level.blockHeight);
 		const left = Math.max(0, Math.floor(rect.x / blockWidth));
@@ -160,6 +159,11 @@ export class PyramidScene {
 			Math.ceil(level.height / blockHeight) - 1,
 			Math.ceil((rect.y + rect.height) / blockHeight) - 1,
 		);
+		return { left, top, right, bottom, blockWidth, blockHeight };
+	}
+
+	private _addresses(level: TiffPageEntry, rect: Rect): PyramidTileAddress[] {
+		const { left, top, right, bottom } = this._blockBounds(level, rect);
 		const addresses: PyramidTileAddress[] = [];
 		for (let row = top; row <= bottom; row++) {
 			for (let column = left; column <= right; column++) { addresses.push({ column, row }); }
@@ -208,10 +212,13 @@ export class PyramidScene {
 
 	/** Whether the selected level can cover this viewport within the tile cache. */
 	canRetain(level: TiffPageEntry, wanted: Rect): boolean {
-		const pixels = this._addresses(level, wanted)
-			.map(address => this._rectForAddress(level, address))
-			.reduce((sum, rect) => sum + rect.width * rect.height, 0);
-		return pixels <= this._maxTilePixels;
+		// Intersecting blocks form one rectangle, even when the last row
+		// or column is short. Reject an oversized level before enumerating it.
+		const { left, top, right, bottom, blockWidth, blockHeight } = this._blockBounds(level, wanted);
+		if (right < left || bottom < top) { return true; }
+		const width = Math.min(level.width, (right + 1) * blockWidth) - left * blockWidth;
+		const height = Math.min(level.height, (bottom + 1) * blockHeight) - top * blockHeight;
+		return width * height <= this._maxTilePixels;
 	}
 
 	/** Bounds of blocks from `level` already visible within the requested area. */

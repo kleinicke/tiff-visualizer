@@ -594,7 +594,7 @@ impl<'a> Walker<'a> {
     }
 }
 
-fn encoding_for(transfer_syntax: &str) -> (bool, bool) {
+pub(super) fn encoding_for(transfer_syntax: &str) -> (bool, bool) {
     match transfer_syntax {
         "1.2.840.10008.1.2" => (false, true),
         "1.2.840.10008.1.2.2" => (true, false),

@@ -63,6 +63,9 @@ const PARALLEL_READS = 8;
 /** Pieces up to this size are kept for later decodes of the same file. */
 const RETAINED_PIECE_BYTES = 4 * 1024 * 1024;
 const RETAINED_TOTAL_BYTES = 64 * 1024 * 1024;
+/** The same for lists and tables, whose every request sends the kept pieces along. */
+const CONTENTS_PIECE_BYTES = 256 * 1024;
+const CONTENTS_TOTAL_BYTES = 8 * 1024 * 1024;
 const MAX_ROUND_TRIPS = 1024;
 
 interface Piece { offset: number, bytes: Uint8Array }
@@ -84,18 +87,22 @@ export class RangedFile {
 	lastWorkerMs = 0;
 
 	private constructor(src: string, size: number, private readonly source?: RangeSource,
-		private readonly retainedPieceBytes = RETAINED_PIECE_BYTES) {
+		private readonly retainedPieceBytes = RETAINED_PIECE_BYTES, private readonly retainedTotalBytes = RETAINED_TOTAL_BYTES,
+		/** Whether a decoder may ask for the whole of a large file. */
+		private readonly readsWhole = false) {
 		this.src = src;
 		this.size = size;
 	}
 
-	/** A file already in memory, for handing workers only the parts they ask for. */
-	static ofBuffer(buffer: ArrayBuffer): RangedFile {
+	/** A file already in memory, for handing workers only the parts they ask for; `contents` as `openContents`. */
+	static ofBuffer(buffer: ArrayBuffer, contents = false): RangedFile {
 		const source = {
 			size: buffer.byteLength,
 			read: async (start: number, length: number) => new Uint8Array(buffer, start, length),
 		};
-		return new RangedFile('', buffer.byteLength, source as unknown as RangeSource);
+		const range = source as unknown as RangeSource;
+		return contents ? new RangedFile('', buffer.byteLength, range, CONTENTS_PIECE_BYTES, CONTENTS_TOTAL_BYTES, true)
+			: new RangedFile('', buffer.byteLength, range);
 	}
 
 	/** Bytes put together from several files (las-x-project.ts). */
@@ -185,6 +192,26 @@ export class RangedFile {
 		}
 	}
 
+	/** Open a file of any size to list its contents (contents/contents-reader.ts), or null when its host answers no ranges. */
+	static async openContents(src: string, signal?: AbortSignal): Promise<RangedFile | null> {
+		const source = selectedFile(src)?.source;
+		try {
+			const { bytes, total } = await readFileRange(src, 0, Math.min(DATASET_PROBE_BYTES, source?.size ?? DATASET_PROBE_BYTES), signal);
+			const file = new RangedFile(src, total, source, CONTENTS_PIECE_BYTES, CONTENTS_TOTAL_BYTES, true);
+			file._retain({ offset: 0, bytes });
+			return file;
+		} catch (error) {
+			if (signal?.aborted) { throw error; }
+			return null;
+		}
+	}
+
+	/** Whether the start that was read is that of a gzip file, which has to be unpacked whole. */
+	get isGzip(): boolean {
+		const start = this._retained.find(piece => piece.offset === 0)?.bytes;
+		return start?.[0] === 0x1f && start[1] === 0x8b;
+	}
+
 	/** As `openDataset`; the header of a file with thousands of frames is long and needed for each. */
 	static openDicom(src: string, signal?: AbortSignal): Promise<RangedFile | null> {
 		return this.openDataset(src, signal, DICOM_RANGE_MIN_BYTES, DICOM_PROBE_BYTES, RETAINED_TOTAL_BYTES);
@@ -205,7 +232,7 @@ export class RangedFile {
 		this._retained = this._retained.filter(kept => kept.offset !== piece.offset || kept.bytes.length > piece.bytes.length);
 		this._retained.push(piece);
 		let total = this._retained.reduce((sum, p) => sum + p.bytes.length, 0);
-		while (total > RETAINED_TOTAL_BYTES && this._retained.length > 1) {
+		while (total > this.retainedTotalBytes && this._retained.length > 1) {
 			total -= this._retained.shift()!.bytes.length;
 		}
 	}
@@ -266,7 +293,7 @@ export class RangedFile {
 			if (missing.length < needed.length) { fresh.push(large!); }
 			// A decoder that searches the whole file would search it again for
 			// every plane; the whole-file path keeps it in the worker.
-			if (missing.some(({ length }) => length === this.size && length > RETAINED_PIECE_BYTES)) {
+			if (!this.readsWhole && missing.some(({ length }) => length === this.size && length > RETAINED_PIECE_BYTES)) {
 				throw new RangeUnavailable(`${format} needs the whole file`);
 			}
 			beforeLastTrip = fresh.length;

@@ -225,7 +225,7 @@ export class ImagePreview extends MediaPreview {
 			}
 			if (message?.type === 'systemDecodeRequest') {
 				const id = String(message.id);
-				void decodeWithSystem(new Uint8Array(message.bytes)).then(
+				void decodeWithSystem(new Uint8Array(message.bytes), String(message.extension ?? '')).then(
 					bytes => this.postViewerMessage({ type: 'systemDecodeResult', id, bytes }),
 					error => this.postViewerMessage({ type: 'systemDecodeResult', id, error: error instanceof Error ? error.message : String(error) }));
 				return;
@@ -1478,6 +1478,7 @@ export class ImagePreview extends MediaPreview {
 		const fastRawWorkerUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'fastRawWorker.bundle.js'));
 		const layeredDecodeWorkerUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'layeredDecodeWorker.bundle.js'));
 		const pngDecodeWorkerUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'pngDecodeWorker.bundle.js'));
+		const stripDecodeWorkerUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'stripDecodeWorker.bundle.js'));
 		const wasmUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'wasm', 'tiff-wasm.wasm'));
 		// The JPEG XL decoder is a separate module; naming it here costs nothing,
 		// and nothing fetches it until a .jxl is opened.
@@ -1513,12 +1514,16 @@ export class ImagePreview extends MediaPreview {
 				'fastRawWorker.bundle.js': fastRawWorkerUri.toString(),
 				'layeredDecodeWorker.bundle.js': layeredDecodeWorkerUri.toString(),
 				'pngDecodeWorker.bundle.js': pngDecodeWorkerUri.toString(),
+				'stripDecodeWorker.bundle.js': stripDecodeWorkerUri.toString(),
+				'cameraRawWorker.bundle.js': this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'cameraRawWorker.bundle.js')).toString(),
 				'xeniumCellsWorker.bundle.js': cellsWorkerUri.toString(),
 				'xeniumTileWorker.bundle.js': tileWorkerUri.toString(),
 			},
 			transcriptsWasm: transcriptsWasmUri.toString(),
 			jxlWasm: jxlWasmUri.toString(),
 			codecWasm: codecWasmUri.toString(),
+			// Fetched when the sensor values of a camera raw photo are asked for.
+			rawWasm: this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'wasm', 'raw-wasm.wasm')).toString(),
 			geotiff: geotiffUri.toString(),
 			pako: pakoUri.toString(),
 			layeredPreviewFallback: layeredPreviewFallbackUri.toString(),
@@ -1880,6 +1885,7 @@ export class ImagePreview extends MediaPreview {
 			imageBufferPromise.catch(() => {});
 			wasmModulePromise?.catch(() => {});
 			speculativeDecodePromise?.catch(() => {});
+			if (imageStream) imageStream.nativeWorker = !!speculativeDecodePromise;
 			workerPromise?.catch(() => {});
 			window.__tiffVisualizerDecoderWarmup = {
 				bundleName: ${JSON.stringify(warmDecoderBundleName)},

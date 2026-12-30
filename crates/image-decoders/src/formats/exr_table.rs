@@ -9,7 +9,7 @@
 //! stored yet are reported as missing instead of failing the image. When the
 //! offset table itself was never written, the chunks are walked in file order,
 //! as OpenEXR's readers do.
-use super::exr::{differences_to_samples, interleave_byte_blocks};
+use super::compression::{try_inflate_exact, undo_byte_differences};
 use super::exr_subsampled::SampledChannel;
 use super::{exr_htj2k, exr_subsampled, exr_zstd};
 use crate::DecodeError;
@@ -268,12 +268,20 @@ impl<'a> ExrFile<'a> {
         })
     }
 
-    /// The chunk at `at`, or `None` when no complete and plausible one is there.
-    fn chunk_at(&self, mut at: usize) -> Option<Chunk> {
-        let data = self.data;
-        if at < self.body_at || at >= data.len() {
+    pub(crate) fn has_tables(&self) -> bool {
+        self.body_at <= self.data.len()
+    }
+
+    /// The chunk at `start`, or `None` if incomplete or implausible.
+    fn chunk_at<S: crate::ImageBytes + ?Sized>(&self, source: &S, start: usize) -> Option<Chunk> {
+        if start < self.body_at || start >= source.len() {
             return None;
         }
+        // At most a part number, four tile coordinates and three deep
+        // sizes. All offsets into this short read are relative to start.
+        let header = source.read(start, (source.len() - start).min(4 + 16 + 24));
+        let data = &header[..];
+        let mut at = 0;
         let mut index = 0;
         if self.multi_part {
             index = usize::try_from(le_i32(data, at).ok()?).ok()?;
@@ -287,8 +295,9 @@ impl<'a> ExrFile<'a> {
             let sizes = [le_u64(data, at).ok()?, le_u64(data, at + 8).ok()?];
             at += 24;
             let size = usize::try_from(sizes[0].checked_add(sizes[1])?).ok()?;
-            let bytes = at..at.checked_add(size)?;
-            return (size > 0 && bytes.end <= data.len()).then_some(Chunk {
+            let payload = start.checked_add(at)?;
+            let bytes = payload..payload.checked_add(size)?;
+            return (size > 0 && bytes.end <= source.len()).then_some(Chunk {
                 part: index,
                 block: None,
                 bytes,
@@ -298,8 +307,9 @@ impl<'a> ExrFile<'a> {
         let (across, down) = part.grid(header);
         let size = usize::try_from(le_i32(data, at).ok()?).ok()?;
         at += 4;
-        let bytes = at..at.checked_add(size)?;
-        if size == 0 || bytes.end > data.len() {
+        let payload = start.checked_add(at)?;
+        let bytes = payload..payload.checked_add(size)?;
+        if size == 0 || bytes.end > source.len() {
             return None;
         }
         let block = if part.tiles.is_some() {
@@ -332,11 +342,19 @@ impl<'a> ExrFile<'a> {
     /// Where the compressed bytes of each full-resolution block of part
     /// `index` lie, `None` for the ones the file lacks.
     pub(crate) fn blocks(&self, index: usize) -> Result<Vec<Option<Range<usize>>>, DecodeError> {
+        self.blocks_from(index, self.data)
+    }
+
+    pub(crate) fn blocks_from<S: crate::ImageBytes + ?Sized>(
+        &self,
+        index: usize,
+        source: &S,
+    ) -> Result<Vec<Option<Range<usize>>>, DecodeError> {
         let part = &self.parts[index];
         let (across, down) = part.grid(part.header()?);
         let count = across
             .checked_mul(down)
-            .filter(|&count| count <= self.data.len() / 8)
+            .filter(|&count| count <= source.len() / 8)
             .ok_or_else(|| corrupt("the offset table is larger than the file"))?;
         let mut blocks: Vec<Option<Range<usize>>> = vec![None; count];
         // The full-resolution tiles come first in every level mode.
@@ -344,7 +362,7 @@ impl<'a> ExrFile<'a> {
         for entry in table.as_chunks::<8>().0.iter().take(count) {
             let chunk = usize::try_from(u64::from_le_bytes(*entry))
                 .ok()
-                .and_then(|at| self.chunk_at(at));
+                .and_then(|at| self.chunk_at(source, at));
             if let Some(Chunk {
                 part,
                 block: Some(block),
@@ -360,7 +378,7 @@ impl<'a> ExrFile<'a> {
             // The table is written last: without it, every chunk that was
             // stored follows the one before.
             let mut at = self.body_at;
-            while let Some(chunk) = self.chunk_at(at) {
+            while let Some(chunk) = self.chunk_at(source, at) {
                 at = chunk.bytes.end;
                 if let (true, Some(block)) = (chunk.part == index, chunk.block) {
                     blocks[block].get_or_insert(chunk.bytes);
@@ -701,8 +719,16 @@ impl<'a> BlockDecoder<'a> {
             // A block that would not compress is stored as it is.
             _ if stored.len() == size => return Ok(Cow::Borrowed(stored)),
             0 => return Err(corrupt("an uncompressed block has the wrong size")),
-            RLE => rebuild_bytes(run_lengths(stored, size)?),
-            ZIP1 | ZIP16 => inflate_block(stored, size)?,
+            RLE => {
+                let mut out = Vec::new();
+                append_rebuilt(&mut run_lengths(stored, size)?, &mut out);
+                out
+            }
+            ZIP1 | ZIP16 => {
+                let mut out = Vec::new();
+                append_zip_block(stored, size, &mut out)?;
+                out
+            }
             exr_htj2k::HTJ2K256 | exr_htj2k::HTJ2K32 => exr_htj2k::decode_chunk(
                 stored,
                 self.header.channels.list.len(),
@@ -802,15 +828,30 @@ fn check_dwa_sizes(stored: &[u8], block: Block, channels: usize) -> Result<(), D
     Ok(())
 }
 
-/// Inflate a ZIP block and undo OpenEXR's byte reordering.
-pub(crate) fn inflate_block(stored: &[u8], size: usize) -> Result<Vec<u8>, DecodeError> {
-    let options = zune_inflate::DeflateOptions::default()
-        .set_limit(size)
-        .set_size_hint(size);
-    zune_inflate::DeflateDecoder::new_with_options(stored, options)
-        .decode_zlib()
-        .map(rebuild_bytes)
-        .map_err(|_| DecodeError::new("Malformed EXR ZIP block"))
+/// Inflate and undo ZIP byte ordering directly into the caller's row
+/// buffer. A multi-block range allocates the destination only once.
+pub(crate) fn append_zip_block(
+    stored: &[u8],
+    size: usize,
+    output: &mut Vec<u8>,
+) -> Result<(), DecodeError> {
+    let mut bytes = vec![0; size];
+    if !try_inflate_exact(stored, &mut bytes) {
+        drop(bytes);
+        let options = zune_inflate::DeflateOptions::default()
+            .set_limit(size)
+            .set_size_hint(size);
+        bytes = zune_inflate::DeflateDecoder::new_with_options(stored, options)
+            .decode_zlib()
+            .map_err(|_| DecodeError::new("Malformed EXR ZIP block"))?;
+        if bytes.len() != size {
+            return Err(DecodeError::new(
+                "EXR ZIP block decompressed to the wrong size",
+            ));
+        }
+    }
+    append_rebuilt(&mut bytes, output);
+    Ok(())
 }
 
 fn run_lengths(stored: &[u8], size: usize) -> Result<Vec<u8>, DecodeError> {
@@ -837,11 +878,20 @@ fn run_lengths(stored: &[u8], size: usize) -> Result<Vec<u8>, DecodeError> {
     Ok(out)
 }
 
-/// ZIP and RLE store differences between bytes, every other byte first.
-fn rebuild_bytes(mut bytes: Vec<u8>) -> Vec<u8> {
-    differences_to_samples(&mut bytes);
-    interleave_byte_blocks(&mut bytes);
-    bytes
+/// EXR puts even bytes before odd bytes, then differences the entire
+/// sequence. The predictor carries across the boundary between the halves.
+fn append_rebuilt(bytes: &mut [u8], output: &mut Vec<u8>) {
+    undo_byte_differences::<true>(bytes);
+    let (even, odd) = bytes.split_at(bytes.len().div_ceil(2));
+    let start = output.len();
+    output.resize(start + bytes.len(), 0);
+    let (pairs, tail) = output[start..].as_chunks_mut::<2>();
+    for ((pair, &a), &b) in pairs.iter_mut().zip(even).zip(odd) {
+        *pair = [a, b];
+    }
+    if let Some(last) = tail.first_mut() {
+        *last = even[odd.len()];
+    }
 }
 
 #[cfg(test)]
@@ -852,6 +902,29 @@ mod tests {
 
     const WIDTH: usize = 70;
     const HEIGHT: usize = 90;
+
+    #[test]
+    fn zip_and_rle_restore_both_halves_across_vector_boundaries() {
+        let mut output = vec![47, 51];
+        let mut expected = output.clone();
+        for n in 0..=513 {
+            let raw: Vec<u8> = (0..n)
+                .map(|i| u8::try_from((i * 197 + i / 5 + n) % 256).unwrap())
+                .collect();
+            let mut coded: Vec<u8> = raw
+                .iter()
+                .step_by(2)
+                .chain(raw.iter().skip(1).step_by(2))
+                .copied()
+                .collect();
+            for i in (1..coded.len()).rev() {
+                coded[i] = coded[i].wrapping_sub(coded[i - 1]).wrapping_add(128);
+            }
+            append_rebuilt(&mut coded, &mut output);
+            expected.extend_from_slice(&raw);
+            assert_eq!(output, expected, "block length {n}");
+        }
+    }
 
     fn value(x: usize, y: usize) -> f32 {
         (y * WIDTH + x) as f32 * 0.25

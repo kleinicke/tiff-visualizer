@@ -10,13 +10,14 @@ ambiguous. User-facing format support lives in `README.md` and `docs/formats.md`
 | Responsibility | Location |
 | --- | --- |
 | Byte parsing, decoded samples, pixel algorithms, statistics | `crates/image-decoders/` |
-| WASM bindings and viewer-specific numerical kernels | `wasm/tiff-decoder/`, `wasm/jxl-decoder/` |
+| WASM bindings and viewer-specific numerical kernels | `wasm/tiff-decoder/`, `wasm/jxl-decoder/`, `wasm/raw-decoder/` (camera sensor values, LGPL code stays in this module) |
 | Shared display defaults, types and mode policy | `shared/display-settings.ts` |
 | Extension routing | `media/modules/format-registry.ts` |
 | Decoder lifecycle and active-image adapters | `media/modules/*-processor.ts` |
 | Active image, measurement/histogram adapters and cache snapshots | `media/modules/active-image.ts` |
 | Load installation and navigation/cancellation lifecycle | `media/modules/image-load.ts`, `media/modules/image-navigation.ts` |
 | Cross-host messages and automation validation | `shared/viewer-protocol.ts` |
+| What a file holds besides its picture: list, texts, tables, links, marks | `crates/image-decoders/src/formats/contents.rs`, `media/modules/contents/` |
 | Measurement jobs and collected results | `media/modules/measure/analysis.ts`, `media/modules/measure/results.ts` |
 | Rendering, workers, navigation, measurements, layers | `media/modules/` |
 | Shared controls and panel markup | `ui/components/` |

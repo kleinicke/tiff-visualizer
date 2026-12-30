@@ -1,0 +1,27 @@
+[package]
+name = "raw-wasm"
+version = "0.1.0"
+edition = "2021"
+description = "Camera raw decoding for TIFF Visualizer, built as its own lazily-loaded WebAssembly module"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["console_error_panic_hook"]
+
+[dependencies]
+# Only its table of colour filter layouts; these features are the least it builds
+# with, and the linker drops the rest.
+scientific-image-decoders = { path = "../../crates/image-decoders", default-features = false, features = ["tiff", "dicom"] }
+# LGPL-2.1. Kept in a module of its own, which can be rebuilt with another
+# version of the library (crates/rawler/VENDORING.md).
+rawler = { path = "../../crates/rawler" }
+wasm-bindgen = "0.2"
+console_error_panic_hook = { version = "0.1.6", optional = true }
+
+# As in wasm/jxl-decoder: the build must not depend on downloading binaryen.
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = false

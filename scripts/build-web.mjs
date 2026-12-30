@@ -69,7 +69,10 @@ await Promise.all([
     entryNames: 'imagePreview.bundle',
     chunkNames: 'chunks/[name]-[hash]',
     format: 'esm',
-    splitting: true,
+    // Every IDE editor has its own origin. Opening a local file pays for
+    // the entire static module graph over loopback each time. Assemble the
+    // IDE viewer in one request. Keep optional web features lazy on the site.
+    splitting: !jetbrains,
   }),
   // The Cells panel draws masks and reads cell tables in these workers.
   build({ ...browserBuild, entryPoints: ['media/xenium-tile-worker.ts'], outfile: `${mediaDirectory}/xeniumTileWorker.bundle.js`, format: 'esm' }),
@@ -78,6 +81,7 @@ await Promise.all([
   build({ ...browserBuild, entryPoints: ['media/decode-worker.ts'], outfile: `${mediaDirectory}/decodeWorker.bundle.js`, format: 'esm' }),
 	build({ ...browserBuild, entryPoints: ['media/png-decode-worker.ts'], outfile: `${mediaDirectory}/pngDecodeWorker.bundle.js`, format: 'esm' }),
 	build({ ...browserBuild, entryPoints: ['media/layered-decode-worker.ts'], outfile: `${mediaDirectory}/layeredDecodeWorker.bundle.js`, format: 'esm' }),
+	build({ ...browserBuild, entryPoints: ['media/camera-raw-worker.ts'], outfile: `${mediaDirectory}/cameraRawWorker.bundle.js`, format: 'esm' }),
 	build({ ...browserBuild, entryPoints: ['media/layered-preview-fallback.ts'], outfile: `${mediaDirectory}/layeredPreviewFallback.bundle.js`, format: 'esm' }),
 	build({ ...browserBuild, entryPoints: ['media/layer-document-writer-entry.ts'], outfile: `${mediaDirectory}/layerDocumentWriter.bundle.js`, format: 'esm' }),
 	build({ ...browserBuild, entryPoints: ['media/imagej-roi-entry.ts'], outfile: `${mediaDirectory}/imagejRoi.bundle.js`, format: 'esm' }),

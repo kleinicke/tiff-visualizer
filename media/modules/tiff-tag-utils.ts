@@ -59,6 +59,12 @@ export interface TagEntry {
 	private?: boolean;
 	/** `value` is shortened; `loadFull` reads the whole value. */
 	loadFull?: () => Promise<string>;
+	/** Whether a row with others below it starts opened; by default, small ones at the top do. */
+	startsOpen?: boolean;
+	/** What a click does instead of showing the full value. */
+	open?: { hint: string, run: () => void };
+	/** The part of the file on screen now. */
+	active?: boolean;
 }
 
 export function parseAllTagsJson(json: string | undefined | null): TagEntry[] {

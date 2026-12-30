@@ -10,9 +10,9 @@ export function isPackedTiffRgb(channels: number, photo: number, format: number,
 /**
  * Rust validates the TIFF and supplies the block directory. A byte-addressed
  * preview needs contiguous little-endian bands. A complete raster can also
- * assemble padded native tiles and swap byte order after assembly.
+ * assemble separate strips or padded tiles and swap byte order afterwards.
  */
-export function nativeTiffLayout(plan: any, sourceLength: number, wholeRaster = false) {
+export function nativeTiffLayout(plan: any, sourceLength: number, wholeRaster = false, rgbaPreview = false) {
 	if (!plan || plan.compression !== 1 || plan.predictor !== 1
 		|| plan.orientation !== 1 || plan.planar_configuration !== 1
 		|| (!wholeRaster && (!plan.little_endian || plan.tile_width))
@@ -21,7 +21,10 @@ export function nativeTiffLayout(plan: any, sourceLength: number, wholeRaster = 
 	const format = plan.sample_format;
 	const channels = plan.channels;
 	const photo = plan.photometric_interpretation;
-	if (!(channels === 1 && photo <= 1) && !isPackedTiffRgb(channels, photo, format, bits)) { return null; }
+	// Only the preview sampler accepts alpha here. A full-size RGBA decode
+	// also has to expose the separate data bands and their metadata.
+	const rgba = rgbaPreview && channels === 4 && photo === 2 && format === 1 && (bits === 8 || bits === 16);
+	if (!(channels === 1 && photo <= 1) && !rgba && !isPackedTiffRgb(channels, photo, format, bits)) { return null; }
 	const Carrier = format === 1 && bits === 8 ? Uint8Array
 		: format === 1 && bits === 16 ? Uint16Array
 			: format === 3 && bits === 32 ? Float32Array : null;
@@ -39,6 +42,7 @@ export function nativeTiffLayout(plan: any, sourceLength: number, wholeRaster = 
 	if (!width || !height || !rows || !Number.isSafeInteger(byteLength)
 		|| byteLength > sourceLength || counts.length !== offsets.length
 		|| offsets.length !== across * Math.ceil(height / rows)) { return null; }
+	let scattered = false;
 	if (tileWidth) {
 		// Each stored tile includes right and bottom padding. Sparse and
 		// variable-sized blocks retain the ordinary Rust decoder.
@@ -50,14 +54,35 @@ export function nativeTiffLayout(plan: any, sourceLength: number, wholeRaster = 
 		}
 	} else {
 		const rowBytes = width * pixelBytes;
-		if (!Number.isSafeInteger(first) || first < 0 || first + byteLength > sourceLength) { return null; }
 		for (let i = 0; i < offsets.length; i++) {
-			if (offsets[i] !== first + i * rows * rowBytes
-				|| counts[i] !== Math.min(rows, height - i * rows) * rowBytes) { return null; }
+			const offset = offsets[i];
+			const size = Math.min(rows, height - i * rows) * rowBytes;
+			if (counts[i] !== size || !Number.isSafeInteger(offset)
+				|| offset < 0 || offset > sourceLength - size) { return null; }
+			if (offset !== first + i * rows * rowBytes) { scattered = true; }
 		}
+		// A preview reads by row offset. Only a complete raster may gather
+		// disjoint strips in the order given by the directory.
+		if (scattered && !wholeRaster) { return null; }
 	}
 	return { Carrier, width, height, channels, photo, bits, format, first, length, byteLength, rows, counts,
-		offsets, tileWidth, tileLength, pixelBytes, across };
+		offsets, tileWidth, tileLength, pixelBytes, across, scattered };
+}
+
+/** Copy runs of adjacent strips directly to the final, aligned allocation.
+ * Byte copies preserve NaN payloads and leave the original TIFF intact. */
+function assembleStrips(buffer: ArrayBuffer, layout: NonNullable<ReturnType<typeof nativeTiffLayout>>) {
+	const { byteLength, offsets, counts } = layout;
+	const output = new Uint8Array(byteLength);
+	let dst = 0;
+	for (let i = 0; i < offsets.length;) {
+		const start = offsets[i];
+		let length = counts[i++];
+		while (i < offsets.length && offsets[i] === start + length) { length += counts[i++]; }
+		output.set(new Uint8Array(buffer, start, length), dst);
+		dst += length;
+	}
+	return output.buffer;
 }
 
 /** Copy views of the original tile rows directly into the final buffer.
@@ -81,7 +106,7 @@ function assembleTiles(buffer: ArrayBuffer, layout: NonNullable<ReturnType<typeo
 }
 
 /**
- * The raster of a contiguous uncompressed image straight from the file. With
+ * The raster of an uncompressed image straight from the file. With
  * `pageIndex`, `plan` and `readTags` describe that page of a multi-image file,
  * which is copied out rather than viewed: a view would keep every other page
  * alive for as long as this one is displayed or cached.
@@ -100,13 +125,16 @@ export function nativeTiffRaster(
 		// Do not slide pixels down over the header. Navigation and metadata
 		// consumers still expect the exact source file after worker transfer.
 		const swapWidth = !plan.little_endian && bits > 8 ? bits / 8 : 0;
-		const aligned = tags.page_count === 1 && !tileWidth && !swapWidth && first % Carrier.BYTES_PER_ELEMENT === 0;
+		const aligned = tags.page_count === 1 && !tileWidth && !layout.scattered
+			&& !swapWidth && first % Carrier.BYTES_PER_ELEMENT === 0;
 		const data = aligned ? new Carrier(buffer, first, length)
-			: new Carrier(tileWidth ? assembleTiles(buffer, layout) : buffer.slice(first, first + byteLength));
+			: new Carrier(tileWidth ? assembleTiles(buffer, layout)
+				: layout.scattered ? assembleStrips(buffer, layout) : buffer.slice(first, first + byteLength));
 		if (swapWidth === 2 || swapWidth === 4) {
 			swapSamples(new Uint8Array(data.buffer), swapWidth, swap!);
 		}
 		const [decodedWith, name] = tileWidth ? ['native TIFF tiles', 'decode-tiff-native-tiles']
+			: layout.scattered ? ['native TIFF strips', 'decode-tiff-native-strips']
 			: aligned ? ['native TIFF view', 'decode-tiff-native-view']
 			: swapWidth ? ['TIFF byte swap', 'decode-tiff-byte-swap']
 			: ['native TIFF aligned copy', 'decode-tiff-aligned-copy'];
@@ -241,14 +269,14 @@ function compressedPreviewLayout(plan: any, start: number, end: number) {
 
 /** One eligibility check for the desktop worker and both browser hosts.
  * Only accept a single contiguous raster disjoint from the metadata.
- * `color` also accepts interleaved RGB strips, for hosts whose detail reads
+ * `color` also accepts interleaved RGB(A) strips, for hosts whose detail reads
  * handle more than one sample per pixel. */
 export function scalarPreviewLayout(plan: any, size: number, prefix: {
 	tailOffset: number; headerBytes: number; needed: number;
 }, color = false) {
 	const start = prefix.tailOffset ? prefix.headerBytes : prefix.needed;
 	const end = prefix.tailOffset || size;
-	const raw = nativeTiffLayout(plan, size);
+	const raw = nativeTiffLayout(plan, size, false, color);
 	if (!raw) { return compressedPreviewLayout(plan, start, end); }
 	if ((raw.channels !== 1 && !color) || raw.first < start || raw.first + raw.byteLength > end) { return null; }
 	const { first, width, height, bits, byteLength, channels } = raw;

@@ -101,14 +101,14 @@ impl FloatStripPlan {
         self.needs_scalar_preview() || self.needs_color_preview()
     }
 
-    /// A large raw scalar strip can be read in bands without decompressing
+    /// A large uncompressed strip can be read in bands without decompressing
     /// preceding rows. Only repartition tightly contiguous data, after
     /// validating every physical strip (including a short last one).
     pub(crate) fn split_raw_preview_bands(&mut self) {
         if self.compression != 1
             || self.predictor != 1
             || self.is_tiled()
-            || !self.needs_scalar_preview()
+            || !self.needs_bounded_preview()
             || self.orientation != 1
             || self.planar_configuration != 1
             || self.rows_per_strip == 0
@@ -119,7 +119,8 @@ impl FloatStripPlan {
         {
             return;
         }
-        let row_bytes = u64::from(self.width) * u64::from(self.bits_per_sample / 8);
+        let row_samples = u64::from(self.width) * u64::from(self.channels);
+        let row_bytes = row_samples * u64::from(self.bits_per_sample / 8);
         let first = self.offsets[0];
         let mut next = first;
         for (i, (&offset, &count)) in self.offsets.iter().zip(&self.counts).enumerate() {
@@ -132,9 +133,9 @@ impl FloatStripPlan {
             next = end;
         }
         // Power-of-two row counts keep intermediate overview levels aligned.
-        // About 1 MP per band on ordinary images, never more than 8 MP.
+        // Aim for 1 M samples per band, keeping RGB(A) pixels together.
         let mut rows = 128;
-        while rows > 1 && u64::from(rows) * u64::from(self.width) > 1_048_576 {
+        while rows > 1 && u64::from(rows) * row_samples > 1_048_576 {
             rows /= 2;
         }
         // Also coalesce tiny raw strips. Otherwise a file stored one row
@@ -299,6 +300,17 @@ fn zstd_concatenation_padding_and_reset() {
     assert_eq!(&out[..4], b"ABCD");
 }
 
+/// Decode a complete zlib stream in place. The compatibility path also
+/// handles gzip, padded final strips and incomplete input as before.
+fn deflate_into(block: &[u8], target: &mut [u8], layout: &BlockLayout) -> Result<(), DecodeError> {
+    if !crate::formats::compression::try_inflate_exact(block, target) {
+        let expected = target.len();
+        let bytes = decompress_block(block, 8, expected, layout)?;
+        target.copy_from_slice(bytes.get(..expected).ok_or_else(short_block)?);
+    }
+    Ok(())
+}
+
 fn short_block() -> DecodeError {
     DecodeError::new("Strip decode: strip shorter than its declared geometry")
 }
@@ -358,7 +370,13 @@ pub(crate) fn decode_block_rows(
         && !returns_samples(compression, plan.bits_per_sample)
     {
         let packed_row = (samples_per_row * plan.bits_per_sample as usize).div_ceil(8);
-        let packed = decompress_block(block, compression, rows * packed_row, &layout)?;
+        let unpacked;
+        let packed = if compression == 1 {
+            block
+        } else {
+            unpacked = decompress_block(block, compression, rows * packed_row, &layout)?;
+            &unpacked
+        };
         let packed = packed.get(..rows * packed_row).ok_or_else(short_block)?;
         if expected > 0 {
             let targets = out.chunks_exact_mut(row_bytes);
@@ -375,6 +393,7 @@ pub(crate) fn decode_block_rows(
                 out.copy_from_slice(block.get(..expected).ok_or_else(short_block)?);
                 return Ok(());
             }
+            8 => return deflate_into(block, out, &layout),
             32773 => {
                 return crate::formats::compression::unpack_bits(block, out)
                     .map_err(|why| DecodeError::new(format!("TIFF PackBits: {why}")));
@@ -385,9 +404,13 @@ pub(crate) fn decode_block_rows(
     }
 
     let mut owned;
-    let decompressed = if compression == 50000 {
+    let decompressed = if matches!(compression, 8 | 50000) {
         scratch.predicted.resize(expected, 0);
-        zstd_into(&mut scratch.zstd, block, &mut scratch.predicted)?;
+        if compression == 8 {
+            deflate_into(block, &mut scratch.predicted, &layout)?;
+        } else {
+            zstd_into(&mut scratch.zstd, block, &mut scratch.predicted)?;
+        }
         &mut scratch.predicted[..]
     } else {
         owned = decompress_block(block, compression, expected, &layout)?;
@@ -426,6 +449,88 @@ pub(crate) fn decode_block_rows(
     Ok(())
 }
 
+/// The unsigned samples in each possible byte, most significant first.
+/// These small tables also handle the last, partially used byte of a row.
+fn unpack_byte_groups<const N: usize>(row: &[u8], out: &mut [u8]) {
+    const fn table<const N: usize>() -> [[u8; N]; 256] {
+        let bits = 8 / N;
+        let mut values = [[0; N]; 256];
+        let mut byte = 0u8;
+        loop {
+            let mut i = 0;
+            while i < N {
+                values[byte as usize][i] = (byte >> (8 - bits * (i + 1))) & ((1 << bits) - 1);
+                i += 1;
+            }
+            if byte == 255 {
+                return values;
+            }
+            byte += 1;
+        }
+    }
+    let expanded = const { &table::<N>() };
+    let (groups, tail) = out.as_chunks_mut::<N>();
+    for (group, &byte) in groups.iter_mut().zip(row) {
+        *group = expanded[byte as usize];
+    }
+    if !tail.is_empty() {
+        tail.copy_from_slice(&expanded[row[groups.len()] as usize][..tail.len()]);
+    }
+}
+
+/// Eight packed samples take exactly BITS bytes. With a fixed width the
+/// shifts are constants, and the next group always starts at a byte boundary.
+/// Keep the high bits first even in little-endian files. Only the widened
+/// samples use the file's byte order.
+fn unpack_packed_u16<const BITS: usize>(row: &[u8], out: &mut [u8], plan: &FloatStripPlan) {
+    let mask = (1u16 << BITS) - 1;
+    let sign = if plan.sample_format == 2 {
+        1u16 << (BITS - 1)
+    } else {
+        0
+    };
+
+    let little = plan.little_endian;
+    let (outputs, tail) = out.as_chunks_mut::<16>();
+    let (inputs, remaining) = row.as_chunks::<BITS>();
+    for (input, output) in inputs.iter().zip(outputs) {
+        let mut bytes = [0; 16];
+        bytes[..BITS].copy_from_slice(input);
+        let packed = u128::from_be_bytes(bytes);
+        for (i, dst) in output.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            let code = (packed >> (128 - (i + 1) * BITS)) as u16 & mask;
+            // Flipping and subtracting the sign bit sign-extends the sample.
+            let value = (code ^ sign).wrapping_sub(sign);
+            *dst = if little {
+                value.to_le_bytes()
+            } else {
+                value.to_be_bytes()
+            };
+        }
+    }
+    if !tail.is_empty() {
+        // Restore the predictor across the whole row after the tail.
+        unpack_scalar(remaining, plan, 0, tail);
+    }
+}
+
+/// Whole-byte 24-bit values need only one extra byte, at the high end.
+fn unpack_24(row: &[u8], out: &mut [u8], signed: bool, little: bool) {
+    let extend = |high: u8| if signed { ((high as i8) >> 7) as u8 } else { 0 };
+    for (&[a, b, c], target) in row
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(out.as_chunks_mut::<4>().0)
+    {
+        *target = if little {
+            [a, b, c, extend(c)]
+        } else {
+            [extend(a), a, b, c]
+        };
+    }
+}
+
 /// Widen one row of samples that do not fill an integer type to the next one
 /// that holds them, in the file's byte order. Such samples are packed from the
 /// most significant bit on, except that whole bytes (24-bit samples) follow the
@@ -433,14 +538,72 @@ pub(crate) fn decode_block_rows(
 /// the sample's own width.
 fn unpack_row(row: &[u8], plan: &FloatStripPlan, components: usize, out: &mut [u8]) {
     let bits = plan.bits_per_sample;
+    let signed = plan.sample_format == 2;
+    let stride = if plan.predictor == 2 { components } else { 0 };
+    match bits {
+        1 if plan.sample_format == 1 && stride == 0 => return unpack_byte_groups::<8>(row, out),
+        2 if plan.sample_format == 1 && stride == 0 => return unpack_byte_groups::<4>(row, out),
+        4 if plan.sample_format == 1 && stride == 0 => return unpack_byte_groups::<2>(row, out),
+        24 if stride == 0 => return unpack_24(row, out, signed, plan.little_endian),
+        9 => unpack_packed_u16::<9>(row, out, plan),
+        10 => unpack_packed_u16::<10>(row, out, plan),
+        11 => unpack_packed_u16::<11>(row, out, plan),
+        12 => unpack_packed_u16::<12>(row, out, plan),
+        13 => unpack_packed_u16::<13>(row, out, plan),
+        14 => unpack_packed_u16::<14>(row, out, plan),
+        15 => unpack_packed_u16::<15>(row, out, plan),
+        _ => return unpack_scalar(row, plan, stride, out),
+    }
+    if stride > 0 {
+        restore_packed_differences(out, stride, bits, signed, plan.little_endian);
+    }
+}
+
+/// Predictor 2 accumulates independently per component. Wrapping the
+/// running sum at 16 bits preserves all the low bits of the original
+/// sample, even for signed deltas. Mask before extending the sign.
+fn restore_packed_differences(
+    row: &mut [u8],
+    stride: usize,
+    bits: u32,
+    signed: bool,
+    little: bool,
+) {
+    let mask = (1u16 << bits) - 1;
+    let sign = if signed { 1u16 << (bits - 1) } else { 0 };
+    let read = |s| {
+        if little {
+            u16::from_le_bytes(s)
+        } else {
+            u16::from_be_bytes(s)
+        }
+    };
+    let samples = row.as_chunks_mut::<2>().0;
+    for channel in 0..stride {
+        let mut sum = 0u16;
+        for sample in samples.iter_mut().skip(channel).step_by(stride) {
+            sum = sum.wrapping_add(read(*sample));
+            let value = ((sum & mask) ^ sign).wrapping_sub(sign);
+            *sample = if little {
+                value.to_le_bytes()
+            } else {
+                value.to_be_bytes()
+            };
+        }
+    }
+}
+
+/// General widths and a final partial group. A zero stride reads literal samples.
+fn unpack_scalar(row: &[u8], plan: &FloatStripPlan, stride: usize, out: &mut [u8]) {
+    let bits = plan.bits_per_sample;
+    let signed = plan.sample_format == 2;
     let size = plan.sample_bytes();
     let mask = (1u64 << bits) - 1;
     let sign = 1u64 << (bits - 1);
-    let signed = plan.sample_format == 2;
-    let mut previous = vec![0u64; if plan.predictor == 2 { components } else { 0 }];
+    let mut previous = vec![0u64; stride];
     let mut finish = |index: usize, mut value: u64| {
         if !previous.is_empty() {
-            let sum = &mut previous[index % components];
+            let sum = &mut previous[index % stride];
             *sum = sum.wrapping_add(value) & mask;
             value = *sum;
         }
@@ -510,13 +673,7 @@ fn prefix_sum_bytes(row: &mut [u8], channels: usize) {
         }
         return;
     }
-    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    let start = simd128::prefix_sum_bytes(row);
-    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
-    let start = 1;
-    for i in start..row.len() {
-        row[i] = row[i].wrapping_add(row[i - 1]);
-    }
+    crate::formats::compression::undo_byte_differences::<false>(row);
 }
 
 /// De-planarize one predictor-3 row: `planes` holds `bytes_per_sample` planes of
@@ -565,24 +722,6 @@ mod simd128 {
     #[inline]
     fn zip_high_pairs(a: v128, b: v128) -> v128 {
         i8x16_shuffle::<8, 9, 24, 25, 10, 11, 26, 27, 12, 13, 28, 29, 14, 15, 30, 31>(a, b)
-    }
-
-    /// `v` moved up by N lanes, the vacated low lanes taken from `zero`.
-    #[inline]
-    fn shift_lanes_1(zero: v128, v: v128) -> v128 {
-        i8x16_shuffle::<0, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30>(zero, v)
-    }
-    #[inline]
-    fn shift_lanes_2(zero: v128, v: v128) -> v128 {
-        i8x16_shuffle::<0, 0, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29>(zero, v)
-    }
-    #[inline]
-    fn shift_lanes_4(zero: v128, v: v128) -> v128 {
-        i8x16_shuffle::<0, 0, 0, 0, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27>(zero, v)
-    }
-    #[inline]
-    fn shift_lanes_8(zero: v128, v: v128) -> v128 {
-        i8x16_shuffle::<0, 0, 0, 0, 0, 0, 0, 0, 16, 17, 18, 19, 20, 21, 22, 23>(zero, v)
     }
 
     /// Predictor 2. Scan interleaved components in parallel while copying
@@ -640,36 +779,6 @@ mod simd128 {
         // The caller guarantees a complete vector before the scalar tail.
         for i in src.len() / 16 * 16..src.len() {
             dst[i] = src[i].wrapping_add(dst[i - C]);
-        }
-    }
-
-    /// In-place running byte sum over whole vectors; returns the first index
-    /// the scalar loop must continue from (always at least 1).
-    pub(super) fn prefix_sum_bytes(row: &mut [u8]) -> usize {
-        let zero = u8x16_splat(0);
-        let mut carry = u8x16_splat(0);
-        for chunk in row.as_chunks_mut::<16>().0 {
-            // SAFETY: `chunk` is exactly 16 bytes; unaligned v128 access is legal.
-            let mut v = unsafe { v128_load(chunk.as_ptr().cast()) };
-            // Log-step inclusive scan within the vector: lane i gains lane
-            // i-1, then i-2, i-4, i-8 (lanes below the shift take `zero`'s 0).
-            v = u8x16_add(v, shift_lanes_1(zero, v));
-            v = u8x16_add(v, shift_lanes_2(zero, v));
-            v = u8x16_add(v, shift_lanes_4(zero, v));
-            v = u8x16_add(v, shift_lanes_8(zero, v));
-            v = u8x16_add(v, carry);
-            carry = i8x16_shuffle::<15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15>(
-                v, v,
-            );
-            // SAFETY: as above.
-            unsafe { v128_store(chunk.as_mut_ptr().cast(), v) };
-        }
-        let done = row.len() - row.len() % 16;
-        if done > 0 && done < row.len() {
-            row[done] = row[done].wrapping_add(row[done - 1]);
-            done + 1
-        } else {
-            done.max(1)
         }
     }
 

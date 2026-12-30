@@ -23,9 +23,48 @@ pub(crate) fn zip_f32_plan_labelled(
     group: u32,
     label: &str,
 ) -> Result<Option<crate::ExrZipPlan>, DecodeError> {
-    use exr::meta::attribute::SampleType;
+    plan_blocks(&ExrFile::open(data)?, data, group, label)
+}
 
-    let file = ExrFile::open(data)?;
+/// Like [`crate::exr_zip_f32_plan_channels`], for a file held by the caller.
+///
+/// # Errors
+///
+/// As for [`crate::exr_zip_f32_plan_channels`].
+pub fn exr_zip_plan_from<S: crate::ImageBytes + ?Sized>(
+    data: &S,
+    group: u32,
+    label: &str,
+) -> Result<Option<crate::ExrZipPlan>, DecodeError> {
+    // On small tiled images a single short copy costs less than asking
+    // the host for each tile header separately.
+    if data.len() <= 256 * 1024 {
+        return zip_f32_plan_labelled(&data.read(0, data.len()), group, label);
+    }
+    // Headers and offset tables normally fit in the first read. A large
+    // attribute or table needs a longer prefix. Leave truncated files to
+    // the same recovery path as a complete in-memory read.
+    for limit in [64 * 1024, 4 * 1024 * 1024] {
+        if limit >= data.len() {
+            break;
+        }
+        let prefix = data.read(0, limit);
+        if let Ok(file) = ExrFile::open(&prefix) {
+            if file.has_tables() {
+                return plan_blocks(&file, data, group, label);
+            }
+        }
+    }
+    zip_f32_plan_labelled(&data.read(0, data.len()), group, label)
+}
+
+fn plan_blocks<S: crate::ImageBytes + ?Sized>(
+    file: &ExrFile<'_>,
+    data: &S,
+    group: u32,
+    label: &str,
+) -> Result<Option<crate::ExrZipPlan>, DecodeError> {
+    use exr::meta::attribute::SampleType;
     let headers = file.shown_parts()?;
     // The same part and channels, in the same order, as `decode_exr_impl` shows.
     let Some((index, selection, metadata_json)) = exr_choose_part_group(&headers, group, label)
@@ -48,7 +87,7 @@ pub(crate) fn zip_f32_plan_labelled(
     {
         return Ok(None);
     }
-    let blocks = file.blocks(index)?;
+    let blocks = file.blocks_from(index, data)?;
     let data_y = header.own_attributes.layer_position.1;
     let mut offsets = Vec::with_capacity(blocks.len());
     let mut counts = Vec::with_capacity(blocks.len());
@@ -170,17 +209,11 @@ fn decode_zip_blocks(
             .checked_mul(row_bytes)
             .ok_or_else(|| DecodeError::new("EXR ZIP block size overflow"))?;
         let source = &blob[input_offset..input_end];
-        let bytes = if source.len() == expected {
-            source.to_vec()
+        if source.len() == expected {
+            output.extend_from_slice(source);
         } else {
-            exr_table::inflate_block(source, expected)?
-        };
-        if bytes.len() != expected {
-            return Err(DecodeError::new(
-                "EXR ZIP block decompressed to the wrong size",
-            ));
+            exr_table::append_zip_block(source, expected, &mut output)?;
         }
-        output.extend_from_slice(&bytes);
         input_offset = input_end;
     }
     if input_offset != blob.len() {
@@ -387,31 +420,6 @@ fn select_rows(
         out_channels as u32,
     );
     Ok((output, min, max))
-}
-
-pub(crate) fn differences_to_samples(bytes: &mut [u8]) {
-    if bytes.len() < 2 {
-        return;
-    }
-    let mut previous = bytes[0] as i16;
-    for byte in &mut bytes[1..] {
-        let sample = (previous + *byte as i16 - 128) as u8;
-        *byte = sample;
-        previous = sample as i16;
-    }
-}
-
-pub(crate) fn interleave_byte_blocks(bytes: &mut [u8]) {
-    let separated = bytes.to_vec();
-    let split = separated.len().div_ceil(2);
-    let (first, second) = separated.split_at(split);
-    for index in 0..second.len() {
-        bytes[index * 2] = first[index];
-        bytes[index * 2 + 1] = second[index];
-    }
-    if first.len() > second.len() {
-        bytes[bytes.len() - 1] = first[first.len() - 1];
-    }
 }
 
 /// Refuse a part whose decoded channels the file could not plausibly hold.
@@ -1881,8 +1889,56 @@ mod zip_plan_tests {
         decode_zip_f32_blocks(blocks, &plan.counts, &rows, plan.width).expect("blocks decode")
     }
 
-    /// The plan locates blocks in a plain file and joins them otherwise; both
-    /// describe the same samples.
+    #[test]
+    fn zip_plan_reads_only_the_directory_and_chunk_headers() {
+        struct External(Vec<u8>, std::cell::Cell<usize>);
+        impl crate::ImageBytes for External {
+            fn len(&self) -> usize {
+                self.0.len()
+            }
+
+            fn read(&self, offset: usize, length: usize) -> std::borrow::Cow<'_, [u8]> {
+                self.1.set(self.1.get() + length);
+                std::borrow::Cow::Owned(self.0[offset..offset + length].to_vec())
+            }
+        }
+
+        let file = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../test-samples/exr_zip_rgbaz_f32.exr"
+        ))
+        .expect("sample");
+        let mut source = External(file, std::cell::Cell::new(0));
+        let want = zip_f32_plan_labelled(&source.0, 0, "Z")
+            .expect("memory plan")
+            .expect("eligible");
+        let first = want.offsets[0] as usize - 8;
+        let table = first - want.offsets.len() * 8;
+        for missing_table in [false, true] {
+            if missing_table {
+                // A zero table makes recovery walk the stored chunks.
+                source.0[table..first].fill(0);
+            }
+            source.1.set(0);
+            let plan = exr_zip_plan_from(&source, 0, "Z")
+                .expect("ranged plan")
+                .expect("eligible");
+            assert!(source.1.get() < source.0.len() / 4);
+            assert_eq!(plan.offsets, want.offsets);
+            assert_eq!(plan.counts, want.counts);
+            assert_eq!(plan.y_coordinates, want.y_coordinates);
+            assert_eq!(plan.selection, want.selection);
+            assert_eq!(plan.displayed_names, want.displayed_names);
+            assert_eq!(plan.all_tags_json, want.all_tags_json);
+            assert_eq!(plan.metadata_json, want.metadata_json);
+        }
+        source.0.pop();
+        assert!(exr_zip_plan_from(&source, 0, "Z")
+            .expect("truncated file")
+            .is_none());
+    }
+
+    /// The plan locates blocks with or without trailing bytes.
     #[test]
     fn zip_plan_locates_blocks() {
         let path = concat!(

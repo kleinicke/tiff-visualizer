@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { TagEntry } from '../../media/modules/tiff-tag-utils';
+  import { opensAsDocument } from '../../media/modules/contents/document-kind';
 
   /**
    * One group of metadata tags: a flat list for most formats, a collapsible
@@ -10,8 +11,14 @@
    * Clicking a value row opens it to its full value, wrapped and selectable.
    * A row whose value the reader shortened (`loadFull`) fetches the rest
    * then. Opened rows are measured, so the virtual list keeps exact offsets.
+   *
+   * A row with `open` does that instead, and its triangle opens what is below
+   * it. `active` is the row of the part on screen. `fill` makes a long list as
+   * high as its container. `read` opens a value that is an XML or JSON document.
    */
-  let { tags, query = '' }: { tags: TagEntry[]; query?: string } = $props();
+  let { tags, query = '', active = -1, fill = false, read }: {
+    tags: TagEntry[]; query?: string; active?: number; fill?: boolean; read?: (title: string, text: string) => void;
+  } = $props();
 
   const ROW_HEIGHT = 20;
   /** Height assumed for an opened row until it has been measured. */
@@ -19,6 +26,8 @@
   /** Lists up to this length render whole, without their own scroll box. */
   const PLAIN_LIMIT = 150;
   const VIEW_HEIGHT = 360;
+  let room = $state(VIEW_HEIGHT);
+  const viewHeight = $derived(fill ? room : VIEW_HEIGHT);
   const OVERSCAN_PX = ROW_HEIGHT * 10;
 
   let collapsed = $state(new Set<number>());
@@ -78,6 +87,7 @@
     if (!isContainer(tag)) return true;
     if (collapsed.has(index)) return false;
     if (expanded.has(index)) return true;
+    if (tag.startsOpen !== undefined) return tag.startsOpen;
     return tag.kind === 'item' ? false : (tag.depth ?? 0) === 0 && subtreeEnds[index] - index <= 60;
   }
 
@@ -123,7 +133,7 @@
     return low;
   }
   const first = $derived(virtual ? positionAt(scrollTop - OVERSCAN_PX) : 0);
-  const last = $derived(virtual ? Math.min(visible.length, positionAt(scrollTop + VIEW_HEIGHT + OVERSCAN_PX) + 1) : visible.length);
+  const last = $derived(virtual ? Math.min(visible.length, positionAt(scrollTop + viewHeight + OVERSCAN_PX) + 1) : visible.length);
   const shown = $derived(visible.slice(first, last));
 
   function toggle(index: number) {
@@ -168,7 +178,9 @@
   }
 
   function activate(index: number) {
-    if (isContainer(tags[index])) { if (!needle) toggle(index); }
+    const action = tags[index].open;
+    if (action) action.run();
+    else if (isContainer(tags[index])) { if (!needle) toggle(index); }
     else toggleValue(index);
   }
 
@@ -185,7 +197,13 @@
 
   function onKey(event: KeyboardEvent, index: number) {
     if (event.target !== event.currentTarget) return;
-    const open = isContainer(tags[index]) ? isOpen(index) : opened.has(index);
+    const container = isContainer(tags[index]);
+    const open = container ? isOpen(index) : opened.has(index);
+    if (container && tags[index].open && event.key.startsWith('Arrow') && (event.key === 'ArrowRight' ? !open : event.key === 'ArrowLeft' && open)) {
+      event.preventDefault();
+      if (!needle) toggle(index);
+      return;
+    }
     if (event.key === 'Enter' || event.key === ' ' || (event.key === 'ArrowRight' && !open) || (event.key === 'ArrowLeft' && open)) {
       event.preventDefault();
       activate(index);
@@ -231,6 +249,8 @@
       class:tag-tree-private={tag.private}
       class:tag-tree-item={tag.kind === 'item'}
       class:tag-tree-opened={!container && open}
+      class:tag-tree-active={index === active}
+      class:tag-tree-action={tag.open}
       style:padding-left="{(tag.depth ?? 0) * 12}px"
       style:height="{ROW_HEIGHT}px"
       role={isTree ? 'treeitem' : 'button'}
@@ -238,16 +258,21 @@
       aria-expanded={open}
       aria-selected={isTree ? false : undefined}
       tabindex="0"
-      title={container ? undefined : (open ? 'Click to close' : 'Click to show the full value')}
+      aria-current={index === active ? 'true' : undefined}
+      title={tag.open ? tag.open.hint : container ? undefined : (open ? 'Click to close' : 'Click to show the full value')}
       onclick={() => activate(index)}
       onkeydown={(event: KeyboardEvent) => onKey(event, index)}
     >
-      {#if isTree}<span class="tag-tree-twisty" aria-hidden="true">{container ? (open ? '▾' : '▸') : ''}</span>{/if}
+      <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (The arrow keys open and close the row.) -->
+      {#if isTree}<span class="tag-tree-twisty" aria-hidden="true" onclick={event => { if (container && tag.open) { event.stopPropagation(); if (!needle) toggle(index); } }}>{container ? (open ? '▾' : '▸') : ''}</span>{/if}
       {#if tag.id && tag.kind !== 'item'}<span class="tag-tree-id">{tag.id}</span>{/if}
       <span class="metadata-panel-row-name">{tag.name}</span>
       {#if tag.vr && tag.kind !== 'item'}<span class="tag-tree-vr">{tag.vr}</span>{/if}
       <span class="metadata-panel-row-value">{tag.value}</span>
-      {#if !container}
+      {#if read && !container && !tag.open && opensAsDocument(tag.value, !!tag.loadFull)}
+        <button class="tag-tree-read" title="Read it as a document" aria-label="Read {tag.name}" onclick={(event: MouseEvent) => { event.stopPropagation(); fullValue(index).then(text => read(tag.name, text), () => toggleValue(index)); }}>Read</button>
+      {/if}
+      {#if !container && !tag.open}
         <button class="tag-tree-copy" title="Copy this tag" aria-label="Copy {tag.name}" onclick={(event: MouseEvent) => { event.stopPropagation(); copy(index); }}>{copied === index ? '✓' : '⧉'}</button>
       {/if}
     </div>
@@ -276,7 +301,7 @@
 {#if needle && matchCount === 0}
   <div class="metadata-panel-empty">No tags match “{query.trim()}”.</div>
 {:else if virtual}
-  <div class="tag-tree-viewport" bind:this={viewport} role={isTree ? 'tree' : undefined} style:height="{Math.min(VIEW_HEIGHT, offsets[visible.length])}px" onscroll={(event: Event) => (scrollTop = (event.currentTarget as HTMLElement).scrollTop)}>
+  <div class="tag-tree-viewport" bind:this={viewport} role={isTree ? 'tree' : undefined} class:tag-tree-fill={fill} bind:clientHeight={room} style:height={fill ? undefined : `${Math.min(VIEW_HEIGHT, offsets[visible.length])}px`} onscroll={(event: Event) => (scrollTop = (event.currentTarget as HTMLElement).scrollTop)}>
     <div style:height="{offsets[visible.length]}px" style:position="relative">
       <div style:transform="translateY({offsets[first]}px)">
         {#each shown as index (index)}{@render row(index)}{/each}
@@ -284,7 +309,7 @@
     </div>
   </div>
 {:else}
-  <div role={isTree ? 'tree' : undefined}>
+  <div class:tag-tree-fill={fill} role={isTree ? 'tree' : undefined}>
     {#each shown as index (index)}{@render row(index)}{/each}
   </div>
 {/if}
@@ -303,6 +328,11 @@
   .tag-tree-item .metadata-panel-row-name { font-style: italic; }
   .tag-tree-copy { flex: 0 0 auto; visibility: hidden; background: transparent; border: none; color: var(--vscode-icon-foreground, #cccccc); cursor: pointer; padding: 0 2px; font-size: 11px; line-height: 1; }
   .tag-tree-row:hover .tag-tree-copy, .tag-tree-opened .tag-tree-copy, .tag-tree-copy:focus-visible { visibility: visible; }
+  .tag-tree-action .metadata-panel-row-name { color: var(--vscode-textLink-foreground, #3794ff); }
+  .tag-tree-active { background: var(--vscode-list-inactiveSelectionBackground, rgba(55, 148, 255, 0.18)); }
+  .tag-tree-active .metadata-panel-row-name { font-weight: 600; }
+  .tag-tree-read { flex: 0 0 auto; border: 1px solid var(--vscode-panel-border, #3c3c3c); border-radius: 3px; background: var(--vscode-button-secondaryBackground, #3a3a3a); color: var(--vscode-button-secondaryForeground, #cccccc); font-size: 10px; line-height: 14px; padding: 0 5px; cursor: pointer; }
+  .tag-tree-fill { flex: 1 1 0; min-height: 0; overflow-y: auto; }
   .tag-tree-detail { text-align: left; padding: 2px 6px 6px; border-left: 2px solid var(--vscode-focusBorder, #007fd4); margin-bottom: 4px; }
   .tag-tree-detail-value { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; cursor: text; max-height: 240px; overflow-y: auto; }
   .tag-tree-detail-note { display: block; color: var(--vscode-descriptionForeground, #999999); font-style: italic; margin-bottom: 2px; }

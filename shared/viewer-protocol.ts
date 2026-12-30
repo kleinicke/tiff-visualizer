@@ -24,6 +24,8 @@ export type HostToViewerMessage = AutomationRequest | MessageMap<{
   systemDecodeResult: { id: string; bytes?: Uint8Array; error?: string };
   /** The answer to `readZarrDocuments`: the text of each metadata file by path, or why there is none; consumed by zarr-files.ts. */
   zarrDocuments: { resource: string; documents?: Record<string, string>; error?: string };
+  /** Which of the files named in `findLinkedFiles` are there; one the host cannot look for is left out. */
+  linkedFiles: { resource: string; found: Record<string, boolean> };
   /** The server's answer to a `remoteRangeRequest`, or why there is none; consumed by host-range.ts. */
   remoteRangeResult: { id: string; status?: number; statusText?: string; contentRange?: string; retryAfter?: string; bytes?: Uint8Array; error?: string };
   /** Whether the image's tab is showing; a hidden one gives its GPU memory back. */
@@ -80,7 +82,7 @@ export type ViewerToHostMessage = MessageMap<{
   automationResult: { id: string; result?: unknown; error?: string };
   'get-initial-data': Empty; ready: Empty;
   /** Decode this file with a tool of the host's operating system; sent only when it offers one. */
-  systemDecodeRequest: { id: string; bytes: Uint8Array };
+  systemDecodeRequest: { id: string; bytes: Uint8Array; extension?: string };
   /** Read a range of an open remote image that the page itself may not; sent only when the host offers it. */
   remoteRangeRequest: { id: string; url: string; offset: number; length: number };
   remoteRangeCancel: { id: string };
@@ -114,6 +116,10 @@ export type ViewerToHostMessage = MessageMap<{
   rawLayoutsChanged: { layouts: RememberedLayout[] };
   /** Ask for the metadata documents of the Zarr folder shown as `resource`. */
   readZarrDocuments: { resource: string };
+  /** Look for the files that the one shown as `resource` names; answered by `linkedFiles`. */
+  findLinkedFiles: { resource: string; paths: string[] };
+  /** Open a file that the one shown as `resource` names. */
+  openLinkedFile: { resource: string; path: string };
   positionCopied: { state: CopiedPosition }; layerModeChanged: { active: boolean };
   didGetLayerExportCompatibility: { options: { format: string; colorBar?: boolean; compatible: boolean; label?: string; description?: string; detail?: string }[] };
   didExportLayerDocument: { format?: string; payload?: string; error?: string; warnings?: string[] };

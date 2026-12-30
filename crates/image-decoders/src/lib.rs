@@ -31,7 +31,32 @@ impl std::error::Error for DecodeError {}
 #[cfg(any(feature = "demosaic", feature = "tiff"))]
 mod demosaic;
 #[cfg(any(feature = "demosaic", feature = "tiff"))]
-pub use demosaic::{demosaic, DemosaicResult};
+pub use demosaic::{demosaic, develop_rows, pattern_from_name, DemosaicResult, Development};
+
+/// Random access to an image held outside the decoder's address space.
+/// Planners can read the directory and individual chunk headers without
+/// first copying all the pixel data into WebAssembly.
+#[cfg(any(feature = "exr", feature = "psd"))]
+pub trait ImageBytes {
+    /// The document's length in bytes.
+    fn len(&self) -> usize;
+    /// Whether the document has no bytes.
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    /// `length` bytes at `offset`; `offset + length` is within `len()`.
+    fn read(&self, offset: usize, length: usize) -> std::borrow::Cow<'_, [u8]>;
+}
+
+#[cfg(any(feature = "exr", feature = "psd"))]
+impl ImageBytes for [u8] {
+    fn len(&self) -> usize {
+        <[u8]>::len(self)
+    }
+    fn read(&self, offset: usize, length: usize) -> std::borrow::Cow<'_, [u8]> {
+        std::borrow::Cow::Borrowed(&self[offset..offset + length])
+    }
+}
 
 mod formats;
 mod pipeline;
@@ -2620,6 +2645,36 @@ pub fn decode_netcdf_owned(data: Vec<u8>, options_json: &str) -> Result<DecodedA
     Ok(decode_netcdf_impl(data.into(), options_json)?.into())
 }
 
+/// `(file offset, start in blob, length)` of each piece.
+#[cfg(feature = "netcdf")]
+type OwnedPieces = Vec<(u64, usize, usize)>;
+
+/// The pieces of a partially read file for a reader that keeps `blob`, and
+/// the size of the file.
+#[cfg(feature = "netcdf")]
+fn owned_pieces(
+    blob: &[u8],
+    offsets: &[f64],
+    lengths: &[u32],
+    file_size: f64,
+) -> Result<(OwnedPieces, u64), DecodeError> {
+    let size = sparse_pieces_wide(blob, offsets, lengths, file_size)?.size();
+    let mut at = 0usize;
+    let pieces: OwnedPieces = offsets
+        .iter()
+        .zip(lengths)
+        .map(|(&offset, &length)| {
+            let start = at;
+            at += length as usize;
+            // Checked by `sparse_pieces_wide`: a file offset below 2^53.
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let offset = offset as u64;
+            (offset, start, length as usize)
+        })
+        .collect();
+    Ok((pieces, size))
+}
+
 /// [`decode_netcdf_fast`] on a partially read file (see `sparse_pieces_wide`).
 /// Bytes that are missing are asked for as `[need-range:OFFSET:LENGTH]`, once
 /// for each range; the page reads them all and retries. `blob` is owned
@@ -2632,23 +2687,31 @@ pub fn decode_netcdf_ranged(
     file_size: f64,
     options_json: &str,
 ) -> Result<DecodedArray, DecodeError> {
-    let file = sparse_pieces_wide(&blob, offsets, lengths, file_size)?;
-    let size = file.size();
-    drop(file);
-    let mut at = 0usize;
-    let pieces = offsets
-        .iter()
-        .zip(lengths)
-        .map(|(&offset, &length)| {
-            let start = at;
-            at += length as usize;
-            // Checked by `sparse_pieces_wide`: a file offset below 2^53.
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let offset = offset as u64;
-            (offset, start, length as usize)
-        })
-        .collect();
+    let (pieces, size) = owned_pieces(&blob, offsets, lengths, file_size)?;
     Ok(formats::netcdf::decode_netcdf_sparse(blob, pieces, size, options_json)?.into())
+}
+
+#[cfg(feature = "contents")]
+pub use formats::contents::ContentsAnswer;
+
+/// What a file holds besides its picture, from the parts of it that were read
+/// (see `sparse_pieces_wide`): the list, a text, rows of a table or a column.
+/// `request_json` says which; see `formats/contents.rs`.
+///
+/// # Errors
+///
+/// As [`decode_netcdf_ranged`] for missing bytes, and when the file is of a
+/// kind nothing here lists or holds nothing by the requested name.
+#[cfg(feature = "contents")]
+pub fn read_contents_ranged(
+    blob: Vec<u8>,
+    offsets: &[f64],
+    lengths: &[u32],
+    file_size: f64,
+    request_json: &str,
+) -> Result<ContentsAnswer, DecodeError> {
+    let (pieces, size) = owned_pieces(&blob, offsets, lengths, file_size)?;
+    formats::contents::read_contents(blob, pieces, size, request_json)
 }
 
 /// Decode one native (uncompressed) DICOM frame. `frame_index` selects a
@@ -3088,7 +3151,8 @@ pub fn decode_lif_fast(data: &[u8], options_json: &str) -> Result<DecodedArray, 
     feature = "npy",
     feature = "fits",
     feature = "netcdf",
-    feature = "dicom"
+    feature = "dicom",
+    feature = "camera-raw"
 ))]
 fn sparse_pieces_wide<'a>(
     blob: &'a [u8],
@@ -3145,6 +3209,19 @@ fn sparse_pieces<'a>(
         )));
     }
     Ok(file)
+}
+
+/// Where a camera raw photo keeps its finished pictures, as JSON (see
+/// `formats/camera_raw.rs`), from the pieces of the file read so far.
+#[cfg(feature = "camera-raw")]
+pub fn camera_raw_plan_ranged(
+    blob: &[u8],
+    offsets: &[f64],
+    lengths: &[u32],
+    file_size: f64,
+) -> Result<String, DecodeError> {
+    let file = sparse_pieces_wide(blob, offsets, lengths, file_size)?;
+    formats::camera_raw::camera_raw_plan(&file)
 }
 
 /// Decode one C-order NPY plane with only its header and sample range.
@@ -3290,6 +3367,9 @@ pub fn exr_zip_f32_plan_channels(
 ) -> Result<Option<ExrZipPlan>, DecodeError> {
     formats::exr::zip_f32_plan_labelled(data, group, label)
 }
+
+#[cfg(feature = "exr")]
+pub use formats::exr::exr_zip_plan_from;
 
 #[cfg(feature = "exr")]
 pub fn decode_exr_zip_f32_blocks(
@@ -3473,7 +3553,7 @@ pub fn tiff_float_strip_plan_page(data: &[u8], page_index: u32) -> Option<TiffFl
     // retain physical strip boundaries for navigation and metadata.
     if page_index == 0
         && plan.compression == 1
-        && plan.needs_scalar_preview()
+        && plan.needs_bounded_preview()
         && tiff_page_count(data).ok() == Some(1)
     {
         plan.split_raw_preview_bands();

@@ -45,6 +45,27 @@ const BLOCK_FILES = [
  ['test-samples/exr_pool_dwaa.exr', 8, 32, 1],
  ['test-samples/exr_pool_tiled.exr', 3, 64, 17],
 ];
+// Exercise the shipped SIMD predictor and its scalar tail against bytes
+// encoded here. Both whole and pooled decodes use the same Rust predictor.
+function checkZipBoundaries(wasm) {
+ const { deflateSync } = require('node:zlib');
+ for (let width = 17; width <= 64; width++) {
+  const block = Buffer.alloc(width * 4);
+  for (let i = 0; i < width; i++) block.writeFloatLE((i % 7 - 3) * 0.125, i * 4);
+  const coded = Buffer.alloc(block.length);
+  for (let i = 0; i < block.length; i++) coded[(i >> 1) + (i % 2) * (block.length / 2)] = block[i];
+  for (let i = coded.length - 1; i > 0; i--) coded[i] = coded[i] - coded[i - 1] + 128;
+  const zipped = deflateSync(coded);
+  assert.ok(zipped.length < block.length);
+  // A raw middle block must neither consume nor seed a predictor carry.
+  const blob = Buffer.concat([zipped, block, zipped]);
+  const counts = Uint32Array.of(zipped.length, block.length, zipped.length);
+  const actual = wasm.decode_exr_zip_f32_blocks(blob, counts, Uint32Array.of(1, 1, 1), width);
+  const bytes = Buffer.from(actual.buffer, actual.byteOffset, actual.byteLength);
+  assert.deepEqual(bytes, Buffer.concat([block, block, block]), `EXR ZIP at width ${width}`);
+ }
+}
+
 async function main() {
  global.Worker = BrowserWorker;
  global.fetch = async url => String(url).endsWith('stripDecodeWorker.bundle.js')
@@ -53,6 +74,7 @@ async function main() {
  global.__tiffVisualizerDecoderWarmup = { wasmModulePromise: Promise.resolve(module) };
  const wasm = await import('../media/wasm/tiff-wasm.js');
  await wasm.default({ module_or_path: module });
+ checkZipBoundaries(wasm);
  const { decodeExrZipBlocks } = await import('../out/media/modules/strip-parallel-decode.js');
 
  const file = 'test-samples/exr_zip_pool_f32.exr';

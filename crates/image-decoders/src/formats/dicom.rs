@@ -303,6 +303,13 @@ pub(super) fn file_meta_start(data: &[u8]) -> Option<usize> {
     }
 }
 
+/// Whether a file that starts with `head` is DICOM: it has File Meta
+/// Information, or begins with a dataset's first group.
+#[cfg(feature = "contents")]
+pub(super) fn looks_like_dicom(head: &[u8]) -> bool {
+    file_meta_start(head).is_some() || head.starts_with(&[0x08, 0x00])
+}
+
 /// Whether the two bytes are a VR of the standard. An implicit element has
 /// the low half of its length there instead.
 pub(super) fn is_known_vr(vr: &[u8]) -> bool {

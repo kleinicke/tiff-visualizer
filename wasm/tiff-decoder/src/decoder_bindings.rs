@@ -640,6 +640,39 @@ pub fn demosaic(
     .map_err(js_error)
 }
 
+/// RGBA of some rows of a camera's mosaic; see `develop_rows`.
+#[wasm_bindgen]
+#[allow(clippy::too_many_arguments)]
+pub fn develop_mosaic_rows(
+    mosaic: &[u16],
+    width: usize,
+    skip: usize,
+    rows: usize,
+    pattern: &str,
+    algorithm: &str,
+    offset_x: u32,
+    offset_y: u32,
+    black: f32,
+    white: f32,
+    gain_r: f32,
+    gain_g: f32,
+    gain_b: f32,
+    matrix: &[f32],
+    table: &[u8],
+) -> Result<Vec<u8>, JsValue> {
+    let how = core::Development {
+        algorithm,
+        pattern,
+        offset: (offset_x, offset_y),
+        black,
+        white,
+        gains: [gain_r, gain_g, gain_b],
+        matrix,
+        table,
+    };
+    core::develop_rows(mosaic, width, skip, rows, &how).map_err(js_error)
+}
+
 #[wasm_bindgen]
 pub fn jpeg_damage_note(data: &[u8]) -> String {
     core::jpeg_damage_note(data)
@@ -789,6 +822,30 @@ impl TiffRegionDecoder {
                 },
             )
             .map(|inner| TiffRegionJs { inner })
+            .map_err(js_error)
+    }
+
+    /// Return a byte tile without widening line art to floats for display.
+    pub fn decode_fax_display(
+        &mut self,
+        page_index: u32,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        reduction: u32,
+    ) -> Result<Vec<u8>, JsValue> {
+        self.source
+            .decode_fax_display(
+                page_index,
+                core::TiffRegion {
+                    x,
+                    y,
+                    width,
+                    height,
+                },
+                reduction,
+            )
             .map_err(js_error)
     }
 }
@@ -1110,8 +1167,8 @@ impl ExrZipPlanJs {
 }
 
 #[wasm_bindgen]
-pub fn exr_zip_f32_plan(data: &[u8]) -> Result<Option<ExrZipPlanJs>, JsValue> {
-    core::exr_zip_f32_plan(data)
+pub fn exr_zip_f32_plan(data: &js_sys::Uint8Array) -> Result<Option<ExrZipPlanJs>, JsValue> {
+    core::exr_zip_plan_from(&JsImageBytes(data), 0, "")
         .map(|plan| plan.map(|inner| ExrZipPlanJs { inner }))
         .map_err(js_error)
 }
@@ -1120,11 +1177,11 @@ pub fn exr_zip_f32_plan(data: &[u8]) -> Result<Option<ExrZipPlanJs>, JsValue> {
 /// numbers them).
 #[wasm_bindgen]
 pub fn exr_zip_f32_plan_channels(
-    data: &[u8],
+    data: &js_sys::Uint8Array,
     group: u32,
     label: &str,
 ) -> Result<Option<ExrZipPlanJs>, JsValue> {
-    core::exr_zip_f32_plan_channels(data, group, label)
+    core::exr_zip_plan_from(&JsImageBytes(data), group, label)
         .map(|plan| plan.map(|inner| ExrZipPlanJs { inner }))
         .map_err(js_error)
 }
@@ -1497,9 +1554,9 @@ pub fn decode_png_rgba8(data: &[u8]) -> Result<PngRgba8Js, JsValue> {
 /// A document left in JavaScript memory: the plan copies only the few ranges
 /// it reads, instead of the whole file into this module's memory (152 MB for
 /// a 5000² document, which the main-thread instance would then keep).
-struct JsPsdBytes<'a>(&'a js_sys::Uint8Array);
+struct JsImageBytes<'a>(&'a js_sys::Uint8Array);
 
-impl core::PsdBytes for JsPsdBytes<'_> {
+impl core::ImageBytes for JsImageBytes<'_> {
     fn len(&self) -> usize {
         self.0.length() as usize
     }
@@ -1590,7 +1647,7 @@ impl PsdCompositePlanJs {
 /// truncated.
 #[wasm_bindgen]
 pub fn psd_composite_plan(data: &js_sys::Uint8Array) -> Result<PsdCompositePlanJs, JsValue> {
-    core::psd_composite_plan(&JsPsdBytes(data))
+    core::psd_composite_plan(&JsImageBytes(data))
         .map(|inner| PsdCompositePlanJs { inner })
         .map_err(|e| JsValue::from_str(&e.to_string()))
 }
@@ -1729,7 +1786,7 @@ impl PsdChannelListJs {
 /// Not a PSD/PSB, a bitmap document, or truncated.
 #[wasm_bindgen]
 pub fn psd_channels(data: &js_sys::Uint8Array) -> Result<PsdChannelListJs, JsValue> {
-    core::psd_channels(&JsPsdBytes(data))
+    core::psd_channels(&JsImageBytes(data))
         .map(|inner| PsdChannelListJs { inner })
         .map_err(|e| JsValue::from_str(&e.to_string()))
 }
@@ -1769,7 +1826,7 @@ impl PsdChannelJs {
 /// No such channel, an unknown compression, or damaged rows.
 #[wasm_bindgen]
 pub fn decode_psd_channel(data: &js_sys::Uint8Array, index: u32) -> Result<PsdChannelJs, JsValue> {
-    core::decode_psd_channel(&JsPsdBytes(data), index)
+    core::decode_psd_channel(&JsImageBytes(data), index)
         .map(|inner| PsdChannelJs { inner })
         .map_err(|e| JsValue::from_str(&e.to_string()))
 }
@@ -2010,6 +2067,47 @@ impl Jpeg2000Source {
         .map(Into::into)
         .map_err(js_error)
     }
+}
+
+/// What a file holds besides its picture (`formats/contents.rs`): the list,
+/// a text, rows of a table, a column or an embedded file.
+///
+/// Present only in the codec module, whose HDF5 reader it needs: opening a
+/// picture asks for none of this.
+#[cfg(feature = "heavy-codecs")]
+#[wasm_bindgen]
+pub struct ContentsAnswer {
+    inner: core::ContentsAnswer,
+}
+
+#[cfg(feature = "heavy-codecs")]
+#[wasm_bindgen]
+impl ContentsAnswer {
+    #[wasm_bindgen(getter)]
+    pub fn json(&self) -> String {
+        self.inner.json.clone()
+    }
+    pub fn take_numbers(&mut self) -> Vec<f64> {
+        std::mem::take(&mut self.inner.numbers)
+    }
+    pub fn take_bytes(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.inner.bytes)
+    }
+}
+
+/// See `core::read_contents_ranged`.
+#[cfg(feature = "heavy-codecs")]
+#[wasm_bindgen]
+pub fn read_contents_ranged(
+    blob: Vec<u8>,
+    offsets: &[f64],
+    lengths: &[u32],
+    file_size: f64,
+    request_json: &str,
+) -> Result<ContentsAnswer, JsValue> {
+    core::read_contents_ranged(blob, offsets, lengths, file_size, request_json)
+        .map(|inner| ContentsAnswer { inner })
+        .map_err(js_error)
 }
 
 /// One share of a JPEG 2000 file's code blocks, entropy-decoded, for a strip
@@ -2257,6 +2355,16 @@ pub fn decode_fits_ranged(
     core::decode_fits_ranged(blob, offsets, lengths, file_size, options_json)
         .map(Into::into)
         .map_err(js_error)
+}
+
+#[wasm_bindgen]
+pub fn camera_raw_plan_ranged(
+    blob: &[u8],
+    offsets: &[f64],
+    lengths: &[u32],
+    file_size: f64,
+) -> Result<String, JsValue> {
+    core::camera_raw_plan_ranged(blob, offsets, lengths, file_size).map_err(js_error)
 }
 
 #[wasm_bindgen]

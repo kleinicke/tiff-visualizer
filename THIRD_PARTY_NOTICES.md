@@ -26,6 +26,22 @@ Copyright (c) the JPEG XL Project Authors.
 
 ---
 
+## rawler (camera raw decoder)
+
+Reads the sensor values of camera raw photos. It is the only LGPL component and
+sits in a WebAssembly module of its own, `media/wasm/raw-wasm.wasm`, which can
+be rebuilt with a changed version of the library and exchanged. The source with
+our changes and the steps are in `crates/rawler` of this extension's repository;
+see `crates/rawler/VENDORING.md` there.
+
+- **Homepage**: https://github.com/dnglab/dnglab
+- **Source**: https://github.com/kleinicke/tiff-visualizer/tree/main/crates/rawler
+- **License**: LGPL-2.1 (`crates/rawler/LICENSE`)
+
+Copyright (c) Daniel Vogelbacher, Pedro Côrte-Real and contributors.
+
+---
+
 ## brotli-decompressor (Rust crate)
 
 Unpacks the Exif data of JPEG XL files.
@@ -43,6 +59,15 @@ Used as the primary TIFF decoder, compiled to WebAssembly.
 
 - **Homepage**: https://github.com/image-rs/image-tiff
 - **License**: MIT
+
+---
+
+## fdeflate (Rust crate)
+
+Inflates zlib streams in TIFF Deflate strips and tiles and OpenEXR ZIP blocks.
+
+- **Homepage**: https://github.com/image-rs/fdeflate
+- **License**: MIT OR Apache-2.0
 
 ---
 

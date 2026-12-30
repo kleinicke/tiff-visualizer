@@ -35,6 +35,8 @@ use super::scientific_common::{
     ascii, channel_colors_json, get_slice, js_number, micrometres_text, rounded, seconds_text,
     ScientificParsed,
 };
+#[cfg(feature = "contents")]
+use super::scientific_common::{is_need_range, SparseFile};
 use super::xml::{parse_xml, Node};
 use crate::DecodeError;
 use std::collections::{BTreeMap, HashMap};
@@ -2460,6 +2462,61 @@ pub(crate) fn czi_header_json(head: &[u8]) -> Result<String, DecodeError> {
             num_i64(attachments),
         ),
     ])))
+}
+
+/// Where the metadata and the attachment directory of a CZI file are.
+#[cfg(feature = "contents")]
+pub(super) fn czi_positions(file: &SparseFile<'_>) -> Result<(u64, u64), DecodeError> {
+    let head = file.slice_at(0, 32 + 0x50, 1024, "CZI")?;
+    let at = |offset: usize| Ok(u64::try_from(i64_le(head, 32 + offset)?).unwrap_or(0));
+    Ok((at(0x3c)?, at(0x48)?))
+}
+
+/// The XML document of the metadata segment at `position`.
+#[cfg(feature = "contents")]
+pub(super) fn czi_xml_text(file: &SparseFile<'_>, position: u64) -> Result<String, DecodeError> {
+    let head = file.slice_at(position, 36, 64 * 1024, "CZI metadata")?;
+    if czi_segment(head, 0)?.id != "ZISRAWMETADATA" {
+        return Err(DecodeError::new("CZI: the metadata is damaged"));
+    }
+    let length = i32_le(head, 32)?;
+    let length = usize::try_from(length).map_err(|_| DecodeError::new("CZI: no metadata"))?;
+    let xml = file.slice_at(position + 32 + 256, length, length, "CZI metadata")?;
+    Ok(String::from_utf8_lossy(xml)
+        .trim_end_matches('\0')
+        .to_string())
+}
+
+/// Name and type of the files in the attachment directory at `position`.
+#[cfg(feature = "contents")]
+pub(super) fn czi_attachments(
+    file: &SparseFile<'_>,
+    position: u64,
+) -> Result<Vec<(String, String)>, DecodeError> {
+    if position == 0 {
+        return Ok(Vec::new());
+    }
+    let head = match file.slice_at(position, 36, 32 * 1024, "CZI attachments") {
+        Err(error) if !is_need_range(&error) => return Ok(Vec::new()),
+        head => head?,
+    };
+    let count = usize::try_from(i32_le(head, 32)?).unwrap_or(0).min(1000);
+    let length = 32 + 256 + count * 128;
+    let Ok(json) = czi_attachments_json(file.slice_at(position, length, length, "CZI")?) else {
+        return Ok(Vec::new());
+    };
+    let list = super::json_value::parse(&json).map_err(DecodeError::new)?;
+    let JsonValue::Arr(list) = list else {
+        return Ok(Vec::new());
+    };
+    let text = |entry: &JsonValue, key: &str| {
+        let text = entry.get(key).and_then(JsonValue::as_str);
+        text.unwrap_or_default().to_string()
+    };
+    Ok(list
+        .iter()
+        .map(|entry| (text(entry, "name"), text(entry, "type")))
+        .collect())
 }
 
 /// The files ZEN keeps beside the picture (slide label, overview, event list,

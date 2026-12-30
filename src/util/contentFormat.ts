@@ -7,7 +7,7 @@ import { sniffImageFormat, type DetectedImageFormat } from './imageFormatSniffer
  * and leading bytes agree or the bytes are not distinctive.
  */
 export function contentFormatMismatch(path: string, prefix: Uint8Array): DetectedImageFormat | null {
-	const detected = sniffImageFormat(prefix);
+	const detected = sniffImageFormat(prefix, path);
 	if (!detected) { return null; }
 	const named = resolveFormat(path);
 	const actual = resolveFormat('', detected.hint);

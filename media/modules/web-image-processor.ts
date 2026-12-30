@@ -12,7 +12,7 @@ import { hdrLight, nitsReader, type HdrEncoding, type LightPixels } from './ligh
 import { shownWith, type ViewSwitch } from './view-switches.js';
 import { findWebpExifBlob, latin1Decode } from './tiff-tag-utils.js';
 import { exifOrientation } from './exif-orientation.js';
-import type { Stats } from './types.js';
+import type { DeferredRenderOptions, Stats } from './types.js';
 import { readResourceHead } from './jpeg-process.js';
 import { Film, frameMetadata } from './animation.js';
 import { decodeStraightAlpha } from './straight-alpha-decode.js';
@@ -32,6 +32,26 @@ function isAnimation(head: Uint8Array, formatType: string): boolean {
     ? text.slice(12, 16) === 'VP8X' && (head[20] & 2) !== 0
     // The brands an AVIF names in its first box.
     : text.slice(0, head[2] << 8 | head[3]).includes('avis');
+}
+
+/** Draws a decoded picture, which it closes, the way Exif `orientation` says it is meant to be seen, and reads it back. */
+export function drawUpright(bitmap: ImageBitmap, orientation: number, canvas: HTMLCanvasElement): ImageData {
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) throw new Error('Could not get canvas context');
+  const { width: w, height: h } = bitmap;
+  const swap = orientation >= 5;
+  canvas.width = swap ? h : w;
+  canvas.height = swap ? w : h;
+  // Exif orientations 2-8 as canvas transforms of the stored w x h image.
+  const transforms: Record<number, [number, number, number, number, number, number]> = {
+    2: [-1, 0, 0, 1, w, 0], 3: [-1, 0, 0, -1, w, h], 4: [1, 0, 0, -1, 0, h],
+    5: [0, 1, 1, 0, 0, 0], 6: [0, 1, -1, 0, h, 0], 7: [0, -1, -1, 0, h, w], 8: [0, -1, 1, 0, 0, w],
+  };
+  if (transforms[orientation]) ctx.setTransform(...transforms[orientation]);
+  ctx.drawImage(bitmap, 0, 0);
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  bitmap.close();
+  return ctx.getImageData(0, 0, canvas.width, canvas.height);
 }
 
 /**
@@ -72,7 +92,7 @@ export class WebImageProcessor {
         height: number;
         /** RGBA, or the RGB samples of an AVIF of more than 8 bits. */
         data: Uint8ClampedArray | Uint16Array;
-        channels: 3 | 4;
+        channels: 1 | 3 | 4;
         bitDepth: number;
         maxValue: number;
         hasAlpha: boolean;
@@ -176,7 +196,7 @@ export class WebImageProcessor {
                     }
                     if (bits > 8) formatName = `${formatName}, ${bits}-bit source`;
                     if (turn > 1) {
-                        resolve(await this._loadOriented(src, turn, canvas, ctx, formatName, formatType));
+                        resolve(await this._loadOriented(src, turn, canvas, formatName, formatType));
                         return;
                     }
                     canvas.width = image.naturalWidth;
@@ -394,24 +414,11 @@ export class WebImageProcessor {
      * Decode without the browser's own orientation handling and draw the
      * pixels the way Exif `orientation` says the image is meant to be seen.
      */
-    async _loadOriented(src: string, orientation: number, canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D,
+    async _loadOriented(src: string, orientation: number, canvas: HTMLCanvasElement,
         formatName: string, formatType: string): Promise<{ canvas: HTMLCanvasElement; imageData: ImageData }> {
         const buffer = await DecodeWorkerClient.fetchArrayBuffer(src, this.loadSignal, formatType);
         const bitmap = await createImageBitmap(new Blob([buffer], { type: `image/${formatType}` }), { imageOrientation: 'none' });
-        const { width: w, height: h } = bitmap;
-        const swap = orientation >= 5;
-        canvas.width = swap ? h : w;
-        canvas.height = swap ? w : h;
-        // Exif orientations 2-8 as canvas transforms of the stored w x h image.
-        const transforms: Record<number, [number, number, number, number, number, number]> = {
-            2: [-1, 0, 0, 1, w, 0], 3: [-1, 0, 0, -1, w, h], 4: [1, 0, 0, -1, 0, h],
-            5: [0, 1, 1, 0, 0, 0], 6: [0, 1, -1, 0, h, 0], 7: [0, -1, -1, 0, h, w], 8: [0, -1, 1, 0, 0, w],
-        };
-        ctx.setTransform(...transforms[orientation]);
-        ctx.drawImage(bitmap, 0, 0);
-        ctx.setTransform(1, 0, 0, 1, 0, 0);
-        bitmap.close();
-        const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const imageData = drawUpright(bitmap, orientation, canvas);
         let hasAlpha = false;
         for (let i = 3; i < imageData.data.length; i += 4) {
             if (imageData.data[i] < 255) { hasAlpha = true; break; }
@@ -517,7 +524,7 @@ export class WebImageProcessor {
         return { canvas, imageData: processedImageData };
     }
 
-    _renderToImageData(): ImageData {
+    _renderToImageData(_options: DeferredRenderOptions = {}): ImageData {
         if (!this._lastRaw) return new ImageData(1, 1);
         const { width, height, data, channels, maxValue, originalImageData } = this._lastRaw;
         const settings = this.settingsManager.settings;
@@ -562,9 +569,9 @@ export class WebImageProcessor {
         );
     }
 
-    renderWithSettings(): ImageData | null {
+    renderWithSettings(options: DeferredRenderOptions = {}): ImageData | null {
         if (!this._lastRaw) return null;
-        return this._renderToImageData();
+        return this._renderToImageData(options);
     }
 
     getColorAtPixel(x: number, y: number, naturalWidth: number, naturalHeight: number): string {
@@ -625,11 +632,11 @@ export class WebImageProcessor {
         });
     }
 
-    performDeferredRender(): ImageData | null {
+    performDeferredRender(options: DeferredRenderOptions = {}): ImageData | null {
         if (!this._pendingRenderData || !this._lastRaw) return null;
         this._pendingRenderData = null;
         this._isInitialLoad = false;
-        const imageData = this._renderToImageData();
+        const imageData = this._renderToImageData(options);
         if (this.vscode) {
             this.vscode.postMessage({ type: 'refresh-status' });
         }

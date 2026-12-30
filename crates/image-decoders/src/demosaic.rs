@@ -851,9 +851,138 @@ pub fn demosaic(
     })
 }
 
+/// How `develop_rows` turns a camera's mosaic into display colours.
+pub struct Development<'a> {
+    /// `nearest`, `bilinear` or `malvar` as in `demosaic`; anything else
+    /// shows each site's own value.
+    pub algorithm: &'a str,
+    pub pattern: &'a str,
+    /// Position in the pattern of the first sample handed over.
+    pub offset: (u32, u32),
+    pub black: f32,
+    pub white: f32,
+    /// White balance factors for red, green and blue.
+    pub gains: [f32; 3],
+    /// Three rows of four: display red, green and blue from the colours of the filters.
+    pub matrix: &'a [f32],
+    /// Display byte per linear value from 0 to 65535.
+    pub table: &'a [u8],
+}
+
+/// RGBA of `rows` image rows, starting `skip` rows into `mosaic`. The rows
+/// around them only feed the interpolation, so a photo is developed in bands
+/// without ever holding all its interpolated colours. The GPU version is
+/// `media/modules/photo-renderer.ts`.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a linear value is clamped to 0..=65535 before it indexes the table"
+)]
+pub fn develop_rows(
+    mosaic: &[u16],
+    width: usize,
+    skip: usize,
+    rows: usize,
+    how: &Development,
+) -> Result<Vec<u8>, DecodeError> {
+    let height = mosaic.len().checked_div(width).unwrap_or(0);
+    if rows == 0 || skip.checked_add(rows).is_none_or(|end| end > height) {
+        return Err(DecodeError::new(format!(
+            "develop: {} values for rows {skip} to {skip}+{rows} of {width}",
+            mosaic.len()
+        )));
+    }
+    if how.matrix.len() != 12 || how.table.len() != 65_536 {
+        return Err(DecodeError::new(
+            "develop: the matrix or the table is incomplete",
+        ));
+    }
+    let byte = |linear: f32| how.table[(linear.clamp(0.0, 1.0) * 65_535.0 + 0.5) as usize];
+    let mut out = Vec::with_capacity(width * rows * 4);
+    let shown = skip * width..(skip + rows) * width;
+    if !matches!(how.algorithm, "nearest" | "bilinear" | "malvar") {
+        let scale = how.matrix[0] / (how.white - how.black).max(1.0);
+        for &value in &mosaic[shown] {
+            let grey = byte((f32::from(value) - how.black) * scale);
+            out.extend_from_slice(&[grey, grey, grey, 255]);
+        }
+        return Ok(out);
+    }
+    let samples: Vec<f32> = mosaic.iter().map(|&value| f32::from(value)).collect();
+    let [red, green, blue] = how.gains;
+    let colours = demosaic(
+        &samples,
+        width as u32,
+        height as u32,
+        how.pattern,
+        how.algorithm,
+        how.offset.0,
+        how.offset.1,
+        how.black,
+        how.white.max(how.black + 1.0),
+        false,
+        red,
+        green,
+        blue,
+    )?;
+    let channels = colours.channels as usize;
+    for pixel in colours.data[shown.start * channels..shown.end * channels].chunks_exact(channels) {
+        for row in how.matrix.as_chunks::<4>().0 {
+            out.push(byte(row.iter().zip(pixel).map(|(m, v)| m * v).sum()));
+        }
+        out.push(255);
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Bands with three rows of margin give the same bytes as the whole photo.
+    #[test]
+    fn a_photo_developed_in_bands_has_no_seams() {
+        let (width, height) = (22, 40);
+        let mosaic: Vec<u16> = (0..width * height)
+            .map(|i| (i * 7919 % 4096) as u16)
+            .collect();
+        let table: Vec<u8> = (0..=65_535u16).map(|v| (v >> 8) as u8).collect();
+        let matrix = [
+            1.5, -0.4, -0.1, 0.0, -0.2, 1.4, -0.2, 0.0, 0.1, -0.6, 1.5, 0.0,
+        ];
+        for pattern in ["rggb", "gbrg", "xtrans", "quad_rggb"] {
+            for algorithm in ["nearest", "bilinear", "malvar", "mosaic"] {
+                let develop = |first: usize, end: usize, skip: usize, rows: usize| {
+                    let how = Development {
+                        algorithm,
+                        pattern,
+                        offset: (1, first as u32),
+                        black: 100.0,
+                        white: 4000.0,
+                        gains: [2.0, 1.0, 1.5],
+                        matrix: &matrix,
+                        table: &table,
+                    };
+                    develop_rows(&mosaic[first * width..end * width], width, skip, rows, &how)
+                        .expect("develops")
+                };
+                let whole = develop(0, height, 0, height);
+                let mut bands = Vec::new();
+                for start in (0..height).step_by(16) {
+                    let end = (start + 16).min(height);
+                    let first = start.saturating_sub(3);
+                    bands.extend(develop(
+                        first,
+                        (end + 3).min(height),
+                        start - first,
+                        end - start,
+                    ));
+                }
+                assert!(whole == bands, "{pattern} {algorithm}");
+                assert_eq!(whole.len(), width * height * 4);
+            }
+        }
+    }
 
     /// The interior fast paths must reproduce the windowed reference loops bit
     /// for bit: every pattern, phase, algorithm and size, including images too

@@ -140,6 +140,12 @@ const GRIDS: Record<string, number[]> = {
     ],
 };
 
+/** The channel under each site of one period, row by row, for the shader. */
+export function getPatternGrid(id: string): { grid: readonly number[]; period: number; channels: number } {
+    const { id: known, period, channels } = getPatternInfo(id);
+    return { grid: GRIDS[known], period, channels };
+}
+
 function fillRadius(period: number): number {
     return period === 2 ? 1 : period === 4 ? 2 : 3;
 }

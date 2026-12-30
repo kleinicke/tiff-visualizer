@@ -4,17 +4,9 @@
  * wasm-bindgen entry points, ported from `ImageStatsCalculator` in
  * media/modules/normalization-helper.ts).
  *
- * `ImageStatsCalculator`'s JS loops are no longer routed through WASM at
- * runtime (that routing — `media/modules/wasm-stats.ts` — was deleted once
- * the seven Rust-decoded formats started getting their stats for free from
- * `DecodedArray::finalize_stats` instead of rescanning in JS; see
- * `test/rust-netpbm-conformance-test.js` / `rust-npy-conformance-test.js` /
- * `rust-scientific-conformance-test.js` for that comparison). This suite
- * keeps BOTH implementations under test anyway — `pipeline::stats` is still
- * the shared engine `finalize_stats` calls internally, and `ImageStatsCalculator`
- * still runs for layered/composite previews and settings-change recompute —
- * so it stays a genuine differential check on the underlying stats math, not
- * a production code path. Every case is checked with
+ * Large scalar rasters can use the same chunked WASM range scan as the
+ * decode workers. Test that scan against the JS fallback separately.
+ * The decoder cases compare the independent JS loops with Rust using
  * `Object.is` so -0 and NaN compare correctly (a `===` comparison would
  * treat `NaN !== NaN` as a mismatch and `-0 === 0` as a match, hiding bugs
  * in either direction).
@@ -116,6 +108,36 @@ async function main() {
 	const { ImageStatsCalculator } = await import(moduleUrl('normalization-helper.js'));
 
 	console.log('🧪 Running Rust/WASM image-stats conformance tests...\n');
+
+	const { finiteRange } = await import(moduleUrl('finite-range.js'));
+	const { scalarRange } = await import(moduleUrl('scalar-range.js'));
+	const compiled = await import(moduleUrl('../wasm/tiff-wasm.js'));
+	await compiled.default({ module_or_path: fs.readFileSync(wasmBin) });
+	test('large native planes share the worker range without losing signed zeros or nodata', () => {
+		const n = (1 << 20) + 3;
+		for (const Carrier of [Float32Array, Uint16Array, Uint8Array]) {
+			const samples = new Carrier(n + 11).subarray(11);
+			samples.fill(37);
+			samples[23] = 8;
+			samples[n - 1] = 107;
+			let calls = 0;
+			const scan = data => { calls++; return scalarRange(data); };
+			assert.deepStrictEqual(finiteRange(samples, undefined, scan), { min: 8, max: 107 });
+			assert.strictEqual(calls, 1);
+			assert.deepStrictEqual(finiteRange(samples, 8, scan), { min: 37, max: 107 });
+			assert.deepStrictEqual(finiteRange(samples, 107, scan), { min: 8, max: 37 });
+			assert.strictEqual(calls, 1);
+		}
+		const samples = new Float32Array(n).fill(NaN);
+		samples[0] = Infinity;
+		samples[n - 2] = -Infinity;
+		assert.deepStrictEqual(finiteRange(samples, undefined, scalarRange), { min: Infinity, max: -Infinity });
+		for (const zero of [-0, 0]) {
+			samples[(1 << 17) - 1] = zero;
+			samples[n - 1] = -zero;
+			assert.deepStrictEqual(finiteRange(samples, undefined, scalarRange), { min: zero, max: zero });
+		}
+	});
 
 	// -------------------------------------------------------------------
 	// Part 1: every decoder fixture already available via decoder-cases.js.

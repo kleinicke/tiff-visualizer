@@ -13,6 +13,7 @@ type PendingBytes = {
 	tag: string;
 	controller: AbortController;
 	bytes: Promise<ArrayBuffer>;
+	expiry?: ReturnType<typeof setTimeout>;
 };
 // The host and the viewer are separate bundles in this page. The selected
 // URL and its revision must both match before the viewer takes the stream.
@@ -51,10 +52,13 @@ export function startSelectedSource(uri: string, size: number, hint: string | un
 		if (buffer.byteLength !== size) { throw new Error('Short read of the selected file'); }
 		return buffer;
 	})();
-	const pending = { uri, tag, controller, bytes };
+	const pending: PendingBytes = { uri, tag, controller, bytes };
 	page.__selectedSourceBytes = pending;
 	bytes.then(() => {
-		setTimeout(() => {
+		// Once taken, neither a timer nor a load signal should retain
+		// the resolved promise and its entire source buffer.
+		if (page.__selectedSourceBytes !== pending) { return; }
+		pending.expiry = setTimeout(() => {
 			if (page.__selectedSourceBytes === pending) { delete page.__selectedSourceBytes; }
 		}, 60_000);
 	}, () => {
@@ -67,9 +71,13 @@ export function takeSelectedSource(uri: string, signal?: AbortSignal): Promise<A
 	const pending = page.__selectedSourceBytes;
 	if (!pending || pending.uri !== uri) { return; }
 	delete page.__selectedSourceBytes;
-	if (signal?.aborted) { pending.controller.abort(); }
-	else { signal?.addEventListener('abort', () => pending.controller.abort(), { once: true }); }
-	return pending.bytes;
+	clearTimeout(pending.expiry);
+	if (!signal) { return pending.bytes; }
+	const { controller } = pending;
+	const abort = () => controller.abort();
+	if (signal.aborted) { abort(); }
+	else { signal.addEventListener('abort', abort, { once: true }); }
+	return pending.bytes.finally(() => signal.removeEventListener('abort', abort));
 }
 
 /** Whether `uri` is already being read whole (`startSelectedSource`). */
@@ -224,6 +232,7 @@ export function selectFile(uri?: string, file?: File, size?: number, tag?: strin
 	}
 	const early = page.__selectedSourceBytes;
 	if (early && (early.uri !== uri || early.tag !== tag)) {
+		clearTimeout(early.expiry);
 		early.controller.abort();
 		delete page.__selectedSourceBytes;
 	}

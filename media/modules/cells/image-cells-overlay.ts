@@ -1,4 +1,11 @@
-import type { CellsLayer } from './cells-layer.js';
+/** What the overlay draws and offers clicks to: cells, or the rows of a table (contents/table-marks.ts). */
+export interface OverlayLayer {
+	isHidden(): boolean;
+	/** Draw in image coordinates; `scale` is device pixels per image pixel. */
+	draw(context: CanvasRenderingContext2D, view: unknown, scale: number): void;
+	/** Whether the click was used; `scale` is page pixels per image pixel. */
+	onClick(point: { x: number; y: number }, event: MouseEvent, scale: number): boolean;
+}
 
 export interface ImageCellsOverlayHost {
 	getImageElement: () => HTMLElement | null;
@@ -9,13 +16,13 @@ export interface ImageCellsOverlayHost {
 const DRAG_TOLERANCE_PX = 4;
 
 /**
- * Draws cell layers over the single-image viewer. Like the ROI overlay it is a
+ * Draws cell layers and marked table rows over the single-image viewer. Like the ROI overlay it is a
  * viewport-sized fixed canvas positioned from `getBoundingClientRect()` at draw
  * time, so it is exact under every zoom, pan and scroll state. It is created
  * with the first layer, so an image without cells has no extra canvas.
  */
 export class ImageCellsOverlay {
-	private readonly layers: CellsLayer[] = [];
+	private readonly layers: OverlayLayer[] = [];
 	private canvas: HTMLCanvasElement | null = null;
 	private handle = 0;
 	private pressed: { x: number; y: number } | null = null;
@@ -23,13 +30,13 @@ export class ImageCellsOverlay {
 
 	constructor(private readonly host: ImageCellsOverlayHost) { }
 
-	add(layer: CellsLayer): void {
+	add(layer: OverlayLayer): void {
 		if (this.layers.length === 0) { this.attach(); }
 		this.layers.push(layer);
 		this.scheduleRedraw();
 	}
 
-	remove(layer: CellsLayer): void {
+	remove(layer: OverlayLayer): void {
 		const at = this.layers.indexOf(layer);
 		if (at >= 0) { this.layers.splice(at, 1); }
 		if (this.layers.length === 0) { this.detach(); } else { this.scheduleRedraw(); }
@@ -119,7 +126,7 @@ export class ImageCellsOverlay {
 		const point = { x: (event.clientX - geometry.rect.left) * geometry.width / geometry.rect.width, y: (event.clientY - geometry.rect.top) * geometry.height / geometry.rect.height };
 		let used = false;
 		for (const layer of [...this.layers].reverse()) {
-			if (!layer.isHidden() && layer.onClick(point, event)) { used = true; break; }
+			if (!layer.isHidden() && layer.onClick(point, event, geometry.rect.width / geometry.width)) { used = true; break; }
 		}
 		if (used) { event.preventDefault(); event.stopPropagation(); this.scheduleRedraw(); }
 	};

@@ -24,7 +24,7 @@ an English summary; no marketing adjectives or unverifiable claims.
 
 Inspect scientific, HDR and standard images in editor tabs: exact pixel values, normalization, gamma and exposure. Decoding runs locally in Rust compiled to WebAssembly; image data is never uploaded.
 
-Supports TIFF/OME-TIFF (including multi-file OME filesets), OpenEXR, NumPy NPY/NPZ, NIfTI-1/2, NRRD, MetaImage, MRC, Zarr and OME-Zarr folders, safetensors, PyTorch, MATLAB, raw data without a header, FITS, DICOM, NetCDF (classic and NetCDF-4), HDF5, Zeiss CZI, Nikon ND2, Leica LIF, LOF and LAS X projects (XLEF), Becker & Hickl SDT, Radiance HDR, PFM, PPM/PGM/PBM/PAM, SGI RGB, TGA, JPEG XL, JPEG XR, JPEG 2000, PNG, JPEG, WebP, AVIF, BMP and ICO. Layered documents from OpenRaster, Krita, Photoshop PSD/PSB, GIMP XCF and Affinity are previewed too.
+Supports TIFF/OME-TIFF (including multi-file OME filesets), OpenEXR, NumPy NPY/NPZ, NIfTI-1/2, NRRD, MetaImage, MRC, Zarr and OME-Zarr folders, safetensors, PyTorch, MATLAB, raw data without a header, FITS, DICOM, NetCDF (classic and NetCDF-4), HDF5, Zeiss CZI, Nikon ND2, Leica LIF, LOF and LAS X projects (XLEF), Becker & Hickl SDT, Radiance HDR, PFM, PPM/PGM/PBM/PAM, SGI RGB, TGA, JPEG XL, JPEG XR, JPEG 2000, PNG, JPEG, WebP, AVIF, BMP, ICO and camera raw photos (DNG, CR2, CR3, NEF, ARW, RAF and others). Layered documents from OpenRaster, Krita, Photoshop PSD/PSB, GIMP XCF and Affinity are previewed too.
 
 ## Sample types
 
@@ -37,6 +37,7 @@ Supports TIFF/OME-TIFF (including multi-file OME filesets), OpenEXR, NumPy NPY/N
 | safetensors / PyTorch | Yes | Yes | Yes | Yes | Every tensor by name; `.pt` and `.pth` are read without executing anything in them |
 | MATLAB | Yes | Yes | No | Yes | Numeric variables of version 5 to 7 `.mat` files |
 | Zarr / OME-Zarr | Yes | Yes | Yes | Yes | Folders of versions 2 and 3; only the chunks on screen are read |
+| Camera raw | Yes | Yes | No | No | The camera's own JPEG opens first; the sensor values load on request |
 | Raw data | Yes | Yes | Yes | Yes | You enter width, height and number type |
 | NRRD / MetaImage / MRC | Yes | Yes | No | Yes | Scalar, vector and RGB(A) `.nrrd`, `.mha`, `.mrc`, `.mrcs` and `.ccp4` volumes |
 | FITS / DICOM / NetCDF / CZI / ND2 / LIF / SDT | Yes | Yes | No | Yes | Numeric HDUs, DICOM frames, NetCDF variables, microscopy stacks, FLIM/TCSPC histograms |
@@ -58,6 +59,7 @@ Supports TIFF/OME-TIFF (including multi-file OME filesets), OpenEXR, NumPy NPY/N
 - **Normalization**: automatic min/max, a custom range, or integer images viewed as normalized floats.
 - **Gamma and exposure**: separate source and target gamma; exposure is applied in linear space.
 - **Histogram and metadata**: histogram overlay, image statistics (min/max/mean/std), file information and Exif/GPS tags.
+- **File contents**: tables, texts and links inside FITS, HDF5, NetCDF, DICOM and microscopy files, columns as curves, and the rows of a FITS catalog marked in the image.
 - **Multi-channel compositing**: several channels at once, each with its own tint, display range and opacity, as in Fiji's Composite mode. Channel names and colors come from OME metadata. Solo, percentile auto-range and an optional colormap per channel.
 - **Measurement**: regions of interest with area, perimeter, mean/StdDev/min/max, integrated density, centroid, fitted ellipse, Feret diameters and circularity, in physical units from OME-TIFF or TIFF resolution tags. Line intensity profiles, a magic wand, eighteen auto-threshold methods compared side by side, and particle analysis with watershed splitting. Statistics use the raw sample values and report NaN/Infinity instead of counting them as zero. ROIs save as JSON; ImageJ `.roi` and `RoiSet.zip` can be imported; results export as CSV or `.xlsx`.
 - **Layers**: composite several images, for example to take a difference or apply a mask. Layered documents keep nested groups, visibility and filters; approximated or unsupported operations are reported, not hidden.

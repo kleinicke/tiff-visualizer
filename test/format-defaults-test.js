@@ -39,7 +39,7 @@ const AUTO_NORMALIZE = [
 
 const GAMMA_MODE = [
 	// Authored pictures whose integer samples do span the type's range.
-	'png', 'jpg', 'ppm', 'tiff-int', 'sgi', 'tga', 'webp', 'avif', 'heic', 'bmp', 'ico', 'jxl',
+	'png', 'jpg', 'ppm', 'tiff-int', 'sgi', 'tga', 'webp', 'avif', 'heic', 'camera-raw', 'bmp', 'ico', 'jxl',
 	// Eight-bit colour JPEG 2000 is a photograph or a scan.
 	'jp2-color',
 	// Layered creative documents are authored pictures too.

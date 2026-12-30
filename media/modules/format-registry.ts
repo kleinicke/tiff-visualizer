@@ -31,6 +31,7 @@ export type DecoderKind =
 	| 'sgi'
 	| 'web-image'
 	| 'heic'
+	| 'camera-raw'
 	| 'jxl'
 	| 'jxr'
 	| 'jp2'
@@ -88,6 +89,9 @@ export const FORMATS: readonly FormatEntry[] = [
 	{ kind: 'web-image', label: 'Browser image', extensions: ['webp', 'avif', 'bmp', 'dib', 'ico', 'cur'] },
 	// Decoded by the computer's own HEVC decoder; the viewer ships none.
 	{ kind: 'heic', label: 'HEIC', extensions: ['heic', 'heif', 'hif'] },
+	// The JPEG the camera stored; the sensor values load on request. Cameras' own
+	// `.raw` files share their name with headerless samples and stay with those.
+	{ kind: 'camera-raw', label: 'Camera raw', extensions: ['dng', 'cr2', 'cr3', 'nef', 'nrw', 'arw', 'srf', 'sr2', 'raf', 'rw2', 'rwl', 'orf', 'ori', 'pef', 'srw', '3fr', 'fff', 'iiq', 'mrw', 'erf', 'dcr', 'kdc', 'mef', 'mos'] },
 	{ kind: 'jxl', label: 'JPEG XL', extensions: ['jxl'] },
 	{ kind: 'jxr', label: 'JPEG XR', extensions: ['jxr', 'wdp', 'hdp'] },
 	// Both spellings: the boxed JP2/JPX container and the bare codestream.

@@ -37,6 +37,15 @@ async function main() {
 		// Zoomed to 4x, the same window covers a quarter as many image pixels.
 		assert.deepStrictEqual(visibleImageRect(S2, 1600, 1000, 4, 8000, 4000),
 			{ x: 2000, y: 1000, width: 400, height: 250 });
+		// Half a source pixel is visible on each side. Rounding just the
+		// width and height would miss the last row and column of detail.
+		const fractional = visibleImageRect(S2, 1024, 1024, 2, 1025, 1025);
+		assert.deepStrictEqual(fractional, { x: 512, y: 512, width: 513, height: 513 });
+		assert.deepStrictEqual(snapToBlocks(fractional, S2), { x: 0, y: 0, width: 2048, height: 2048 });
+		assert.deepStrictEqual(visibleImageRect(S2, 1024, 1024, 2, 1024, 1024),
+			{ x: 512, y: 512, width: 512, height: 512 });
+		assert.deepStrictEqual(visibleImageRect(S2, 1024, 1024, 2, 1024, 1024, 1.9999),
+			{ x: 512, y: 512, width: 512, height: 513 });
 		// Zoomed out, the rectangle is clamped to the image rather than
 		// running off it.
 		const zoomedOut = visibleImageRect(S2, 1600, 1000, 0.05, 0, 0);

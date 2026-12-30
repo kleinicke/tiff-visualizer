@@ -19,3 +19,4 @@ build() { # crate, bindings name, module name, wasm-pack arguments
 build tiff-decoder tiff_wasm tiff
 build tiff-decoder tiff_wasm codec --features heavy-codecs
 build jxl-decoder jxl_wasm jxl
+build raw-decoder raw_wasm raw

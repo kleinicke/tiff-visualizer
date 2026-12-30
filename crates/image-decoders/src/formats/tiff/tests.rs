@@ -123,6 +123,30 @@ fn deflate(data: &[u8]) -> Vec<u8> {
     encoder.finish().unwrap()
 }
 
+#[test]
+fn exact_deflate_requires_the_declared_size_and_a_complete_checksum() {
+    use crate::formats::compression::{inflate_zlib, try_inflate_exact};
+
+    let pixels = b"sample row".repeat(8192);
+    let mut compressed = deflate(&pixels);
+    let mut out = vec![0x55; pixels.len() + 1];
+    let len = pixels.len();
+    assert!(try_inflate_exact(&compressed, &mut out[..len]));
+    assert_eq!(&out[..len], pixels);
+    assert_eq!(out[len], 0x55);
+    assert!(!try_inflate_exact(&compressed, &mut out));
+    assert!(!try_inflate_exact(&compressed, &mut out[..len - 1]));
+    for cut in 1..=4 {
+        assert!(!try_inflate_exact(
+            &compressed[..compressed.len() - cut],
+            &mut out[..len]
+        ));
+    }
+    *compressed.last_mut().unwrap() ^= 1;
+    assert!(!try_inflate_exact(&compressed, &mut out[..len]));
+    assert!(inflate_zlib(&compressed, len, "test").is_err());
+}
+
 const WIDTH: usize = 19;
 const HEIGHT: usize = 11;
 const TILE: usize = 16;
@@ -221,6 +245,73 @@ fn every_integer_depth_and_layout_keeps_its_samples() {
                     "{bits} bits, variant {variant}, sample {index}"
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn packed_words_carry_across_groups_and_ignore_row_padding() {
+    // Every tail length, including rows shorter than a group. The high bit
+    // and all-ones deltas exercise sign extension and wrapping at each depth.
+    for bits in 9..=15usize {
+        let mask = (1u64 << bits) - 1;
+        for width in 1..=24usize {
+            let mut file = page(false, (width as u64, 2), 1, bits as u64);
+            file.set(259, 3, &[8]);
+            file.set(278, 4, &[2]);
+            file.set(317, 3, &[2]);
+            file.set(339, 3, &[2]);
+            let rows: Vec<Vec<u64>> = [mask, mask >> 1]
+                .iter()
+                .map(|&start| {
+                    (0..width)
+                        .map(|x| [start, mask, 1, 2, mask ^ (mask >> 1)][x % 5])
+                        .collect()
+                })
+                .collect();
+            let mut bytes = pack(&rows, bits, false);
+            let pad = (8 - width * bits % 8) % 8;
+            for row in bytes.chunks_exact_mut((width * bits).div_ceil(8)) {
+                *row.last_mut().unwrap() |= (1 << pad) - 1;
+            }
+            file.blocks.push(deflate(&bytes));
+            let result = decode_tiff_impl(&file.bytes(273, 279), true, 0).unwrap();
+            let mut expected = Vec::new();
+            for row in rows {
+                let mut sum = 0;
+                for delta in row {
+                    sum = (sum + delta) & mask;
+                    let shift = 16 - bits;
+                    let signed = ((sum as i16) << shift) >> shift;
+                    expected.extend(signed.to_le_bytes());
+                }
+            }
+            assert_eq!(result.data, expected, "{bits} bits, width {width}");
+        }
+    }
+}
+
+#[test]
+fn packed_deflate_rows_ignore_unused_bits_in_the_last_byte() {
+    for bits in [1usize, 2, 4] {
+        let group = 8 / bits;
+        for width in 1..=2 * group {
+            let mut file = page(true, (width as u64, 256), 1, bits as u64);
+            file.set(259, 3, &[8]);
+            file.set(278, 4, &[256]);
+            // Try every possible byte at both the start and end of each row.
+            let mut bytes = Vec::new();
+            let mut expected = Vec::new();
+            for byte in 0..=255u8 {
+                bytes.extend(std::iter::repeat_n(byte, width.div_ceil(group)));
+                for x in 0..width {
+                    let sample = (byte >> (8 - bits * (x % group + 1))) & ((1 << bits) - 1);
+                    expected.push(if bits == 1 { sample * 255 } else { sample });
+                }
+            }
+            file.blocks.push(deflate(&bytes));
+            let result = decode_tiff_impl(&file.bytes(273, 279), true, 0).unwrap();
+            assert_eq!(result.data, expected, "{bits} bits, width {width}");
         }
     }
 }

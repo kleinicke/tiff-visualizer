@@ -13,6 +13,240 @@ Machine caveat: M1 Pro, 16 GB, heavy swap, and background load averages of
 end-to-end times. Long single-window runs get throttled (see the practical
 notes); compare batched runs only.
 
+## Refinement at fractional viewport edges, 27 December 2026
+
+At 2× zoom, scrolling 1,025 CSS pixels into a scan with a 1,024-pixel
+viewport exposes source coordinates 512.5 through 1,024.5. The last half
+pixel needs the next detail tile. Round both outer edges away from the
+visible area and use the actual layout scale of each axis. The regression
+in `test/web/huge-fax.spec.ts` checks the painted right edge as well as
+the resolution label. The tooltip and label now use one tile count.
+
+In a 3,840 × 2,160 viewport, the A0 fax could still stay at its 1/4
+overview at 25.1–27.5% zoom. Half-resolution detail plus block alignment
+exceeded the 32 MP limit. Where the source blocks align, the fax decoder
+can average 3 × 3 source pixels instead and keep the original limit.
+A 1/8 preview has a corresponding 1/6 fallback. The ordinary levels
+retain priority. The browser test checks the averages and the return to
+1/4 detail when it fits. The picker continues to use original samples.
+
+The cache budget check uses the area of the intersecting block grid,
+including the clipped last row and column. The progress label reads the
+size of the set of overview blocks already painted. Neither operation
+needs to allocate an array of tile addresses. For an 8,192 × 8,192 image
+with 16 × 16 blocks, the budget check used to take about 25 ms and
+counting 1,024 loaded blocks across the whole overview took about 23 ms.
+Both took less than 0.01 ms in isolation in Node. These are CPU timings
+for a deliberately dense grid. Decoding and painting visible tiles still
+take time.
+
+## Packed integer TIFFs, 27 December 2026
+
+Compared with `61276797`. Grouping eight samples lets the compiler use
+constant shifts on 9–15 bit integers. For horizontal differencing, unpack
+the whole row first, then accumulate one component at a time, including
+the partial group at the end. For 24-bit values without differencing only
+the most significant byte of the widened word needs filling.
+
+Synthetic strips, 3,403 × 4,400, 128 rows per strip, including row padding.
+The mostly repeating input makes the Deflate files small. Generate byte
+`x` in row `y` as `(((x >> 5) * 36 + (y >> 4)) ^ y) & 255`. Compress each
+strip separately at level 1. The signed 12-bit case uses big-endian tags.
+The LZW control is the small `shapes_lzw_12bps.tif` fixture.
+
+All times are in ms. Node alternated two preloaded modules, timing
+`decode_tiff_fast` with the whole file in memory. The first call per file
+and the median of nine warm calls exclude extracting the samples into JS.
+The web column measures local file selection through a WebGL fence and
+the next animation frame in Chromium, median of seven warm page reloads
+with `scripts/benchmark-web.mjs`.
+The VS Code column uses four separate windows in ABBA order and the
+median of eight warm opens per build per file. The first open of each
+file in each window is excluded. It uses total time through rendering,
+since some visible events used a timer instead of an animation frame.
+
+| Input | First WASM call | Warm WASM | Web frame | VS Code total |
+| --- | ---: | ---: | ---: | ---: |
+| 10-bit raw | 136.6 → 17.4 | 122.4 → 6.8 | 217 → 121 | 350.5 → 215.5 |
+| 12-bit raw | 98.4 → 7.2 | 98.2 → 7.4 | 189 → 111 | 328 → 208 |
+| 12-bit Deflate | 110.4 → 20.2 | 110.7 → 20.0 | 202 → 95 | 276.5 → 149 |
+| Signed 12-bit raw | 116.4 → 7.7 | 116.6 → 7.6 | 225 → 161 | 412.5 → 265 |
+| 14-bit raw | 129.1 → 8.6 | 129.0 → 8.2 | 227 → 119 | 335 → 187.5 |
+| 24-bit raw | 128.8 → 9.5 | 128.2 → 9.6 | 305 → 186 | 435 → 349.5 |
+| Small 12-bit LZW | 1.2 → 0.8 | 0.27 → 0.10 | 69 → 70 | 119.5 → 124 |
+
+The 10-bit file opened first among the large files. Its first browser
+frame took 262 → 265 ms despite the much faster decode. A 2,049 × 1,024
+12-bit Deflate file with Predictor 2 took 26.5 → 13.0 ms warm in WASM.
+Original sample bytes and metadata matched across 7,680 generated cases
+and all eleven large fixtures, including RGB and signed values.
+
+## JetBrains startup, 27 December 2026
+
+A fresh editor has its own origin. JCEF fetched 27 static imports of
+`imagePreview.bundle.js` from the plugin's HTTP server on each open. The
+JetBrains build now uses one ES module. Keep splitting for the website,
+where optional code can stay off the network. The change costs about
+0–2 MiB of JS heap at first display in the samples below.
+
+Tested against `d9368ce6` with the packaged viewer resources in a JAR,
+the plugin's Java server and a standalone window using PyCharm's JBR 25
+and JCEF 144. This exercises desktop JCEF without the IDE editor chrome.
+Time from creating the Java server through the viewer's visible event
+includes browser startup and navigation. The viewer's own clock starts
+roughly 155 ms into navigation. Compare first opens separately from
+warm opens.
+
+In a four-way rotation of 144 fresh editors, the single bundle won 21 of
+30 warm pairs, with a median paired difference of 11 ms. Keeping a separate
+Java cache of common scripts and WebAssembly saved only 4 ms with the single
+bundle, measured against the original. The cache and a separate module
+preload experiment were dropped.
+
+After giving the strip worker an explicit URL, a second run compared the
+two builds in ABBA order over 96 opens. The single bundle won 29 of 42
+warm pairs with a median paired saving of 7 ms. Median times in ms for
+the 5,120² files were 422 → 394 for tiled Deflate TIFF, 383 → 376 for
+raw float TIFF, 425 → 429 for ZIP EXR, 383 → 382 for NPY and 588 → 583
+for 16-bit PNG. The small TIFF control took 329 ms with either build.
+
+## Browser file streams, 27 December 2026
+
+A collection before the first byte stalled all four BYOB readers of a
+100 MiB local file in Chrome 159 and Chromium 160. The pending promises
+alone did not keep the readers alive. A control using default readers
+completed. Keep BYOB readers reachable through the read, releasing them
+in `finally`. All 120 reads across both browsers completed with collections
+during the transfer. `test/web/file-stream-lifetime.spec.ts` holds the
+bytes back until a collection and checks release after the read.
+
+## Large uncompressed colour TIFFs, 27 December 2026
+
+A single 32,801 × 245 strip exceeds the 8 MP block limit even though a
+band of rows is easy to sample. With `df1380fa`, the four RGB and RGBA
+8/16-bit fixtures had no overview. A validated, contiguous, single-page
+raster now has bounded working bands, while the metadata still reports the
+physical strip. The browser test checks all four original channels as the
+detail level crosses 1/4, 1/2, 1:1 and back.
+
+To isolate the crop cost, use the same updated WebAssembly in both Node
+worker runs so both can open the image. Over 25 warm alternations, a
+6,300 × 32 crop of little-endian 16-bit RGB took 2.26 ms through the
+worker and 0.32 ms copying only the requested bytes. The equivalent 8-bit
+RGB crop went from 1.17 to 0.12 ms. Big-endian 16-bit samples keep their
+worker conversion. Warm overview times differed by less than 0.3 ms.
+The direct sampler avoids a worker pool startup and also accepts RGBA
+when the viewer reads the image in ranges. These are isolated timings.
+First paint still depends on the host and the requested display scale.
+
+## Planning EXR blocks from the original buffer, 27 December 2026
+
+The planner in `3d4a9f7e` copied the complete file into WebAssembly to locate
+its compressed blocks. The new planner reads the header and offset tables,
+then at most 44 bytes per chunk. For a small image (up to 256 KiB) reading
+the file once avoids many calls for tiny tiles. An incomplete table still
+uses the stored chunk order.
+
+In Node 24, alternate the old and new builds of `exr_zip_f32_plan_channels`
+on the same bytes with group 0 and an empty label. With the 46 MB
+`nl_01_depth.exr` first in a fresh instance, the module's linear memory
+after planning fell from 45.5 to 1.75 MiB. The first call took 16.07 → 5.31 ms.
+Median times over the next 20 calls were 1.36 → 0.22 ms and, on
+`z_00_depth_002.exr`, 1.29 → 0.12 ms. These measurements cover planning
+alone. File transfer, block decoding and drawing still dominate the open.
+
+The two builds returned the same plans, declined the same inputs and
+reported the same errors on 55,323 original and mutated EXRs. Run
+`node test/exr-zip-pool-test.js` and `node test/exr-channels-test.js` to
+compare decoded pixels and channel selections with the reference results.
+
+## Raw TIFF, Deflate and EXR ZIP, 27 December 2026
+
+Compare with `64fb8665`. For Deflate use the range benchmark below with
+`ITER=11`. Each result includes every strip or tile of the image, in one
+decoder. All 19 Deflate files in the local TIFF matrix matched byte for
+byte. The warm medians fell by 14–24%.
+
+| Image | First call per file, ms | Median of ten subsequent calls, ms |
+| --- | ---: | ---: |
+| 5120 × 5120 float32 depth, 64 rows per strip | 297.0 → 240.2 | 285.9 → 232.1 |
+| Same depth, floating-point predictor, 12 rows | 220.0 → 185.9 | 218.4 → 185.7 |
+| Same predictor, 256-pixel tiles | 204.6 → 167.4 | 201.7 → 166.0 |
+| 4032 × 3024 RGB8 photo, horizontal predictor, 32 rows | 65.4 → 50.7 | 65.4 → 51.1 |
+| Same photo, RGB16 with horizontal predictor | 105.7 → 85.9 | 105.2 → 84.4 |
+
+The new path inflates an exact-sized zlib stream directly into the output
+or a reusable predictor buffer. Only accept success after the end marker
+and checksum. Retain the previous decoder for other inputs, including
+gzip and last strips padded to their nominal height. In EXR ZIP, the
+predictor accumulates across the two byte planes. A 16-byte sum followed
+by toggling the high bit of the odd lanes removes the EXR bias. Write the
+interleaved result directly into the rows of the whole job.
+
+EXR ZIP reached the screen sooner in VS Code. In eight warm opens after
+one cold open, `nl_01_depth.exr` took 102.5 → 89.5 ms to decode on eight
+workers and 266.5 → 250 ms to appear. For `z_00_depth_002.exr` the times
+were 84.5 → 70 ms and 247.5 → 228.5 ms. TIFF workers can overlap decode
+with the transfer. The 256-pixel tiled depth image appeared in 232 → 215 ms,
+but the 64-row file took 246.5 → 260.5 ms despite a shorter decode.
+Repeating with the build order reversed showed the variability. The
+64-row file appeared in 253.5 → 258 ms, the tiled one in 226 → 224 ms,
+and the two EXRs in 267.5 → 283.5 ms and 253 → 241.5 ms. The raw depth
+image with 19-byte gaps between strips went from 74.5 to 32 ms of decode
+in that repeat, with nearly unchanged time to view (302 → 303 ms).
+
+For a raw, single-channel float32 TIFF the browser can display the
+original bytes directly if aligned. Getting the display range separately
+on the page still took about 50 ms for 26 MP. Reusing the worker's bounded
+WASM scan cut this to about 10 ms. With `WEB_REFERENCE` set to the older
+built checkout, run `scripts/benchmark-web.mjs` with `ITER=13` on local
+Files. Warm median time to the GPU fence for the 100 MiB depth image
+fell from 200.5 to 155.5 ms in a single strip, and 199 to 169 ms in 320
+contiguous strips. Keep the sentinel-aware scan for finite GDAL nodata.
+
+A raw file with gaps or reordered strips needs a copy. Gather consecutive
+runs into one result when the entire file is available. Preserve the file
+for metadata and navigation. During streaming, let the strip pool work
+as the bytes arrive unless the bootstrap already has a decode worker
+waiting. A byte-addressed preview still requires contiguous storage.
+
+## Fax, packed samples and LZW, 27 December 2026
+
+Keep first paint, complete viewport refinement, and decode timing separate.
+For CCITT, compare the WebAssembly modules immediately before and after
+`f6bfd8b9`. Alternate builds, check every sample outside the timed section,
+and reuse the compressed bytes. These are warm medians in Node over 24
+repetitions per build, or 12 for the large preview.
+
+| Image or operation | Earlier, ms | Updated, ms |
+| --- | ---: | ---: |
+| 3400 × 4400 scan, Group 4 | 7.30 | 5.01 |
+| Same scan encoded as Group 3 1D | 7.20 | 6.32 |
+| Same scan encoded as Group 3 2D with fill | 7.46 | 5.59 |
+| Same scan tiled as Group 4 | 9.71 | 7.94 |
+| A0 drawing, 4967 × 7022 preview | 48.83 | 24.37 |
+| A0 drawing, 1920 × 1080 region | 0.73 | 0.32 |
+| Generated 3403 × 4400, 1-bit raw | 52.13 | 1.76 |
+| Generated 3403 × 4400, 2-bit raw | 53.05 | 1.44 |
+| Generated 3403 × 4400, 4-bit raw | 58.48 | 2.69 |
+| Generated 3403 × 4400, 4-bit Deflate | 61.27 | 4.47 |
+
+The drawing could stay at preview resolution when opened directly at 26%
+zoom in a 1920 × 1080 viewport. A full-resolution request exceeded the tile
+budget. The intermediate detail levels in `b61946ec` keep that view within
+budget. Test a fresh open and a 26% → 55% → 27% sequence with
+`test/web/huge-fax.spec.ts`. Check the visible detail, its coverage and the
+original sample under the cursor. An averaged display tile can never answer a
+full-resolution sample request.
+
+For LZW, run `scripts/benchmark-tiff-ranges.mjs` as described below, comparing
+`19deebe6` with its parent. With 11 warm repetitions, all strips of a
+4032 × 3024 RGB8 photograph took 121.9 → 113.5 ms without a predictor and
+36.5 → 35.0 ms with horizontal differencing. The 5120 × 5120 float32 depth
+image with Predictor 3 took 163.7 → 150.4 ms. End-to-end changes varied with
+transfer and rendering. For parallel loads, use the number of workers and
+their cumulative busy time in the trace. One worker can process many jobs.
+
 ## TIFF horizontal differencing, 27 December 2026
 
 The WebAssembly decoder now reverses Predictor 2 for 8-bit data in 16-byte

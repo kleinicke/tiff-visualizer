@@ -39,6 +39,7 @@ const FORMAT_CASES: Case[] = [
   { file: 'test-samples/jpegfamily/tiff-lossless16-mosaic.tif', note: 'heavy codec module' },
   { file: 'test-samples/ome_3ch_z.ome.tif' },
   { file: 'test-samples/e2e/geotiff_nodata_f32.tif', note: 'GDAL no-data and NaN excluded' },
+  { file: 'test-samples/camera_raw.dng', note: 'the embedded JPEG' },
   // Other HDR/scientific rasters.
   { file: 'test-samples/exr_zip_rgba_half_id.exr' },
   { file: 'test-samples/exr_luminance_chroma_zip.exr', note: 'luminance/chroma' },

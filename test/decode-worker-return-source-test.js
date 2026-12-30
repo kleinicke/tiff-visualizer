@@ -147,6 +147,23 @@ async function main() {
 				assert.equal(response.retireWhenIdle, padding > 0, `padding ${padding}: idle retire`);
 			}
 		}
+		// A byte-addressed preview must never assume scattered strips
+		// are consecutive. Truncated and sparse blocks stay on the decoder.
+		{
+			const { nativeTiffLayout } = await import('../out/media/modules/native-tiff.js');
+			const plan = {
+				compression: 1, predictor: 1, orientation: 1, planar_configuration: 1, little_endian: true,
+				bits_per_sample: 8, sample_format: 1, channels: 1, photometric_interpretation: 1,
+				width: 4, height: 5, rows_per_strip: 2, offsets: [172, 180, 160], counts: [8, 8, 4],
+			};
+			assert.equal(nativeTiffLayout(plan, 188), null);
+			assert.equal(nativeTiffLayout(plan, 188, true).scattered, true);
+			assert.equal(nativeTiffLayout(plan, 187, true), null);
+			for (const bad of [{ counts: [8, 0, 4] }, { counts: [8, 7, 4] }, { offsets: [172, -1, 160] }]) {
+				assert.equal(nativeTiffLayout({ ...plan, ...bad }, 188, true), null);
+			}
+		}
+
 		// A valid TIFF may begin its raster between native word boundaries.
 		// Include a noncanonical NaN payload, negative zero and a short tail.
 		for (const bits of [16, 32]) {
@@ -199,6 +216,27 @@ async function main() {
 					assert.deepEqual(Buffer.from(response.sourceBuffer), original);
 					assert.deepEqual(Buffer.from(response.result.data.buffer), expected);
 					assert.equal(response.result.rasters[0].buffer, response.result.data.buffer);
+
+					// Move the last strip before the other two. Preserve the
+					// original endian order and leave an odd gap after it.
+					const reordered = Buffer.alloc(original.length + 3, 0xbb);
+					original.copy(reordered, 0, 0, offset);
+					original.copy(reordered, offset, offset + 16 * size);
+					const first = offset + 4 * size + 3;
+					original.copy(reordered, first, offset, offset + 16 * size);
+					[first, first + 8 * size, offset].forEach((value, i) => {
+						if (bigEndian) reordered.writeUInt32BE(value, 136 + i * 4);
+						else reordered.writeUInt32LE(value, 136 + i * 4);
+					});
+					const input = Uint8Array.from(reordered).buffer;
+					const gathered = await request(worker, {
+						id: id++, format: 'tiff', buffer: input, options: { preferParallelTiff: true, returnSource: true },
+					}, [input]);
+					assert.ok(gathered.ok, gathered.error);
+					assert.match(gathered.result.decodedWith, /native TIFF strips/);
+					assert.deepEqual(Buffer.from(gathered.sourceBuffer), reordered);
+					assert.deepEqual(Buffer.from(gathered.result.data.buffer), expected);
+					assert.equal(gathered.result.rasters[0].buffer, gathered.result.data.buffer);
 				}
 			}
 		}
@@ -224,6 +262,7 @@ async function main() {
 				assert.ok(Buffer.from(response.sourceBuffer).equals(original), file + ': source changed');
 				const { decodedWith, decodeTimings, ...result } = response.result;
 				if (tiled && preferParallelTiff) assert.match(decodedWith, /native TIFF tiles/);
+				if (file.endsWith('-gaps') && preferParallelTiff) assert.match(decodedWith, /native TIFF strips/);
 				assert.equal(result.data.buffer === response.sourceBuffer, direct && preferParallelTiff, file + ': storage');
 				return result;
 			};
@@ -231,7 +270,7 @@ async function main() {
 			const reference = await decode(false);
 			assert.deepEqual(native, reference, file);
 			if (tiled) assert.deepEqual(Buffer.from(native.data.buffer), Buffer.from(reference.data.buffer), file);
-			if (direct || tiled) {
+			if (direct || tiled || file.endsWith('-gaps')) {
 				const ranged = await decode(true, ['tiff-int', 'tiff-uint16', 'tiff-float', 'tiff-float-gray']);
 				let min = Infinity, max = -Infinity;
 				for (const v of native.data) {
@@ -260,7 +299,7 @@ async function main() {
 			const again = await request(worker, { id: id++, format: 'npy', buffer: new ArrayBuffer(0), options: { numpyDataset: true, sourceCacheKey: key } });
 			assert.equal(again.ok, retained, `${name}: a request without bytes ${retained ? 'reuses' : 'cannot reuse'} the dataset`);
 		}
-		console.log(`Decode worker returns intact sources for ${cases.length} TIFF and HDR fixtures. TIFF view, tile and fallback checks match Rust. NumPy datasets stay only while navigable.`);
+		console.log(`Decode worker returns intact sources for ${cases.length} TIFF and HDR fixtures. TIFF view, strip, tile and fallback checks match Rust. NumPy datasets stay only while navigable.`);
 	} finally {
 		await worker.terminate();
 	}
