@@ -28,7 +28,7 @@ import { SettingsManager, webviewStateMatchesVersions, withWebviewStateVersions 
 import type { ImageSettings } from './modules/settings-manager.js';
 import type { CanvasBands, DeferredRenderOptions } from './modules/types.js';
 import { tiffFormatTypeFor, tiffTypeMax, tiffNeedsFloatCarrier } from './modules/tiff-format-utils.js';
-import { scheduleDetailAfterGesture, groupStripColumns, scenePageDirectory, imagePages, isPyramidal, levelForDisplayWidth, levelLabel, levelsForPage, pageOwningIfd } from './modules/tiff-pages.js';
+import { scheduleDetailAfterGesture, groupStripColumns, scenePageDirectory, imagePages, isPyramidal, levelForDisplaySize, levelLabel, levelsForPage, pageOwningIfd } from './modules/tiff-pages.js';
 import { planRegionForView, snapToBlocks, visibleImageRect } from './modules/viewport-tiles.js';
 import { FULL_RESOLUTION_PIXEL_BUDGET } from './modules/tiff-pages.js';
 import type { Rect } from './modules/viewport-tiles.js';
@@ -7855,10 +7855,11 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		const levels = levelsForPage(directory, page);
 		const base = directory.find((entry: TiffPageEntry) => entry.index === provider.pageIndex);
 		const elementRect = scene.element.getBoundingClientRect();
-		const target = levelForDisplayWidth(directory, page, elementRect.width * (window.devicePixelRatio || 1));
+		const density = window.devicePixelRatio || 1;
+		const target = levelForDisplaySize(levels, elementRect.width * density, elementRect.height * density);
 		if (!base || !target) { return; }
 		const streamingBase = provider.isProgressiveRemoteBase && target.index === base.index;
-		if (target.width <= base.width && !streamingBase) {
+		if (target.reduction >= base.reduction && !streamingBase) {
 			// Retained detail is the bridge across a gesture, not a permanent
 			// patchwork. Once the overview is the chosen level, converge to it.
 			_pyramidPatchRegion = null;
@@ -7889,7 +7890,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		// If a HiDPI view exceeds the cache, use the next finest affordable
 		// detail level. Keep resident tiles until their replacement has painted.
 		const wanted = streamingBase ? target : levels.find(level =>
-			level.width <= target.width && level.width > base.width && scene.canRetain(level, atLevel(level)));
+			level.reduction >= target.reduction && level.reduction < base.reduction && scene.canRetain(level, atLevel(level)));
 		if (!wanted) { return; }
 		const visibleInLevel = atLevel(wanted);
 		const patchRect = snapToBlocks(visibleInLevel, {

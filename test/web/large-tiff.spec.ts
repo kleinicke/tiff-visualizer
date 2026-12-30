@@ -339,6 +339,28 @@ test('one raw RGBA strip over 8 MP keeps its detail and four original samples', 
   }
 });
 
+test('a single-column TIFF resolves detail along its long axis', async ({ page }) => {
+  const { bytes, height, sample } = wideTiff(8, false, true, 1, 33209);
+  await page.goto('/');
+  await page.locator('#web-file-input').setInputFiles({ name: 'column.tif', mimeType: 'image/tiff', buffer: bytes });
+  await expect(page.locator('[data-resolution="preview"]')).toBeVisible();
+  // Every overview is one pixel wide. Only the height distinguishes these levels.
+  for (const [scale, label] of [[0.2, '1/4'], [0.26, '1/2'], [1, '1:1']] as const) {
+    await page.evaluate(value => window.postMessage({ type: 'setScale', scale: value }, '*'), scale);
+    await expect(page.locator('[data-resolution="detail"]')).toHaveText(label);
+    await expect(page.locator('.nav-overlay')).not.toHaveClass(/dataset-overlay--loading/);
+    await expect(page.locator('[data-resolution="preview"]')).toHaveCount(0);
+  }
+  const rows = await page.locator('canvas.pyramid-tile').evaluateAll((tiles, h) =>
+    tiles.map(el => {
+      const tile = el as HTMLCanvasElement;
+      const y = Math.round(parseFloat(tile.style.top) * h / 100);
+      return { y, red: tile.getContext('2d')!.getImageData(0, 0, 1, 1).data[0] };
+    }), height);
+  expect(rows.length).toBeGreaterThan(0);
+  for (const { y, red } of rows) expect(red).toBe(sample(0, y));
+});
+
 test('recovers a failed detail canvas without a second gesture', async ({ page }) => {
   const { wideTiff } = require('../lib/wide-tiff.js');
   const { bytes } = wideTiff(8);
