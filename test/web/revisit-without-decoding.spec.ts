@@ -68,6 +68,29 @@ for (const file of [...PLAIN, ...WITH_PLANES]) {
   });
 }
 
+test('a generated TIFF overview comes back without decoding and can still load exact detail', async ({ page }) => {
+  await recordDecoders(page);
+  const problems = collectProblems(page);
+  const { wideTiff } = require('../lib/wide-tiff.js');
+  const { bytes, sample } = wideTiff(16, true, false);
+  await page.goto('/');
+  await page.locator('#web-file-input').setInputFiles({ name: 'wide.tif', mimeType: 'image/tiff', buffer: bytes });
+  await expect(page.locator('[data-resolution="preview"]')).toHaveText('1/16');
+  await visitOther(page);
+  expect(await goBack(page)).toEqual(['decoded-cache']);
+  await page.evaluate(() => window.postMessage({ type: 'setScale', scale: 1 }, '*'));
+  await expect(page.locator('[data-resolution="detail"]')).toHaveText('1:1');
+  await expect(page.locator('[data-resolution="preview"]')).toHaveCount(0);
+  await expect(page.locator('.nav-overlay')).not.toHaveClass(/dataset-overlay--loading/);
+  const box = (await page.locator('.pyramid-scene').boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2 + 5, box.y + box.height / 2 + 7);
+  await expect.poll(async () => {
+    const match = (await page.locator('#web-status-size').innerText()).match(/(\d+)x(\d+)\s+(\S+)/);
+    return !!match && match[3] === String(sample(Number(match[1]), Number(match[2])));
+  }).toBe(true);
+  expect(problems).toEqual([]);
+});
+
 for (const file of WITH_PLANES) {
   test(`${path.basename(file)} still steps through its planes after coming back`, async ({ page }) => {
     await recordDecoders(page);

@@ -122,7 +122,7 @@ import { PatientSidesOverlay, sameSides, type PatientSides } from './modules/pat
 import { ColorBarOverlay, colorBarModel, withColorBar, type ColorBarModel } from './modules/color-bar.js';
 import type { LayerExportFormat } from './modules/layer-document-writers.js';
 import { LayeredPreviewProcessor } from './modules/layered-preview-processor.js';
-import { offerPrefetch, offerPushedSource, setPushedSourceChannel, startPrefetch } from './modules/pushed-source.js';
+import { dropPrefetch, offerPrefetch, offerPushedSource, setPushedSourceChannel, startPrefetch } from './modules/pushed-source.js';
 import type { LayeredDocumentFormat } from './modules/layered-document.js';
 import { extensionOf, isTiffPath, isVolumeFormat, layeredFormatOf, opensUnwrapped, POINT_CLOUD_FORMATS, resolveFormat, undecodableImageMessage, unwrappedPath } from './modules/format-registry.js';
 import type { GzipSources } from './modules/gzip-source.js';
@@ -177,6 +177,8 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	let rangedNpyUri = settingsManager.settings.rangedNpy ? settingsManager.settings.src : undefined;
 	/** Byte size of the file being loaded, when the host told us; lets the error view name an empty file. */
 	let loadingSourceBytes: number | undefined = settingsManager.settings.sourceSize;
+	let currentRevision = settingsManager.settings.sourceRevision;
+	let reusablePreview: string | undefined;
 	const navigationKeys = new NavigationKeys(() => settingsManager.settings.navigationShortcuts, () => {
 		if (navigationView) {
 			navigationModel = { ...navigationModel, hints: navKeyHints(navControls) };
@@ -4965,10 +4967,12 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 					}
 					_pendingZoomState = message.zoomState || liveZoom;
 				}
-				if (message.source) { offerPushedSource(message.uri, message.source.token, message.source.size, message.source.mtime, !!message.rangedNpy); }
+				if (message.source) { offerPushedSource(message.uri, message.source.token, message.source.size, message.sourceRevision ?? message.source.mtime, !!message.rangedNpy); }
 				switchToNewImage(message.uri, message.resourceUri, {
 					formatHint: message.formatHint,
 					initialDisplay: message.initialDisplay,
+					revision: message.sourceRevision ?? message.sourceETag,
+					previewToken: message.source?.previewToken,
 				});
 				break;
 
@@ -5204,7 +5208,11 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 				break;
 
 			case 'prefetchSource':
-				offerPrefetch(message.uri, message.token, message.size, message.mtime);
+				if (navigation.hasPreviousSource(message.uri, message.revision)) {
+					dropPrefetch();
+					break;
+				}
+				offerPrefetch(message.uri, message.token, message.size, message.revision ?? message.mtime);
 				// Already idle: the current image finished before the offer arrived.
 				if (!_imageTransitionActive && document.body.classList.contains('ready')) { scheduleAfterVisiblePaint(startPrefetch); }
 				break;
@@ -8307,13 +8315,13 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	/** Whether the image on screen is the plane its file opens on. */
 	let showsFirstPlane = true;
 
-	function decodedCacheKey(resourceUri: string, formatHint?: string, pageIndex = 0, frameIndex = 0, netcdf = netcdfSelection): string {
+	function decodedCacheKey(resourceUri: string, formatHint?: string, pageIndex = 0, frameIndex = 0, netcdf = netcdfSelection, previewToken?: string): string {
 		const kind = resolveFormat(resourceUri, formatHint)?.kind;
 		// Separate picks can have identical file names. A blob URL identifies
 		// one browser selection and remains stable for its tab's lifetime.
 		const src = settingsManager.settings.src;
-		const key = /^(?:blob|zarr-folder):/.test(src || '') ? src! : resourceUri;
-		return kind === 'tiff' ? `${key}#tiff-page=${pageIndex}`
+		const key = /^(?:blob|zarr-folder):/.test(src || '') ? src! : JSON.stringify([resourceUri, currentRevision]);
+		return kind === 'tiff' ? `${key}#tiff-page=${pageIndex}#preview=${previewToken ?? ''}`
 			: kind === 'dicom' ? `${key}#dicom-frame=${frameIndex}`
 			: kind === 'netcdf' ? `${key}#netcdf=${JSON.stringify([netcdf.variableName, netcdf.indices, settingsManager.settings.netcdfNorthUp !== false])}`
 			: rawFiles.of(resourceUri) ? `${key}#raw=${JSON.stringify(rawFiles.of(resourceUri))}` : key;
@@ -8325,9 +8333,11 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		const kind = resolveFormat(resourceUri, formatHint)?.kind;
 		if (kind && FIRST_PLANE_KINDS.has(kind) && !showsFirstPlane) return null;
 		const snapshot = activeProcessor()?.captureDecoded?.();
+		const uri = settingsManager.settings.src;
 		return snapshot ? {
-			cacheKey: decodedCacheKey(resourceUri, formatHint, tiffProcessor.pageIndex, Number(dicomProcessor.metadata.frameIndex || 0),
-				kind === 'netcdf' ? shownNetCdfSelection() : undefined),
+			source: uri && currentRevision ? { uri, revision: currentRevision } : undefined,
+			cacheKey: decodedCacheKey(resourceUri, formatHint, tiffProcessor.sourcePageIndex, Number(dicomProcessor.metadata.frameIndex || 0),
+				kind === 'netcdf' ? shownNetCdfSelection() : undefined, tiffProcessor.previewToken),
 			label: currentLoadFormat, snapshot, formatInfo: currentFormatInfo ? { ...currentFormatInfo } : null,
 		} : null;
 	}
@@ -8344,7 +8354,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	}
 
 	function tryRestoreDecodedImageFromCache(resourceUri: string, formatHint?: string, pageIndex = 0, frameIndex = 0): boolean {
-		const cache = navigation.restore(decodedCacheKey(resourceUri, formatHint, pageIndex, frameIndex));
+		const cache = navigation.restore(decodedCacheKey(resourceUri, formatHint, pageIndex, frameIndex, netcdfSelection, reusablePreview));
 		if (!cache) return false;
 		currentLoadFormat = cache.label;
 		currentLoadDecodeInfo = { engine: 'decoded-cache', durationMs: 0 };
@@ -8375,7 +8385,7 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	/**
 	 * Switch to a new image in the collection (legacy - for fallback)
 	 */
-	function switchToNewImage(uri: string, resourceUri: string, options: { initialDisplay?: ImageSettings, formatHint?: string, rawLayout?: { layout: RawLayout, size: number }, pageIndex?: number, frameIndex?: number, netcdfOptions?: Record<string, any>, planeOptions?: Record<string, any>, planeChange?: boolean, seriesStep?: boolean } = {}) {
+	function switchToNewImage(uri: string, resourceUri: string, options: { initialDisplay?: ImageSettings, revision?: string, previewToken?: string, formatHint?: string, rawLayout?: { layout: RawLayout, size: number }, pageIndex?: number, frameIndex?: number, netcdfOptions?: Record<string, any>, planeOptions?: Record<string, any>, planeChange?: boolean, seriesStep?: boolean } = {}) {
 		const planeChange = !!options.planeChange;
 		filmPlayback.stop();
 		// Two local files can have the same displayed filename and different
@@ -8412,6 +8422,10 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 		} else if (!planeChange) { rawLayoutPanel?.close(); }
 
 		// Apply the incoming display policy only after capturing the outgoing image.
+		if (!planeChange && !options.netcdfOptions) {
+			currentRevision = options.revision;
+			reusablePreview = options.previewToken;
+		}
 		if (options.initialDisplay) { settingsManager.updateSettings(options.initialDisplay); }
 		settingsManager.settings.resourceUri = resourceUri;
 		settingsManager.settings.src = uri;

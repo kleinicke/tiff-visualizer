@@ -79,7 +79,7 @@ async function slowReceiver(directory) {
 }
 
 async function rawFilePreview(directory) {
-	const { startRawPreview, readRawRegion } = loadSourcePush();
+	const { startRawPreview, readRawRegion, fileRevision, localSourceStat, matchesRevision } = loadSourcePush();
 	const width = 8321, height = 15625, first = 256;
 	const resource = { scheme: 'file', fsPath: path.join(directory, 'raw.tif') };
 	const size = first + width * height * 4;
@@ -149,7 +149,13 @@ async function rawFilePreview(directory) {
 	for (const invalid of [{ x: -1 }, { y: height }, { width: 2.5 }, { height: NaN }, { width, height }]) {
 		assert.equal(await readRawRegion(resource, layout, { ...rect, ...invalid }), undefined);
 	}
+	const revision = fileRevision(await localSourceStat(resource));
+	assert.equal(matchesRevision(layout, revision), true, 'unchanged preview can be restored');
+	for (const key of ['size', 'dev', 'ino', 'ctimeMs', 'mtimeMs']) {
+		assert.equal(matchesRevision({ ...layout, [key]: layout[key] + 1 }, revision), false, key);
+	}
 	fs.utimesSync(resource.fsPath, 1000, 1000);
+	assert.equal(matchesRevision(await localSourceStat(resource), revision), false, 'no cached preview of a modified file');
 	assert.equal(await readRawRegion(resource, layout, rect), undefined, 'no details from a modified file');
 
 	// Many one-row strips starting on a two-byte boundary. Keep physical
@@ -445,6 +451,13 @@ async function main() {
 			// Whole-file transfers can resume after the first pieces have
 			// arrived. A changed suffix must not finish the old image.
 			const mtime = fs.statSync(file).mtimeMs;
+			const stale = recordingWebview();
+			const { fileRevision } = loadSourcePush();
+			const old = fileRevision({ ...fs.statSync(file), ino: 0 });
+			await pushSource(stale, resource, 'old', bytes.length, 8 * 1024 * 1024, () => true, old);
+			assert.equal(stale.messages.length, 1);
+			assert.match(stale.messages[0].error, /changed/);
+			assert.equal(stale.messages[0].bytes, undefined);
 			const resumed = recordingWebview();
 			await pushSource(resumed, resource, 'resume', bytes.length, 8 * 1024 * 1024, () => true, mtime - 2000);
 			assert.equal(resumed.messages.length, 1);

@@ -465,6 +465,17 @@ function testContainerStateBelongsToTheCollectionEntry() {
 		assert.equal(preview.getCurrentImage().toString(), second.toString());
 		assert.equal(messages.at(-1).collection.totalImages, 2);
 		assert.equal(messages.at(-1).formatHint, 'png', 'a switch carries the format its content was recognised as');
+		preview._resource = first;
+		const refreshed = [];
+		preview.render = () => refreshed.push('page');
+		preview.switchToImageAtIndex = index => refreshed.push(index);
+		preview.onResourceChange();
+		assert.deepEqual(refreshed, [], 'an edit to the background file cannot steal the current selection');
+		preview._currentImageIndex = 0;
+		preview.onResourceChange();
+		assert.deepEqual(refreshed, [0], 'editing the visible file keeps the collection open');
+		preview._currentImageIndex = 1;
+		delete preview.switchToImageAtIndex;
 		preview.registerDicomFrames(5);
 		assert.equal(preview.datasetManifest.series[0].planes.length, 5);
 		assert.equal(preview.datasetManifest.series[0].planes[0].resourceUri, second.toString());
@@ -494,6 +505,62 @@ function testContainerStateBelongsToTheCollectionEntry() {
 	} finally { Module._load = originalLoad; }
 }
 
+async function testRetainedCollection() {
+	const { URI } = require('vscode-uri');
+	const { ImagePreview } = require('../out/collection-test/src/imagePreview/imagePreview.js');
+	const preview = Object.create(ImagePreview.prototype);
+	const first = URI.file('/images/first.png');
+	const second = URI.file('/images/second.png');
+	preview._resource = first;
+	preview._imageCollection = [first, second];
+	preview._currentImageIndex = 0;
+	preview._switchGeneration = 0;
+	preview._webviewEditor = { active: true, webview: { asWebviewUri: uri => uri } };
+	preview._preloadedImageData = new Map();
+	preview._collectionDatasets = new Map();
+	preview._binarySizeStatusBarEntry = { show(_owner, size) { shown = size; } };
+	preview.offerPrefetch = () => {};
+	const files = new Map([[first, { size: 33, mtime: 1 }], [second, { size: 77, mtime: 2, localRevision: 'v1' }]]);
+	let shown, probes = 0;
+	preview._manager = {
+		getResourceFormatHint() {},
+		statResource: async uri => files.get(uri),
+		identifyResource: async uri => { probes++; return { stat: files.get(uri) }; },
+	};
+	const switches = [];
+	preview.postViewerMessage = message => {
+		if (message.type === 'switchToImage') { switches.push(message.resourceUri); }
+		return Promise.resolve(true);
+	};
+	const settle = () => new Promise(resolve => setImmediate(resolve));
+	preview.switchToImageAtIndex(1);
+	await settle();
+	assert.equal(shown, 77, 'the status bar follows a small file even without a source push');
+	await preview.refreshCollection();
+	await settle();
+	assert.equal(probes, 1, 'refocusing a retained image only checks its revision');
+	assert.deepEqual(switches, [second.toString()]);
+	files.get(second).localRevision = 'v2';
+	await preview.refreshCollection();
+	await settle();
+	assert.equal(switches.length, 2, 'same size and time, new local file');
+	await preview.refreshCollection(true);
+	await settle();
+	assert.equal(switches.length, 3, 'a new page still needs the selected entry');
+
+	let finish;
+	preview._manager.statResource = () => new Promise(resolve => { finish = resolve; });
+	const check = preview.refreshCollection();
+	preview.switchToImageAtIndex(0);
+	finish(undefined);
+	await check;
+	await settle();
+	assert.equal(switches.length, 4, 'a stale check cannot reopen the outgoing image');
+	assert.equal(shown, 33);
+	assert.equal(switches.at(-1), first.toString());
+	console.log('✅ retained collection viewers validate the active file without resetting it');
+}
+
 async function testRawPreviewHandoff() {
 	// A large desktop TIFF's host preview starts with the webview, not when the
 	// page asks: render() pushes the page's source at once, and the page inbox
@@ -510,6 +577,7 @@ async function testRawPreviewHandoff() {
 	const preview = Object.create(ImagePreview.prototype);
 	preview._webviewEditor = { webview: {} };
 	preview._pushableSources = new Map();
+	preview._rawFiles = new Map();
 	preview._sourcePushGeneration = 0;
 	preview.previewState = 1;
 	preview.updateStatusBar = () => {};
@@ -519,10 +587,11 @@ async function testRawPreviewHandoff() {
 		preview.registerPushableSource(token, { fsPath: 'large.tif' }, 520000001, 'raw-preview');
 		return token;
 	};
+	const disk = { mtimeMs: 123.5, size: 512 * 1024 * 1024 + 4096, dev: 1, ino: 2, ctimeMs: 124.42 };
 	source.startRawPreview = () => {
 		const job = { cancelled: false, cancel() { this.cancelled = true; } };
 		job.result = new Promise(resolve => { job.finish = () => resolve({
-			layout: { mtimeMs: 123.5 }, head: new Uint8Array(16), data: Uint8Array.of(7, 42), min: 7, max: 42,
+			layout: { ...disk }, head: new Uint8Array(16), data: Uint8Array.of(7, 42), min: 7, max: 42,
 		}); });
 		jobs.push(job);
 		return job;
@@ -614,15 +683,16 @@ async function testRawPreviewHandoff() {
 		prefix.set([73, 73, 42, 0, 8, 0, 0, 0, 2]);
 		prefix.set([0, 1, 4, 0, 1, 0, 0, 0, 0, 64], 10);
 		prefix.set([1, 1, 4, 0, 1, 0, 0, 0, 0, 32], 22);
-		const stat = { size: 512 * 1024 * 1024 + 4096, mtime: 123 };
+		const stat = { size: disk.size, mtime: 123, localRevision: source.fileRevision(disk) };
 		preview._manager = {
 			identifyResource: async () => ({ stat, prefix }),
 			getResourceFormatHint: () => undefined,
 		};
 		const large = URI.file('/images/large.tif');
-		const { source: offered } = await preview.sourceOffer(large);
+		const { source: offered, revision } = await preview.sourceOffer(large);
+		assert.equal(offered.previewToken, undefined);
 		assert.equal(offered.size, stat.size);
-		assert.equal(preview._pushableSources.get(offered.token).mtime, stat.mtime);
+		assert.equal(preview._pushableSources.get(offered.token).version, stat.localRevision);
 		assert.equal(await preview.pushableStat(large, source.PREFETCH_MAX_BYTES), undefined);
 		assert.equal(jobs.length, 3, 'a collection offer alone starts no worker');
 		const request = { token: offered.token, offset: 0 };
@@ -631,26 +701,51 @@ async function testRawPreviewHandoff() {
 		jobs.at(-1).finish();
 		await delivered;
 		assert.deepEqual(messages.at(-1).rawPreview.pixels, Uint8Array.of(7, 42));
-		assert.equal(preview._rawFile.token, offered.token);
-		assert.equal(preview._rawFile.resource, large, 'detail requests use the switched file');
+		assert.equal(preview._rawFiles.get(offered.token).resource, large, 'detail requests use the switched file');
 		assert.equal(pushes.length, 3, 'a switched preview replaces the whole-source push');
 		await preview.onSourceRequest(request);
 		assert.deepEqual(pushes.at(-1), request, 'an ordinary read of the same file still receives every byte');
 
+		const again = await preview.sourceOffer(large);
+		assert.equal(again.source.previewToken, offered.token, 'the same file can restore its preview and still zoom');
+		assert.equal(again.revision, revision);
+		assert.notEqual(again.source.token, offered.token, 'fallback can request fresh bytes');
+		stat.localRevision = source.fileRevision({ ...disk, ino: 3 });
+		assert.equal((await preview.sourceOffer(large)).source.previewToken, undefined, 'replacement with the same timestamp');
+
 		stat.mtime = 9999;
+		stat.localRevision = source.fileRevision({ ...disk, mtimeMs: 9999 });
 		const replacement = await preview.sourceOffer(large);
+		assert.notEqual(replacement.revision, revision);
+		assert.equal(replacement.source.previewToken, undefined);
 		const newer = { token: replacement.source.token, offset: 0 };
 		const refused = preview.onSourceRequest({ ...newer, allowPreview: true });
 		jobs.at(-1).finish();
 		await refused;
 		assert.deepEqual(pushes.at(-1), newer, 'mismatched preview falls back to the revision-checked source');
-		assert.notEqual(preview._rawFile.token, newer.token);
+		assert.equal(preview._rawFiles.has(newer.token), false);
 
 		prefix[31] = 16;
 		const smaller = await preview.sourceOffer(URI.file('/images/wide.tif'));
 		await preview.onSourceRequest({ token: smaller.source.token, offset: 0, allowPreview: true });
 		assert.deepEqual(pushes.at(-1), { token: smaller.source.token, offset: 0 });
 		assert.equal(jobs.length, 5, 'a TIFF that fits at full resolution needs no preview worker');
+		prefix[31] = 32;
+		stat.mtime = 123;
+		stat.localRevision = source.fileRevision(disk);
+		const openPreview = async file => {
+			const { source: next } = await preview.sourceOffer(file);
+			const done = preview.onSourceRequest({ token: next.token, offset: 0, allowPreview: true });
+			jobs.at(-1).finish();
+			await done;
+			return next.token;
+		};
+		const b = await openPreview(URI.file('/images/b.tif'));
+		const a = await openPreview(large);
+		assert.deepEqual([...preview._rawFiles.keys()], [b, a], 'a newer preview replaces the old token for the same file');
+		assert.equal((await preview.sourceOffer(large)).source.previewToken, a);
+		const c = await openPreview(URI.file('/images/c.tif'));
+		assert.deepEqual([...preview._rawFiles.keys()], [a, c], 'keep just the active file and its predecessor');
 		console.log('✅ desktop TIFF previews start with the webview, are pushed once and discarded on replacement');
 	} finally {
 		preview.cancelRawPreview();
@@ -663,6 +758,7 @@ async function main() {
 	console.log('🧪 Running collection-switch render regression tests...\n');
 	testMessageFlowReplaysOnSameFormatTypeSwitch();
 	testContainerStateBelongsToTheCollectionEntry();
+	await testRetainedCollection();
 	await testRawPreviewHandoff();
 	testDeferredRenderUsesSafeCanvasContextHelper();
 	testSwitchKeepsOutgoingFrameUntilReplacementIsReady();

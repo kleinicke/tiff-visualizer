@@ -3,7 +3,8 @@ import { isNpyStack } from '../media/modules/npy-header.js';
 import { registerZarrFiles, releaseZarrFiles, ResourceFiles } from '../media/modules/zarr-files.js';
 import { readZarrDocuments } from '../media/modules/zarr-folder.js';
 import { droppedFolder, pickedFolder, zarrDatasets } from './zarr-folder.js';
-import { readRememberedLayouts, type RememberedLayout } from '../shared/raw-layout.js';
+import { readRememberedLayouts, rememberLayout, type RememberedLayout } from '../shared/raw-layout.js';
+import { openIdeSession } from './ide-session.js';
 import { isFolderImage, isImageFileName, POINT_CLOUD_FORMATS, resolveFormat } from '../media/modules/format-registry.js';
 import { nextNanColor } from '../media/modules/nan-color.js';
 import { COLORMAPS, DISPLAY_COLORMAPS } from '../media/modules/colormap-choices.js';
@@ -107,56 +108,13 @@ const STORAGE_KEEP_PLANE_RANGE = 'scientific-image-visualizer.keep-plane-range';
 const STORAGE_NETCDF_NORTH_UP = 'scientific-image-visualizer.netcdf-north-up';
 const STORAGE_RAW_LAYOUTS = 'scientific-image-visualizer.raw-layouts';
 const STORAGE_URL_HISTORY = 'scientific-image-visualizer.url-history';
-/** Beside the formats' settings in a JetBrains session. */
-const RAW_LAYOUTS_KEY = 'raw-layouts';
-const KEEP_PLANE_RANGE_KEY = 'keep-plane-range';
 const POINT_CLOUD_URL = 'https://3d.f-kleinicke.de/';
 const POINT_CLOUD_ORIGIN = new URL(POINT_CLOUD_URL).origin;
 /** Files whose first bytes the page wants beside them, to read the rest plane by plane. */
 const HEADER_FIRST = /\.(?:nii|npy|nrrd|mha|mrcs?|ccp4|safetensors|pth?|mat)$/i;
 const SUPPORTED_FORMATS_TOOLTIP = 'TIFF/OME-TIFF, EXR, PFM, Sintel DPT, NPY/NPZ, NIfTI, NRRD, MetaImage (.mha), MRC, safetensors, PyTorch (.pt), MATLAB (.mat), PNG, JPEG, WebP, AVIF, HEIC (needs an HEVC decoder on the computer), camera raw (DNG, CR2, CR3, NEF, ARW, RAF and others), HDR, JPEG XL, JPEG XR, JPEG 2000, SGI RGB, TGA, BMP, ICO, PPM/PGM/PBM/PAM, FITS, DICOM, NetCDF, CZI, ND2, LIF, SDT, ORA, KRA, PSD/PSB, XCF, and Affinity Photo';
-// The JetBrains host injects its session state into the page: each editor runs
-// on its own loopback origin, so localStorage would start empty every time.
-const ideInitialState: { document?: any; formats?: Record<string, ViewerSettings> } | null =
-  embeddedIde ? ((window as any).__scientificIdeState || {}) : null;
-const formatSettings = new Map<string, ViewerSettings>(
-  Object.entries(ideInitialState?.formats || {}).filter(([, value]) => value && typeof value === 'object'),
-);
-const ideSaveTimers = new Map<'document' | 'formats', number>();
-
-/** Saves to the JetBrains session (debounced); the website keeps its own storage. */
-function saveIdeState(target: 'document' | 'formats'): void {
-  if (!embeddedIde) return;
-  window.clearTimeout(ideSaveTimers.get(target));
-  ideSaveTimers.set(target, window.setTimeout(() => flushIdeState(target), 250));
-}
-
-function flushIdeState(target: 'document' | 'formats', keepalive = false): void {
-  ideSaveTimers.delete(target);
-  let body: string;
-  if (target === 'document') {
-    body = JSON.stringify(state || {});
-  } else {
-    // Settings are per format; the file-specific source fields are not.
-    const formats: Record<string, ViewerSettings> = {};
-    for (const [format, settings] of formatSettings) {
-      if (!format) continue;
-      const { resourceUri: _resourceUri, src: _src, ...shared } = settings;
-      formats[format] = shared;
-    }
-    body = JSON.stringify(formats);
-  }
-  void fetch(`../state/${target}`, { method: 'PUT', body, keepalive }).catch(() => undefined);
-}
-
-if (embeddedIde) {
-  window.addEventListener('pagehide', () => {
-    for (const target of [...ideSaveTimers.keys()]) {
-      window.clearTimeout(ideSaveTimers.get(target));
-      flushIdeState(target, true);
-    }
-  });
-}
+const ide = __JETBRAINS_BUILD__ ? openIdeSession() : undefined;
+const formatSettings = new Map<string, ViewerSettings>();
 let files: BrowserFileEntry[] = [];
 let urlHistory = normalizeUrlHistory(readJson(STORAGE_URL_HISTORY));
 const urlHistoryCursor = new UrlHistoryCursor(urlHistory);
@@ -164,12 +122,12 @@ let fileIndex = 0;
 let showingOverview = true;
 let currentFormat = '';
 let copiedPosition: any = null;
-let state: any = (ideInitialState ? ideInitialState.document : comparePane ? null : readJson(STORAGE_STATE)) || {};
+let state: any = (embeddedIde ? ide?.document : comparePane ? null : readJson(STORAGE_STATE)) || {};
 /** The image chosen with "Select for compare", kept until its tab closes. */
 let compareBase: BrowserFileEntry | null = null;
-let showScaleBar = true;
-let showColorBar = false;
-let showPatientSides = true;
+let showScaleBar = ide?.local.shared?.showScaleBar ?? true;
+let showColorBar = ide?.local.shared?.showColorBar ?? false;
+let showPatientSides = ide?.local.shared?.showPatientSides ?? true;
 let currentSettings = baseSettings();
 let pendingImportKind: 'imagej' | 'sidecar' = 'sidecar';
 let dragDepth = 0;
@@ -215,40 +173,47 @@ function baseSettings(): ViewerSettings {
 function readScrollToZoom(): boolean {
   // On the website and in JetBrains plain scrolling zooms until the user turns
   // it off under More; VS Code keeps its own default (off).
+  if (embeddedIde) return ide?.local.shared?.scrollToZoom !== false;
   try { return localStorage.getItem(STORAGE_SCROLL_TO_ZOOM) !== 'false'; } catch { return true; }
 }
 
 /** The extension's `tiffVisualizer.netcdfNorthUp` preference, on unless turned off here. */
 function readNetcdfNorthUp(): boolean {
   // JetBrains editors keep it with the NetCDF display settings of the IDE session.
-  if (embeddedIde) return formatSettings.get('netcdf')?.netcdfNorthUp !== false;
+  if (embeddedIde) return ide?.local.shared?.netcdfNorthUp !== false;
   try { return localStorage.getItem(STORAGE_NETCDF_NORTH_UP) !== 'false'; } catch { return true; }
 }
 
 /** The extension's `tiffVisualizer.keepPlaneRange` preference, off unless turned on here. */
 function readKeepPlaneRange(): boolean {
   // JetBrains editors keep it with the settings of the IDE session.
-  if (embeddedIde) return formatSettings.get(KEEP_PLANE_RANGE_KEY)?.keepPlaneRange === true;
+  if (embeddedIde) return ide?.local.shared?.keepPlaneRange === true;
   try { return localStorage.getItem(STORAGE_KEEP_PLANE_RANGE) === 'true'; } catch { return false; }
 }
 
 /** How files without a header were described before. */
 function readRawLayouts(): RememberedLayout[] {
   // JetBrains editors keep it with the settings of the IDE session.
-  return readRememberedLayouts(embeddedIde ? formatSettings.get(RAW_LAYOUTS_KEY)?.rawLayouts : readJson(STORAGE_RAW_LAYOUTS));
+  return readRememberedLayouts(embeddedIde ? ide?.local.rawLayouts : readJson(STORAGE_RAW_LAYOUTS));
 }
 
 function saveRawLayouts(layouts: RememberedLayout[]): void {
-  if (embeddedIde) {
-    formatSettings.set(RAW_LAYOUTS_KEY, { ...baseSettings(), rawLayouts: layouts });
-    saveIdeState('formats');
-  } else {
-    try { localStorage.setItem(STORAGE_RAW_LAYOUTS, JSON.stringify(layouts)); } catch { /* storage unavailable */ }
+  // Only the first answer is new. Another editor may have described a different file.
+  const layout = layouts[0];
+  if (!layout) return;
+  if (embeddedIde) ide?.remember(layout);
+  else {
+    const next = rememberLayout(readRawLayouts(), layout, layout.size);
+    try { localStorage.setItem(STORAGE_RAW_LAYOUTS, JSON.stringify(next)); } catch { /* storage unavailable */ }
   }
 }
 
 function defaultsForFormat(format: string): ViewerSettings {
   return { ...baseSettings(), ...defaultDisplaySettings(format) };
+}
+
+function settingsForFormat(format: string): ViewerSettings {
+  return formatSettings.get(format) ?? { ...defaultsForFormat(format), ...ide?.local.display?.[format] };
 }
 
 function readJson(key: string): any {
@@ -502,8 +467,8 @@ function nameShownSource(): void {
 // changed preference so its reply cannot reload the previous file.
 function sendCurrentSettings(reason: string, update: Partial<ViewerSettings> = currentSettings): void {
   nameShownSource();
+  ide?.display(currentFormat, settingsForFormat(currentFormat), currentSettings);
   formatSettings.set(currentFormat, structuredClone(currentSettings));
-  saveIdeState('formats');
   sendToViewer({ type: 'updateSettings', settings: update, reason });
   syncStatusBar();
 }
@@ -619,6 +584,8 @@ function openControlPopover(kind: ControlPopoverKind): void {
       event.preventDefault();
       const colormap = String(new FormData(event.currentTarget as HTMLFormElement).get('colormap') || 'none');
       currentSettings.displayColormap = colormap;
+      ide?.display(currentFormat, settingsForFormat(currentFormat), currentSettings);
+      formatSettings.set(currentFormat, structuredClone(currentSettings));
       sendToViewer({ type: 'setDisplayColormap', colormap });
       closeControlPopover(true);
     };
@@ -792,7 +759,7 @@ function showOverview(): void {
 function nativeDisplaySettings(hint?: string) {
   if (!hint || !['png', 'jpg', 'webp', 'avif', 'heic', 'bmp', 'ico'].includes(hint)) return undefined;
   const { normalization, gamma, brightness, rgbAs24BitGrayscale, scale24BitFactor, normalizedFloatMode, displayColormap } =
-    formatSettings.get(hint) || defaultsForFormat(hint);
+    settingsForFormat(hint);
   return { normalization, gamma, brightness, rgbAs24BitGrayscale, scale24BitFactor, normalizedFloatMode,
     displayColormap: displayColormap ?? 'none' };
 }
@@ -824,7 +791,7 @@ function switchTo(index: number, preserveDataset = false, resetView = false): vo
     rangedNpy: isNpyStack(entry.sourceHeader, entry.size || 0),
     sourceSize: entry.remoteProbe?.size ?? entry.size ?? undefined,
     rawLayouts: readRawLayouts(),
-    npyStats: /\.npy$/i.test(entry.name) ? numpyRangeModes(format => formatSettings.get(format) || defaultsForFormat(format)) : undefined,
+    npyStats: /\.npy$/i.test(entry.name) ? numpyRangeModes(settingsForFormat) : undefined,
     initialDisplay: nativeDisplaySettings(entry.formatHint),
     zoomState: resetView ? { scale: 'fit', x: 0, y: 0 } : undefined,
     loadStartTime: Date.now(),
@@ -1509,7 +1476,7 @@ function handleFormatInfo(message: Extract<ViewerToHostMessage, { type: 'formatI
       appendLoadingLog(openedLine);
     }
   }
-  currentSettings = structuredClone(formatSettings.get(format) || defaultsForFormat(format));
+  currentSettings = structuredClone(settingsForFormat(format));
   nameShownSource();
   if (message.value?.isInitialLoad) {
     sendToViewer({
@@ -1552,16 +1519,19 @@ function executeCommand(command: string): void {
   }
   if (command === 'tiffVisualizer.toggleScaleBar') {
     showScaleBar = !showScaleBar;
+    ide?.share({ showScaleBar });
     currentSettings.showScaleBar = showScaleBar;
     for (const settings of formatSettings.values()) { settings.showScaleBar = showScaleBar; }
     sendToViewer({ type: 'toggleScaleBar', shown: showScaleBar });
   } else if (command === 'tiffVisualizer.toggleColorBar') {
     showColorBar = !showColorBar;
+    ide?.share({ showColorBar });
     currentSettings.showColorBar = showColorBar;
     for (const settings of formatSettings.values()) { settings.showColorBar = showColorBar; }
     sendToViewer({ type: 'toggleColorBar', shown: showColorBar });
   } else if (command === 'tiffVisualizer.toggleOrientationLetters') {
     showPatientSides = !showPatientSides;
+    ide?.share({ showPatientSides });
     currentSettings.showPatientSides = showPatientSides;
     for (const settings of formatSettings.values()) { settings.showPatientSides = showPatientSides; }
     sendToViewer({ type: 'toggleOrientationLetters', shown: showPatientSides });
@@ -1599,21 +1569,23 @@ function executeCommand(command: string): void {
     openControlPopover('decodeColormap');
   } else if (command === 'tiffVisualizer.toggleScrollToZoom') {
     const enabled = !readScrollToZoom();
-    try { localStorage.setItem(STORAGE_SCROLL_TO_ZOOM, String(enabled)); } catch { /* storage unavailable */ }
+    if (embeddedIde) ide?.share({ scrollToZoom: enabled });
+    else try { localStorage.setItem(STORAGE_SCROLL_TO_ZOOM, String(enabled)); } catch { /* storage unavailable */ }
     currentSettings.scrollToZoom = enabled;
     for (const settings of formatSettings.values()) settings.scrollToZoom = enabled;
     sendCurrentSettings('browser-scroll-to-zoom', { scrollToZoom: enabled });
     showToast(enabled ? 'Scroll to zoom on: the wheel zooms and dragging pans.' : 'Scroll to zoom off: hold Ctrl (⌥ on Mac) to zoom with the wheel.');
   } else if (command === 'tiffVisualizer.toggleNetcdfNorthUp') {
     const enabled = !currentSettings.netcdfNorthUp;
-    try { localStorage.setItem(STORAGE_NETCDF_NORTH_UP, String(enabled)); } catch { /* storage unavailable */ }
+    if (embeddedIde) ide?.share({ netcdfNorthUp: enabled });
+    else try { localStorage.setItem(STORAGE_NETCDF_NORTH_UP, String(enabled)); } catch { /* storage unavailable */ }
     currentSettings.netcdfNorthUp = enabled;
     for (const settings of formatSettings.values()) settings.netcdfNorthUp = enabled;
     sendCurrentSettings('browser-netcdf-north-up', { netcdfNorthUp: enabled });
     showToast(enabled ? 'NetCDF maps are shown with north at the top.' : 'NetCDF maps are shown in their stored row order.');
   } else if (command === 'tiffVisualizer.toggleKeepPlaneRange') {
     const enabled = !currentSettings.keepPlaneRange;
-    if (embeddedIde) formatSettings.set(KEEP_PLANE_RANGE_KEY, { ...baseSettings() });
+    if (embeddedIde) ide?.share({ keepPlaneRange: enabled });
     else try { localStorage.setItem(STORAGE_KEEP_PLANE_RANGE, String(enabled)); } catch { /* storage unavailable */ }
     currentSettings.keepPlaneRange = enabled;
     for (const settings of formatSettings.values()) settings.keepPlaneRange = enabled;
@@ -1621,6 +1593,7 @@ function executeCommand(command: string): void {
     showToast(enabled ? 'Brightness stays the same from plane to plane. "Fit this plane" in the range menu sets a new range.' : 'Every plane gets its own brightness range.');
   } else if (command === 'tiffVisualizer.resetAllSettings') {
     if (!window.confirm('Reset all display settings to defaults? This clears the normalization, gamma and brightness kept for every image format.')) return;
+    ide?.resetDisplay();
     formatSettings.clear();
     currentSettings = defaultsForFormat(currentFormat);
     sendCurrentSettings('browser-reset-all');
@@ -1860,7 +1833,7 @@ function handleViewerMessage(message: ViewerToHostMessage): void {
   },
   setState(nextState: any) {
     state = nextState || {};
-    if (embeddedIde) saveIdeState('document');
+    if (embeddedIde) ide?.saveDocument(state);
     else if (comparePane) { /* the main page owns the saved view state */ }
     else try { localStorage.setItem(STORAGE_STATE, JSON.stringify(state)); } catch { /* storage unavailable */ }
     return state;

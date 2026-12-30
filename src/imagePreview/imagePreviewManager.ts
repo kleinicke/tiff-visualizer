@@ -16,7 +16,7 @@ import { AppStateManager } from './appStateManager';
 import { ImagePreview } from './imagePreview';
 import type { IImagePreview, IImagePreviewManager, IViewerCommandTarget, IViewerRegistry, ResourceProbe } from './types';
 import { getOutputChannel } from '../extension';
-import { readLocalPrefix } from './source-push';
+import { fileRevision, localSourceStat, readLocalPrefix } from './source-push';
 import { dptLayout } from '../../media/modules/sintel-depth';
 import { contentFormatMismatch } from '../util/contentFormat';
 import { IMAGE_HEADER_PROBE_BYTES } from '../util/imageFormatSniffer';
@@ -126,6 +126,15 @@ export class ImagePreviewManager implements vscode.CustomReadonlyEditorProvider,
 		this._resourceFormatHints.set(uri.toString(), formatHint);
 	}
 
+	/** A retained tab only needs the revision to check whether its file changed. */
+	public async statResource(uri: vscode.Uri): Promise<NonNullable<ResourceProbe['stat']>> {
+		const local = await localSourceStat(uri);
+		return local ? {
+			type: vscode.FileType.File, size: local.size, mtime: local.mtimeMs, ctime: local.ctimeMs,
+			localRevision: fileRevision(local),
+		} : await vscode.workspace.fs.stat(uri);
+	}
+
 	/**
 	 * Look at the first bytes of a local file and, when they are another format
 	 * than its name says, set its format hint. A hint a command gave stays.
@@ -136,7 +145,7 @@ export class ImagePreviewManager implements vscode.CustomReadonlyEditorProvider,
 		const probe: ResourceProbe = {};
 		let mismatch: ReturnType<typeof contentFormatMismatch> = null;
 		try {
-			const stat = await vscode.workspace.fs.stat(uri);
+			const stat = await this.statResource(uri);
 			// The only folders that open are Zarr ones, also in a restored window.
 			if (stat.type & vscode.FileType.Directory) {
 				if (!hasCommandHint()) { this._resourceFormatHints.set(key, 'zarr'); }

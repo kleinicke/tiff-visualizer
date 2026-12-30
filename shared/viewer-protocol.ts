@@ -48,6 +48,7 @@ export type HostToViewerMessage = AutomationRequest | MessageMap<{
     /** Browser File handles are structured-cloned. The URL remains the cache key. */
     file?: File;
     sourceSize?: number;
+    sourceRevision?: string;
     sourceETag?: string;
     sourceHeader?: Uint8Array;
     rangedNpy?: boolean;
@@ -57,9 +58,9 @@ export type HostToViewerMessage = AutomationRequest | MessageMap<{
     /** Known before decoding when the header determines the display format. */
     initialDisplay?: Pick<ImageSettings, 'normalization' | 'gamma' | 'brightness' | 'rgbAs24BitGrayscale' | 'scale24BitFactor' | 'normalizedFloatMode' | 'displayColormap'>;
     /** The host pushes this local file by token. Ranged TIFFs accept only `sourceRangeRequest`. */
-    source?: { token: string; size: number; mtime: number } };
+    source?: { token: string; size: number; mtime: number; previewToken?: string } };
   /** The collection's next image, pushed on request once the current one has loaded. */
-  prefetchSource: { uri: string; token: string; size: number; mtime: number };
+  prefetchSource: { uri: string; token: string; size: number; mtime: number; revision?: string };
   switchToDatasetPlane: { uri: string; resourceUri: string; formatHint?: string; seriesIndex?: number; coordinates?: Record<string, number>; pageIndex?: number; frameIndex?: number };
   toggleHistogram: Empty; toggleMetadata: Empty; toggleScaleBar: { shown?: boolean }; toggleColorBar: { shown: boolean }; toggleOrientationLetters: { shown: boolean }; toggleChannels: Empty; toggleCells: Empty; toggleMeasure: Empty;
   cellSource: { requestId: number; spec?: unknown; error?: string; cancelled?: boolean };

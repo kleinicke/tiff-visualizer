@@ -17,11 +17,19 @@ final class ViewerSessionState {
         }
     };
     private static String formats;
+    private static long revision;
 
-    static synchronized String document(String key) { return DOCUMENTS.get(key); }
     static synchronized void document(String key, String json) { DOCUMENTS.put(key, json); }
-    static synchronized String formats() { return formats; }
-    static synchronized void formats(String json) { formats = json; }
+    record Update(boolean saved, long revision, String current) {}
+
+    /** A stale editor must reapply its changes to the current session first. */
+    static synchronized Update update(String expected, String json) {
+        if (expected != null && !expected.equals("\"" + revision + "\"")) {
+            return new Update(false, revision, formats == null ? "{}" : formats);
+        }
+        formats = json;
+        return new Update(true, ++revision, formats);
+    }
 
     /** Accepts only a bounded JSON object; the content is the viewer's own and never interpreted here. */
     static boolean acceptable(String json) {
@@ -29,15 +37,15 @@ final class ViewerSessionState {
         return trimmed.length() <= MAX_BYTES && trimmed.startsWith("{") && trimmed.endsWith("}");
     }
 
-    /** The initial state as an inline script, with `<` escaped so the JSON cannot close the tag. */
-    static String script(String key) {
-        String document = document(key);
-        String formats = formats();
+    /** Snapshot and revision travel together. Embed data without evaluating it as JavaScript. */
+    static synchronized String script(String key) {
+        String document = DOCUMENTS.get(key);
         String json = "{\"document\":" + (document == null ? "null" : document)
-            + ",\"formats\":" + (formats == null ? "null" : formats) + "}";
-        return "<script>window.__scientificIdeState=" + json.replace("<", "\\u003c") + ";</script>";
+            + ",\"formats\":" + (formats == null ? "{}" : formats) + ",\"revision\":" + revision + "}";
+        return "<script type=\"application/json\" id=\"scientific-ide-state\">"
+            + json.replace("<", "\\u003c") + "</script>";
     }
 
-    static synchronized void clear() { DOCUMENTS.clear(); formats = null; }
+    static synchronized void clear() { DOCUMENTS.clear(); formats = null; revision++; }
     private ViewerSessionState() { }
 }

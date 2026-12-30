@@ -27,7 +27,7 @@ import { DATASET_PROBE_BYTES, DATASET_RANGE_MIN_BYTES, DICOM_PROBE_BYTES, DICOM_
 import { offeredRanges, type AutoRange } from '../../media/modules/auto-ranges';
 import { isRawVolume, opensUnwrapped, processorModulesFor, resolveFormat, unwrappedPath, volumeFormatOf, type DecoderKind } from '../../media/modules/format-registry';
 import { VIEWER_INBOX_GLOBAL, VIEWER_INBOX_SCRIPT } from '../../shared/viewer-inbox';
-import { canPushSource, readLocalEnd, readLocalPrefix, sameSourceTime, withLocalFile, PREFETCH_MAX_BYTES, PUSHED_SOURCE_MIN_BYTES, pushSource, pushSourceRange, startRawPreview, readRawRegion, type RawLayout } from './source-push';
+import { canPushSource, readLocalEnd, readLocalPrefix, matchesRevision, withLocalFile, PREFETCH_MAX_BYTES, PUSHED_SOURCE_MIN_BYTES, pushSource, pushSourceRange, startRawPreview, readRawRegion, type RawLayout } from './source-push';
 import { decodeWithSystem, hasSystemImageDecoder } from './system-image-decoder';
 import { fetchRemoteRange } from './remoteRange';
 
@@ -74,6 +74,10 @@ function canUseNativeFirstPaint(settings: ImageSettings, surfaceMode: 'editor' |
 
 /** TIFFs at least this large are streamed so decoding can start before the read ends. */
 const STREAMED_TIFF_MIN_BYTES = 8 * 1024 * 1024;
+function sourceRevision(stat: ResourceProbe['stat']): string | undefined {
+	return stat?.localRevision ?? (stat && `${stat.size}|${stat.mtime}|${stat.ctime}`);
+}
+
 type SourceStart = 'immediate' | 'raw-preview' | 'on-request' | 'ranges-only';
 let modulePreloadMapLoad: Promise<Record<string, string[]>> | undefined;
 
@@ -150,14 +154,18 @@ export class ImagePreview extends MediaPreview {
 	private _openTimestamp: number = 0;
 	private _latestRenderToken?: string;
 	/** The sources the page may still request (its first image, recent switches), by token. */
-	private readonly _pushableSources = new Map<string, { resource: vscode.Uri; size: number; start: SourceStart; mtime?: number }>();
+	private readonly _pushableSources = new Map<string, { resource: vscode.Uri; size: number; start: SourceStart; version?: number | string }>();
 	private _sourcePushGeneration = 0;
 	/** The byte-range push in progress (a PSD's layer section); a newer request or page stops it. */
 	private _rangePushGeneration = 0;
 	private _rangePush: { token: string; id: number } = { token: '', id: NaN };
 	private _rawPreview: ReturnType<typeof startRawPreview> = null;
-	private _rawFile?: { token: string; resource: vscode.Uri; layout: RawLayout };
+	// Like the decoded cache in the page, keep only the current and previous
+	// layouts. No open descriptors or source rasters stay in the host.
+	private readonly _rawFiles = new Map<string, { resource: vscode.Uri; layout: RawLayout }>();
 	private _switchGeneration = 0;
+	private _lastSwitch?: { generation: number; revision?: string };
+	private _pageInitialized = false;
 	/** +1 or -1: the next image in this direction is prefetched. */
 	private _switchDirection = 1;
 	private _lastPrefetchKey = '';
@@ -249,14 +257,23 @@ export class ImagePreview extends MediaPreview {
 				return;
 			}
 			if (message?.type === 'rawRegionRequest') {
-				const file = this._rawFile;
 				const { id, token } = message;
-				if (file && file.token === token && Number.isSafeInteger(id)) {
-					void readRawRegion(file.resource, file.layout, message).catch(() => undefined).then(bytes => {
-						if (this._rawFile === file) { void this.postViewerMessage({ type: 'rawRegion', token, id, bytes }); }
-					});
+				if (!Number.isSafeInteger(id) || typeof token !== 'string') { return; }
+				const file = this._rawFiles.get(token);
+				if (!file) {
+					void this.postViewerMessage({ type: 'rawRegion', token, id });
+					return;
 				}
+				void readRawRegion(file.resource, file.layout, message).catch(() => undefined).then(bytes => {
+					void this.postViewerMessage({ type: 'rawRegion', token, id, bytes: this._rawFiles.get(token) === file ? bytes : undefined });
+				});
 				return;
+			}
+			if (message?.type === 'get-initial-data') {
+				// A new page starts from the original URI. An ordinary refocus
+				// retains the page, including its zoom, planes and decoded tiles.
+				if (this._pageInitialized) { void this.refreshCollection(true); }
+				this._pageInitialized = true;
 			}
 			this._messageRouter.handle(message);
 		}));
@@ -282,13 +299,7 @@ export class ImagePreview extends MediaPreview {
 			// Restore histogram state and image collection when webview becomes active
 			if (webviewEditor.active && webviewEditor.visible) {
 				this.sendHistogramState();
-				// If the collection has multiple images and we weren't on the first one,
-				// the webview reloaded image 1 — re-navigate to the correct image.
-				if (this._currentImageIndex > 0 && this._imageCollection.length > 1) {
-					this.switchToImageAtIndex(this._currentImageIndex);
-				} else {
-					this.updateImageCollectionOverlay();
-				}
+				void this.refreshCollection();
 			}
 		}));
 
@@ -392,20 +403,24 @@ export class ImagePreview extends MediaPreview {
 			loaded: false
 		});
 
-		// Initialize the preview
-		this.render();
+		void this.render();
+	}
 
-		// Update binary size and ensure proper state initialization
-		this.updateBinarySize().then(() => {
-			this.updateState();
-			this.updateStatusBar();
-		});
+	protected override onResourceChange(): void {
+		// The panel watches the file that opened it. While browsing another
+		// entry, replacing that file must leave the visible image alone.
+		if (this._imageCollection[this._currentImageIndex]?.toString() !== this.resource.toString()) { return; }
+		if (this._imageCollection.length > 1) {
+			this.switchToImageAtIndex(this._currentImageIndex);
+		} else {
+			super.onResourceChange();
+		}
 	}
 
 	public override dispose(): void {
 		this._rangePushGeneration++;
 		this.cancelRawPreview();
-		this._rawFile = undefined;
+		this._rawFiles.clear();
 		if (this.previewState === PreviewState.Active) {
 			this._sizeStatusBarEntry.hide(this);
 			this._zoomStatusBarEntry.hide(this);
@@ -1173,6 +1188,21 @@ export class ImagePreview extends MediaPreview {
 		}
 	}
 
+	/** The watcher covers the original document. Check the other entries
+	 * when the user returns, without reopening an unchanged, retained view. */
+	private async refreshCollection(reloaded = false): Promise<void> {
+		this.updateImageCollectionOverlay();
+		const entry = this._imageCollection[this._currentImageIndex];
+		const last = this._lastSwitch;
+		if (!entry || entry.toString() === this.resource.toString() || last?.generation !== this._switchGeneration) { return; }
+		if (!reloaded && last.revision) {
+			const stat = await this._manager.statResource(entry).catch(() => undefined);
+			if (last.revision === sourceRevision(stat) || last.generation !== this._switchGeneration
+				|| this.previewState === PreviewState.Disposed) { return; }
+		}
+		this.switchToImageAtIndex(this._currentImageIndex);
+	}
+
 	private switchToImageAtIndex(index: number): void {
 		if (index < 0 || index >= this._imageCollection.length) {
 			return;
@@ -1184,10 +1214,12 @@ export class ImagePreview extends MediaPreview {
 		const cachedData = this._preloadedImageData.get(cacheKey);
 		const loadStartTime = Date.now();
 		const generation = ++this._switchGeneration;
-		void this.sourceOffer(newResource).then(({ source, rangedNpy }) => {
+		void this.sourceOffer(newResource).then(({ source, rangedNpy, revision, binarySize }) => {
 			// A later switch has already been sent.
-			if (generation !== this._switchGeneration) { return; }
-			this.postSwitchToImage(newResource, cachedData?.webviewUri, loadStartTime, source, rangedNpy);
+			if (generation !== this._switchGeneration || this.previewState === PreviewState.Disposed) { return; }
+			this._lastSwitch = { generation, revision };
+			this.setBinarySize(binarySize);
+			this.postSwitchToImage(newResource, cachedData?.webviewUri, loadStartTime, source, rangedNpy, revision);
 			this.offerPrefetch(generation);
 		});
 	}
@@ -1209,11 +1241,11 @@ export class ImagePreview extends MediaPreview {
 		void this.pushableStat(resource, PREFETCH_MAX_BYTES).then(stat => {
 			if (!stat || stat.rangedNpy || generation !== this._switchGeneration) { return; }
 			// The viewer already holds (or is fetching) this exact file.
-			const key = `${resource.toString()}|${stat.size}|${stat.mtime}`;
+			const key = `${resource.toString()}|${stat.size}|${stat.revision ?? stat.mtime}`;
 			if (key === this._lastPrefetchKey) { return; }
 			this._lastPrefetchKey = key;
 			const token = getNonce();
-			this.registerPushableSource(token, resource, stat.size, 'immediate', stat.mtime);
+			this.registerPushableSource(token, resource, stat.size, 'immediate', stat.revision ?? stat.mtime);
 			this.postViewerMessage({ type: 'prefetchSource', uri, token, ...stat });
 		});
 	}
@@ -1223,7 +1255,7 @@ export class ImagePreview extends MediaPreview {
 			|| this._webviewEditor.webview.asWebviewUri(resource).toString();
 	}
 
-	private postSwitchToImage(newResource: vscode.Uri, webviewUri: string | undefined, loadStartTime: number, source: { token: string; size: number; mtime: number } | undefined, rangedNpy?: boolean): void {
+	private postSwitchToImage(newResource: vscode.Uri, webviewUri: string | undefined, loadStartTime: number, source: { token: string; size: number; mtime: number; previewToken?: string } | undefined, rangedNpy?: boolean, revision?: string): void {
 		// Dataset navigation belongs to the outgoing entry, not the collection.
 		this._datasetManifest = undefined;
 		this._datasetCurrentResource = undefined;
@@ -1241,7 +1273,7 @@ export class ImagePreview extends MediaPreview {
 				totalImages: this._imageCollection.length,
 				show: this._imageCollection.length > 1
 			},
-			source, rangedNpy,
+			source, rangedNpy, sourceRevision: revision,
 			rawLayouts: this._manager.rawLayouts,
 		});
 
@@ -1392,6 +1424,9 @@ export class ImagePreview extends MediaPreview {
 		this._initialProbe = undefined;
 		const { stat, prefix } = initial ?? await this._manager.identifyResource(this.resource);
 		const sourceSize = stat?.size;
+		if (nonce === this._latestRenderToken && this._imageCollection[this._currentImageIndex] === this.resource) {
+			this.setBinarySize(sourceSize);
+		}
 		const formatHint = this._manager.getResourceFormatHint(this.resource);
 		const kind = resolveFormat(this.resource.path, formatHint)?.kind;
 		// A hint names the content, which decides over the name throughout the startup.
@@ -1461,6 +1496,7 @@ export class ImagePreview extends MediaPreview {
 		const extendedSettings = {
 			...settings,
 			sourceSize,
+			sourceRevision: sourceRevision(stat),
 			resourceUri: this.resource.toString(),
 			src: uri.toString(),
 			remoteTiffUrl,
@@ -1572,7 +1608,7 @@ export class ImagePreview extends MediaPreview {
 				if (sourceStart === 'ranges-only') {
 					extendedSettings.rangedNpy = true;
 					if (isTiff) {
-						this.registerPushableSource(nonce, this.resource, size, 'ranges-only', stat.mtime);
+						this.registerPushableSource(nonce, this.resource, size, 'ranges-only', stat.localRevision ?? stat.mtime);
 						extendedSettings.tiffRangeToken = nonce;
 					}
 					warmSourceRead = false;
@@ -1586,7 +1622,7 @@ export class ImagePreview extends MediaPreview {
 		// requests the source as the viewer starts after the native preview.
 		const deferPng = warmPng && nativeFirstPaint;
 		if (pushedSourceBytes > 0) {
-			this.registerPushableSource(nonce, this.resource, pushedSourceBytes, deferPng ? 'on-request' : sourceStart, stat?.mtime);
+			this.registerPushableSource(nonce, this.resource, pushedSourceBytes, deferPng ? 'on-request' : sourceStart, stat?.localRevision ?? stat?.mtime);
 		}
 		// The page requests the PNG itself. Other pushes start in render().
 		const hostPushes = pushedSourceBytes > 0 && !deferPng;
@@ -2068,7 +2104,7 @@ export class ImagePreview extends MediaPreview {
 			this._sourcePushGeneration++;
 			this._rangePushGeneration++;
 			this.cancelRawPreview();
-			this._rawFile = undefined;
+			this._rawFiles.clear();
 			this._lastPrefetchKey = '';
 			this.updateStatusBar();
 			// Push the page's source while it boots; its inbox keeps the chunks
@@ -2108,17 +2144,24 @@ export class ImagePreview extends MediaPreview {
 				this._rawPreview = job;
 				const result = await job?.result;
 				if (!current()) { return; }
-				if (result && sameSourceTime(result.layout.mtimeMs, source.mtime)) {
+				if (result && matchesRevision(result.layout, source.version)) {
 					const { layout, data, head, min, max } = result;
-					this._rawFile = { token, resource: source.resource, layout };
+					// Keep the current and previous image, as ImageNavigation does.
+					// Reopening one file must supersede its older crop token.
+					for (const [previous, file] of this._rawFiles) {
+						if (file.resource.fsPath === source.resource.fsPath) { this._rawFiles.delete(previous); }
+					}
+					this._rawFiles.set(token, { resource: source.resource, layout });
+					if (this._rawFiles.size > 2) { this._rawFiles.delete(this._rawFiles.keys().next().value!); }
 					const posted = await this.postViewerMessage({ type: 'sourceChunk', token, offset,
 						rawPreview: { head, pixels: new Uint8Array(data.buffer), min, max } });
 					if (posted) { return; }
+					this._rawFiles.delete(token);
 				}
 			} catch { /* Optional host preview. Continue with the normal source. */ }
 			finally { if (current()) { this._rawPreview = null; } }
 		}
-		if (current()) { void pushSource(this._webviewEditor.webview, source.resource, token, source.size, offset, current, source.mtime); }
+		if (current()) { void pushSource(this._webviewEditor.webview, source.resource, token, source.size, offset, current, source.version); }
 	}
 
 	/**
@@ -2151,7 +2194,7 @@ export class ImagePreview extends MediaPreview {
 		const generation = ++this._rangePushGeneration;
 		this._rangePush = { token, id };
 		const current = () => generation === this._rangePushGeneration && this.previewState !== PreviewState.Disposed;
-		void pushSourceRange(webview, source.resource, source.size, token, id, offset, length, current, source.mtime);
+		void pushSourceRange(webview, source.resource, source.size, token, id, offset, length, current, source.version);
 	}
 
 	/** Reads a range of an image that is open here; the page cannot send the host anywhere else. */
@@ -2170,8 +2213,8 @@ export class ImagePreview extends MediaPreview {
 		}
 	}
 
-	private registerPushableSource(token: string, resource: vscode.Uri, size: number, start: SourceStart = 'immediate', mtime?: number): void {
-		this._pushableSources.set(token, { resource, size, start, mtime });
+	private registerPushableSource(token: string, resource: vscode.Uri, size: number, start: SourceStart = 'immediate', version?: number | string): void {
+		this._pushableSources.set(token, { resource, size, start, version });
 		// The page's first image, the latest switch and prefetch are all it can still ask for.
 		for (const oldest of this._pushableSources.keys()) {
 			if (this._pushableSources.size <= 4) { break; }
@@ -2226,24 +2269,39 @@ export class ImagePreview extends MediaPreview {
 
 	/** Offers local collection images for a whole push or, for TIFF stacks, page reads. */
 	private async sourceOffer(resource: vscode.Uri) {
-		const stat = await this.pushableStat(resource);
-		if (!stat || (stat.rangedNpy && resolveFormat(resource.path, this._manager.getResourceFormatHint(resource))?.kind !== 'tiff')) {
-			return { source: undefined, rangedNpy: stat?.rangedNpy };
+		const generation = this._switchGeneration;
+		const probe = await this._manager.identifyResource(resource);
+		const binarySize = probe.stat?.size;
+		const revision = sourceRevision(probe.stat);
+		const stat = await this.pushableStat(resource, Infinity, probe);
+		if (generation !== this._switchGeneration || !stat
+			|| (stat.rangedNpy && resolveFormat(resource.path, this._manager.getResourceFormatHint(resource))?.kind !== 'tiff')) {
+			return { source: undefined, rangedNpy: stat?.rangedNpy, revision, binarySize };
 		}
 		const token = getNonce();
-		this.registerPushableSource(token, resource, stat.size, stat.start, stat.mtime);
-		return { source: { token, size: stat.size, mtime: stat.mtime }, rangedNpy: stat.rangedNpy };
+		this.registerPushableSource(token, resource, stat.size, stat.start, stat.revision ?? stat.mtime);
+		let previewToken: string | undefined;
+		if (stat.start === 'raw-preview' && stat.revision) {
+			for (const [previous, file] of this._rawFiles) {
+				if (file.resource.toString() !== resource.toString() || !matchesRevision(file.layout, stat.revision)) { continue; }
+				this._rawFiles.delete(previous);
+				this._rawFiles.set(previous, file);
+				previewToken = previous;
+				break;
+			}
+		}
+		return { source: { token, size: stat.size, mtime: stat.mtime, previewToken }, rangedNpy: stat.rangedNpy, revision, binarySize };
 	}
 
 	/** Size and mtime of a local, whole-read file worth pushing (1 MB to `maxBytes`). */
-	private async pushableStat(resource: vscode.Uri, maxBytes = Infinity) {
-		const { stat, prefix } = await this._manager.identifyResource(resource);
+	private async pushableStat(resource: vscode.Uri, maxBytes = Infinity, probe?: ResourceProbe) {
+		const { stat, prefix } = probe ?? await this._manager.identifyResource(resource);
 		if (!stat || !canPushSource(resource) || !this.sourceIsReadWhole(resource)) { return undefined; }
 		try {
 			const { size, mtime } = stat;
 			if (size < PUSHED_SOURCE_MIN_BYTES || size > maxBytes) { return undefined; }
 			const start = await this.localSourceStart(resource, size, prefix);
-			return { size, mtime, start, rangedNpy: start === 'ranges-only' };
+			return { size, mtime, revision: stat.localRevision, start, rangedNpy: start === 'ranges-only' };
 		} catch {
 			return undefined;
 		}

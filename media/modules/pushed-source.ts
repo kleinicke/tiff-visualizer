@@ -8,7 +8,7 @@
  *
  * The host also offers the collection's next image (`prefetchSource`). Its
  * bytes are requested once the current image has loaded and kept until the
- * viewer switches: to that file, unchanged since (same size and mtime), the
+ * viewer switches: to that file, unchanged since (same size and version), the
  * switch reads nothing; anything else drops them.
  */
 
@@ -16,7 +16,7 @@ import { releaseBuffer } from './release-buffer.js';
 import { createTiffStream } from './tiff-stream-prefix.js';
 
 type HostChannel = { postMessage: (message: unknown) => unknown };
-type Offer = { uri: string; token: string; size: number; mtime: number };
+type Offer = { uri: string; token: string; size: number; version: number | string };
 
 /** Chunks of a request that stop arriving are asked for again, from the first missing byte. */
 const STALL_MS = 5000;
@@ -35,9 +35,9 @@ export function setPushedSourceChannel(host: HostChannel): void {
 	channel = host;
 }
 
-/** The host will push `uri` (`size` bytes, modified at `mtime`) on a request carrying `token`. */
-export function offerPushedSource(uri: string, token: string, size: number, mtime = 0, rangesOnly = false): void {
-	rangeOffer = { uri, token, size, mtime, rangesOnly };
+/** The host will push `uri` (`size` bytes, revision `version`) on a request carrying `token`. */
+export function offerPushedSource(uri: string, token: string, size: number, version: number | string = 0, rangesOnly = false): void {
+	rangeOffer = { uri, token, size, version, rangesOnly };
 	cancelActive?.();
 	claimed?.cancel?.();
 	claimed = null;
@@ -45,24 +45,24 @@ export function offerPushedSource(uri: string, token: string, size: number, mtim
 	if (rangesOnly) { dropPrefetch(); return; }
 	// A switch can beat the scheduled prefetch. Use its fresh host token
 	// unless a transfer is already in flight or complete.
-	if (prefetch?.bytes && sameFile(prefetch.offer, uri, size, mtime)) {
+	if (prefetch?.bytes && sameFile(prefetch.offer, uri, size, version)) {
 		claimed = prefetch;
 		prefetch = null;
 		return;
 	}
 	dropPrefetch();
-	offered = { uri, token, size, mtime };
+	offered = { uri, token, size, version };
 }
 
 /** The collection's next image, to request once the viewer is idle. */
-export function offerPrefetch(uri: string, token: string, size: number, mtime: number): void {
-	if (prefetch && sameFile(prefetch.offer, uri, size, mtime)) {
+export function offerPrefetch(uri: string, token: string, size: number, version: number | string): void {
+	if (prefetch && sameFile(prefetch.offer, uri, size, version)) {
 		// Keep the bytes; later requests use the host's newest token.
 		prefetch.offer.token = token;
 		return;
 	}
 	dropPrefetch();
-	prefetch = { offer: { uri, token, size, mtime }, bytes: null, cancel: null };
+	prefetch = { offer: { uri, token, size, version }, bytes: null, cancel: null };
 }
 
 /** Starts the offered prefetch; call when the current image has finished loading. */
@@ -121,11 +121,11 @@ export function takePushedTiffStream(uri: string, minimum: number, signal?: Abor
 	return { stream: progress.stream, done };
 }
 
-function sameFile(offer: Offer, uri: string, size: number, mtime: number): boolean {
-	return offer.uri === uri && offer.size === size && offer.mtime === mtime;
+function sameFile(offer: Offer, uri: string, size: number, version: number | string): boolean {
+	return offer.uri === uri && offer.size === size && offer.version === version;
 }
 
-function dropPrefetch(): void {
+export function dropPrefetch(): void {
 	prefetch?.cancel?.();
 	prefetch = null;
 }

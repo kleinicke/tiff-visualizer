@@ -18,6 +18,23 @@ export interface ScalarFileLayout {
 
 type PreviewLayout = NonNullable<ReturnType<typeof scalarPreviewLayout>>;
 
+/** Pack several preview rows on the IDE server to avoid a loopback request
+ * per scanline. Match ViewerServer's bounds, including the skipped bytes. */
+async function readPreviewRows(source: RangeSource, start: number, end: number, row: number, stride: number, signal: AbortSignal) {
+	const span = Math.min(end - start, 32 * 1024 * 1024);
+	const count = Math.min(8192, 1 + Math.floor((span - row) / stride));
+	if (source.readRows && row <= 1024 * 1024 && count > 1) {
+		const packed = await source.readRows(start, stride, row, count, signal);
+		signal.throwIfAborted();
+		if (packed.byteLength !== count * row) { throw new Error('Short TIFF rows'); }
+		return new Uint8Array(packed);
+	}
+	const bytes = await source.read(start, row, signal);
+	signal.throwIfAborted();
+	if (bytes.byteLength !== row) { throw new Error('Short TIFF row'); }
+	return bytes;
+}
+
 /** Split only at complete bands. Each stream has private scratch and writes
  * disjoint rows on the same reduction grid, even at uneven boundaries. */
 async function streamPreview(source: RangeSource, plan: any, layout: PreviewLayout, step: number, signal?: AbortSignal) {
@@ -26,9 +43,15 @@ async function streamPreview(source: RangeSource, plan: any, layout: PreviewLayo
 	const channels = 'channels' in layout ? layout.channels : 1;
 	const rows = compressed ? layout.strips.rows : previewRows(width * channels);
 	const units = Math.ceil(height / rows);
+	const row = width * channels * bits / 8;
+	// Each separate File read has a fixed cost. Stream across short gaps
+	// unless the source can combine multiple preview rows into one response.
+	const stride = step * row;
+	const seek = !!source.readRows || stride >= 256 * 1024;
+	const range = seek && !compressed && step >= 4 && (bits === 8 || bits === 16) ? { min: Infinity, max: -Infinity } : undefined;
 	const count = Math.min(units, source.parallelReads ?? 1, compressed && layout.compression !== 1 ? 2 : 4);
 	const boundary = (i: number) => i === units ? byteLength :
-		compressed ? layout.strips.starts[i] - first : i * rows * (width * channels * bits / 8);
+		compressed ? layout.strips.starts[i] - first : i * rows * row;
 	const Carrier = previewCarrier(bits);
 	const data = new Carrier(Math.ceil(width / step) * Math.ceil(height / step) * channels);
 	const controller = new AbortController();
@@ -44,15 +67,35 @@ async function streamPreview(source: RangeSource, plan: any, layout: PreviewLayo
 
 	async function run(window: BandWindow) {
 		let position = boundary(window.start);
-		const stream = await source.stream(first + position, boundary(window.end) - position, controller.signal);
+		const end = boundary(window.end);
+		const stream = await source.stream(first + position, end - position, controller.signal);
 		const reader = stream.getReader();
 		const cancel = () => { void reader.cancel().catch(() => {}); };
 		controller.signal.addEventListener('abort', cancel, { once: true });
 		let chunk: Uint8Array = new Uint8Array(0);
+		let packed: Uint8Array | undefined;
 		const fill = async (offset: number, length: number, view: () => Uint8Array) => {
-			if (offset !== position) { throw new Error('Noncontiguous TIFF band'); }
-			position += length;
 			controller.signal.throwIfAborted();
+			if (packed || offset !== position) {
+				if (!range || length !== row || offset < position || (packed && offset !== position)) {
+					throw new Error('Noncontiguous TIFF band');
+				}
+				if (!packed) {
+					cancel();
+					chunk = new Uint8Array(0);
+				}
+				if (!packed?.length) {
+					suspend();
+					try {
+						packed = await readPreviewRows(source, first + offset, first + end, row, stride, controller.signal);
+					} finally { resume(); }
+				}
+				view().set(packed.subarray(0, row));
+				packed = packed.subarray(row);
+				position = offset + stride;
+				return;
+			}
+			position += length;
 			for (let at = 0; at < length;) {
 				if (!chunk.length) {
 					suspend();
@@ -82,7 +125,7 @@ async function streamPreview(source: RangeSource, plan: any, layout: PreviewLayo
 
 	try {
 		const parts = await Promise.all(Array.from({ length: count }, (_, i) => run({
-			start: Math.floor(i * units / count), end: Math.floor((i + 1) * units / count), data,
+			start: Math.floor(i * units / count), end: Math.floor((i + 1) * units / count), data, range,
 		})));
 		return { data, min: Math.min(...parts.map(p => p.min)), max: Math.max(...parts.map(p => p.max)), decodeMs };
 	} catch (error) {
@@ -92,7 +135,7 @@ async function streamPreview(source: RangeSource, plan: any, layout: PreviewLayo
 }
 
 /** A file-backed preview must use exactly the same range as a full decode.
- * Read every sample once, keeping one band per stream and the reduced image. */
+ * Scan off-grid samples until the range is known, keeping bounded scratch. */
 export async function tryFilePreview(source: RangeSource, wasm: any, signal?: AbortSignal) {
 	const total = source.size;
 	const length = Math.min(total, 1024 * 1024);

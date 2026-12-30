@@ -54,8 +54,7 @@ export abstract class MediaPreview extends Disposable {
 			const watcher = this._register(vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(_resource, '*')));
 			this._register(watcher.onDidChange(e => {
 				if (e.toString() === this._resource.toString()) {
-					this.updateBinarySize();
-					this.render();
+					this.onResourceChange();
 				}
 			}));
 
@@ -76,21 +75,14 @@ export abstract class MediaPreview extends Disposable {
 		return this._resource;
 	}
 
-	protected async updateBinarySize() {
-		if (/^(?:http|https)$/.test(this._resource.scheme)) {
-			this._binarySize = undefined;
-			this.updateState();
-			return;
-		}
-		try {
-			const { size } = await vscode.workspace.fs.stat(this._resource);
-			this._binarySize = size;
-			this.updateState();
-		} catch (error: unknown) {
-			console.error('Failed to get file size:', error);
-			this._binarySize = undefined;
-			this.updateState();
-		}
+	protected onResourceChange(): void {
+		void this.render();
+	}
+
+	/** The same probe that selects a decoder supplies the active file size. */
+	protected setBinarySize(size: number | undefined) {
+		this._binarySize = size;
+		this.updateState();
 	}
 
 	protected async render() {

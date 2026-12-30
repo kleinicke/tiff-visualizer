@@ -38,7 +38,7 @@ export interface IViewerRegistry {
 
 /** Results of one open. Reuse these only while planning that same read. */
 export interface ResourceProbe {
-	stat?: vscode.FileStat;
+	stat?: vscode.FileStat & { localRevision?: string };
 	prefix?: Uint8Array;
 }
 
@@ -63,6 +63,7 @@ export interface IImagePreviewManager {
 	setResourceFormatHint(uri: vscode.Uri, formatHint: string): void;
 	getResourceFormatHint(uri: vscode.Uri): string | undefined;
 	/** Correct a misleading filename and return the file information used to identify it. */
+	statResource(uri: vscode.Uri): Promise<NonNullable<ResourceProbe['stat']>>;
 	identifyResource(uri: vscode.Uri): Promise<ResourceProbe>;
 	updateAllPreviews(): void;
 	refreshActiveMode(): void;

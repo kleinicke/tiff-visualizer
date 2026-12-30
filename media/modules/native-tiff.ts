@@ -166,6 +166,8 @@ interface PreviewPart {
 }
 
 export interface BandWindow {
+	/** Shared only by windows that can seek after proving the unsigned range. */
+	range?: { min: number; max: number };
 	start: number;
 	end: number;
 	data: Float32Array<ArrayBuffer> | Uint16Array<ArrayBuffer> | Uint8Array<ArrayBuffer>;
@@ -190,14 +192,14 @@ async function sampleBands(width: number, height: number, step: number, bits: nu
 	const rowBytes = width * channels * Carrier.BYTES_PER_ELEMENT;
 	const rows = compressed?.strips.rows ?? previewRows(width * channels);
 	const units = window?.end ?? Math.ceil(height / rows);
-	let min = Infinity, max = -Infinity;
+	const range = window?.range ?? { min: Infinity, max: -Infinity };
 	function store(part: PreviewPart, y: number) {
 		try {
 			const samples = part.take_data();
 			data.set(samples, Math.ceil(y / step) * stride);
 			releaseBuffer(samples);
-			if (part.min < min) { min = part.min; }
-			if (part.max > max) { max = part.max; }
+			if (part.min < range.min) { range.min = part.min; }
+			if (part.max > range.max) { range.max = part.max; }
 		} finally { part.free(); }
 	}
 	for (let i = window?.start ?? 0; i < units;) {
@@ -219,16 +221,16 @@ async function sampleBands(width: number, height: number, step: number, bits: nu
 		// Once both unsigned limits have been seen, no remaining sample
 		// can change Auto. Seek to each remaining preview row directly.
 		// A one-row band keeps the grid anchored to the original image.
-		if (access === 'seekable' && !compressed && step >= 4
-			&& (bits === 8 || bits === 16) && min === 0 && max === 2 ** bits - 1) {
+		if ((access === 'seekable' || window?.range) && !compressed && step >= 4
+			&& (bits === 8 || bits === 16) && range.min === 0 && range.max === 2 ** bits - 1) {
 			const count = Uint32Array.of(rowBytes);
-			for (let y = Math.ceil(i * rows / step) * step; y < height; y += step) {
+			for (let y = Math.ceil(i * rows / step) * step; y < Math.min(units * rows, height); y += step) {
 				store(await decode(y * rowBytes, rowBytes, count, y, 1), y);
 			}
 			break;
 		}
 	}
-	return { data, min, max };
+	return { data, min: range.min, max: range.max };
 }
 
 /** Sample a contiguous little-endian raster: one sample per pixel, or
