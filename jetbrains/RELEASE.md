@@ -1,6 +1,16 @@
 # Image plugin release checklist
 
-Version 0.4.4 is a signed release candidate; it has not been uploaded to Marketplace.
+## 0.5.0 local checks
+
+Gradle tests, packaging and Plugin Verifier passed on PyCharm 2026.2.3
+(macOS ARM64). The save dialog uses the constructor available on build 243,
+which the current SDK marks as deprecated.
+
+In the development IDE, a project used native status widgets and LightEdit
+showed the embedded status bar. Both passed gamma, PNG handoff and reload
+checks. Two large TIFFs went from a reduced preview to full detail. The
+project opened a Sintel depth map as an image and a text spectrum with the
+same extension as text. See the [reproduction steps](README.md#scope-and-validation).
 
 ## Transfer and shell regression fixed in 0.4.1
 
@@ -50,14 +60,14 @@ Reproduce with the isolated IDE open:
   bytes; neither proves the native save dialog flow.
 - Physical macOS pan/pinch; representative multipage, large-file, malformed-file
   and JPEG/default-editor coexistence checks. TIFF and PNG load in the tested IDE.
-- Repair the local wasm-pack architecture mismatch and complete the full suite.
+- Run the decoder and viewer tests against the release build.
 - Review listing and screenshots in MARKETPLACE.md. Capture a polished full-IDE
   screenshot before upload (current evidence images are functional test captures).
-- Upload the first release manually to Marketplace, then await review.
+- Use the signed distribution for the Marketplace update after testing.
 
 ## Artifacts and reproduction
 
-Signed ZIP: `build/distributions/scientific-image-visualizer-jetbrains-0.4.1-signed.zip`.
+Signing produces `build/distributions/scientific-image-visualizer-jetbrains-<version>-signed.zip`.
 Reports: `build/reports/pluginVerifier`; screenshots/exports: `build/release-evidence`.
 
 ```sh

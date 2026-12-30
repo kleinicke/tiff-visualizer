@@ -3,6 +3,7 @@ import { chromium, expect } from '@playwright/test';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 const browser = await chromium.connectOverCDP(process.env.JCEF_ENDPOINT || 'http://127.0.0.1:9223', { noDefaults: true });
+const lightEdit = process.argv.includes('--light-edit');
 try {
   const pages = browser.contexts().flatMap(context => context.pages()).filter(page => page.url().includes('/image/index.html'));
   if (!pages.length) throw new Error('Open an image in the isolated IDE first');
@@ -13,9 +14,7 @@ try {
     await page.reload();
     await page.waitForFunction(() => document.body.classList.contains('ready') && window.scientificImageHost?.snapshot().size);
     await expect(page.locator('.web-toolbar')).toBeHidden();
-    const nativeStatus = await page.evaluate(() => document.documentElement.classList.contains('jetbrains-native-status'));
-    if (nativeStatus) { await expect(page.locator('.web-status-bar')).toBeHidden(); nativeStatusEditors++; }
-    else await expect(page.locator('.web-status-bar')).toBeVisible();
+    await expect(page.locator('[role=alert]:visible')).toHaveCount(0);
     await page.evaluate(() => window.scientificImageHost.adjust('gamma', [1.8, 2.2]));
     await expect.poll(() => page.evaluate(() => window.scientificImageHost.snapshot().gamma.in)).toBe(1.8);
     await page.evaluate(() => window.scientificImageHost.adjust('auto', []));
@@ -41,9 +40,20 @@ try {
     await mkdir(directory, { recursive: true });
     await writeFile(path.join(directory, `jcef-export-${index}.png`), Buffer.from(result.bytes));
     await page.screenshot({ path: path.join(directory, `jcef-image-${index}.png`) });
+    // The native widgets connect asynchronously after the first status update.
+    const nativeStatus = await page.evaluate(() => document.documentElement.classList.contains('jetbrains-native-status'));
+    const status = page.locator('.web-status-bar');
+    if (nativeStatus) {
+      await expect(status).toBeHidden();
+      nativeStatusEditors++;
+    } else {
+      await expect(status).toBeVisible();
+      await expect(status).toContainText(await page.evaluate(() => window.scientificImageHost.snapshot().size));
+    }
     expect(errors).toEqual([]);
     console.log(`JCEF editor ${index}: gamma, export and reload passed`);
   }
-  expect(nativeStatusEditors, 'At least the selected editor must use native status widgets').toBeGreaterThan(0);
+  if (lightEdit) expect(nativeStatusEditors, 'LightEdit uses the embedded status bar').toBe(0);
+  else expect(nativeStatusEditors, 'At least the selected editor must use native status widgets').toBeGreaterThan(0);
   console.log(`${nativeStatusEditors} editor(s) connected to native status widgets`);
 } finally { await browser.close(); }
