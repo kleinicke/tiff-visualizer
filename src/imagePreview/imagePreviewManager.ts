@@ -14,6 +14,7 @@ import { ColorPickerModeStatusBarEntry } from './colorPickerModeStatusBarEntry';
 import { ImageSettingsManager } from './imageSettings';
 import { AppStateManager } from './appStateManager';
 import { WebviewStartup } from './webviewStartup';
+import { canWriteBeside } from './urlDownloads';
 import { ImagePreview } from './imagePreview';
 import type { IImagePreview, IImagePreviewManager, IViewerCommandTarget, IViewerRegistry, ResourceProbe } from './types';
 import { getOutputChannel } from '../extension';
@@ -75,6 +76,7 @@ export class ImagePreviewManager implements vscode.CustomReadonlyEditorProvider,
 		private readonly colorPickerModeStatusBarEntry: ColorPickerModeStatusBarEntry,
 		private readonly extensionVersion: string,
 		private readonly storage: vscode.Memento,
+		private readonly globalStorageUri: vscode.Uri,
 	) {
 		// Listen for active editor changes to hide status bar items when switching away
 		// This handles text editors
@@ -109,6 +111,25 @@ export class ImagePreviewManager implements vscode.CustomReadonlyEditorProvider,
 			this.histogramStatusBarEntry.hide();
 			this.colorPickerModeStatusBarEntry.hide();
 		}
+	}
+
+	/** Suggest a copy beside the displayed image, never inside our download cache. */
+	public getExportUri(image: vscode.Uri, fileName: string): vscode.Uri | undefined {
+		const name = fileName.split(/[\\/]/).pop();
+		if (!name || name === '.' || name === '..') { return undefined; }
+		const storage = this.globalStorageUri;
+		const cached = image.scheme === storage.scheme && image.authority === storage.authority
+			&& image.path.startsWith(storage.path + '/');
+		const folder = !cached && canWriteBeside(image)
+			? Utils.dirname(image.with({ query: '', fragment: '' }))
+			: vscode.workspace.workspaceFolders?.find(f => canWriteBeside(f.uri))?.uri;
+		if (!folder) { return undefined; }
+		if (name.toLowerCase() !== Utils.basename(image).toLowerCase()) {
+			return vscode.Uri.joinPath(folder, name);
+		}
+		const dot = name.lastIndexOf('.');
+		const copy = dot > 0 ? `${name.slice(0, dot)}-export${name.slice(dot)}` : `${name}-export`;
+		return vscode.Uri.joinPath(folder, copy);
 	}
 
 	public get settingsManager(): ImageSettingsManager {

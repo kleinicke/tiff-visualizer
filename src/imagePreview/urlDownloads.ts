@@ -3,19 +3,39 @@ import { downloadPath, staleDownloads, type StoredDownload } from '../util/urlDo
 
 const downloadsFolder = (context: vscode.ExtensionContext) => vscode.Uri.joinPath(context.globalStorageUri, 'downloads');
 
-/** Every downloaded file, also those directly in the folder, where older versions put them. */
-async function listDownloads(folder: vscode.Uri): Promise<StoredDownload[]> {
-	let entries: [string, vscode.FileType][];
-	try { entries = await vscode.workspace.fs.readDirectory(folder); } catch { return []; }
-	const found = await Promise.all(entries.map(async ([name, type]) => {
-		const uri = vscode.Uri.joinPath(folder, name);
-		if (type === vscode.FileType.Directory) { return listDownloads(uri); }
-		try {
-			const { size, mtime } = await vscode.workspace.fs.stat(uri);
-			return [{ id: uri.toString(), size, mtime }];
-		} catch { return []; }
+/** Range-backed TIFFs and read-only providers need a separate save location. */
+export function canWriteBeside(uri: vscode.Uri): boolean {
+	return !/^https?$/.test(uri.scheme) && vscode.workspace.fs.isWritableFileSystem(uri.scheme) !== false;
+}
+
+// The same directory can contain a user's ROI sidecar, measurements or PNG
+// export. Only files recorded when the extension wrote them belong to cleanup.
+const stampKey = (uri: vscode.Uri) => 'urlDownload:' + uri.toString();
+type DownloadStamp = Pick<StoredDownload, 'size' | 'mtime'>;
+
+async function unchangedDownload(context: vscode.ExtensionContext, uri: vscode.Uri): Promise<StoredDownload | undefined> {
+	const stamp = context.globalState.get<DownloadStamp>(stampKey(uri));
+	if (!stamp) { return; }
+	try {
+		const { type, size, mtime } = await vscode.workspace.fs.stat(uri);
+		if (type === vscode.FileType.File && size === stamp.size && mtime === stamp.mtime) {
+			return { id: uri.toString(), size, mtime };
+		}
+	} catch { /* Missing or inaccessible. Leave it alone. */ }
+}
+
+async function listDownloads(context: vscode.ExtensionContext): Promise<StoredDownload[]> {
+	const root = downloadsFolder(context);
+	const entries = async (uri: vscode.Uri) => {
+		try { return await vscode.workspace.fs.readDirectory(uri); } catch { return []; }
+	};
+	const folders = (await entries(root)).filter(([name, type]) => type === vscode.FileType.Directory && /^[0-9a-f]{12}$/.test(name));
+	const found = await Promise.all(folders.map(async ([name]) => {
+		const folder = vscode.Uri.joinPath(root, name);
+		const files = (await entries(folder)).filter(([, type]) => type === vscode.FileType.File);
+		return Promise.all(files.map(([file]) => unchangedDownload(context, vscode.Uri.joinPath(folder, file))));
 	}));
-	return found.flat();
+	return found.flat().filter((file): file is StoredDownload => !!file);
 }
 
 /** Files that a tab shows. */
@@ -27,15 +47,26 @@ function openFiles(): Set<string> {
 	return open;
 }
 
-async function deleteDownloads(context: vscode.ExtensionContext, downloads: readonly StoredDownload[]): Promise<void> {
-	const root = downloadsFolder(context).toString();
-	for (const { id } of downloads) {
+async function deleteDownloads(context: vscode.ExtensionContext, downloads: readonly StoredDownload[]): Promise<number> {
+	let deleted = 0;
+	for (const { id, size, mtime } of downloads) {
 		const file = vscode.Uri.parse(id);
-		await vscode.workspace.fs.delete(file).then(undefined, () => {});
+		// The file may have been opened, edited or refreshed during confirmation.
+		const current = await unchangedDownload(context, file);
+		if (!current || current.size !== size || current.mtime !== mtime || openFiles().has(id)) { continue; }
+		try { await vscode.workspace.fs.delete(file, { recursive: false }); }
+		catch { continue; }
+		deleted++;
+		await context.globalState.update(stampKey(file), undefined);
 		const folder = vscode.Uri.joinPath(file, '..');
-		// Fails, as it should, while the folder holds another file.
-		if (folder.toString() !== root) { await vscode.workspace.fs.delete(folder).then(undefined, () => {}); }
+		// A directory with measurements or other files must survive.
+		try {
+			if ((await vscode.workspace.fs.readDirectory(folder)).length === 0) {
+				await vscode.workspace.fs.delete(folder, { recursive: false });
+			}
+		} catch { /* Another download can reuse the folder. */ }
 	}
+	return deleted;
 }
 
 export async function storeDownload(context: vscode.ExtensionContext, url: string, name: string, bytes: Uint8Array): Promise<vscode.Uri> {
@@ -44,6 +75,10 @@ export async function storeDownload(context: vscode.ExtensionContext, url: strin
 	await vscode.workspace.fs.createDirectory(folder);
 	const uri = vscode.Uri.joinPath(folder, fileName);
 	await vscode.workspace.fs.writeFile(uri, bytes);
+	try {
+		const { size, mtime } = await vscode.workspace.fs.stat(uri);
+		await context.globalState.update(stampKey(uri), { size, mtime });
+	} catch { /* Keep the image usable even if cleanup cannot track it. */ }
 	return uri;
 }
 
@@ -51,13 +86,13 @@ export async function storeDownload(context: vscode.ExtensionContext, url: strin
 export async function pruneDownloads(context: vscode.ExtensionContext, keep?: vscode.Uri): Promise<void> {
 	const inUse = openFiles();
 	if (keep) { inUse.add(keep.toString()); }
-	await deleteDownloads(context, staleDownloads(await listDownloads(downloadsFolder(context)), Date.now(), inUse));
+	await deleteDownloads(context, staleDownloads(await listDownloads(context), Date.now(), inUse));
 }
 
 /** The "Clear Downloaded Images" command. Returns what was done, for the log. */
 export async function clearDownloads(context: vscode.ExtensionContext): Promise<string> {
 	const inUse = openFiles();
-	const downloads = await listDownloads(downloadsFolder(context));
+	const downloads = await listDownloads(context);
 	const unused = downloads.filter(({ id }) => !inUse.has(id));
 	const describe = (files: readonly StoredDownload[]) => `${files.length} downloaded ${files.length === 1 ? 'image' : 'images'}`
 		+ ` (${(files.reduce((sum, { size }) => sum + size, 0) / (1024 * 1024)).toFixed(1)} MB)`;
@@ -73,6 +108,6 @@ export async function clearDownloads(context: vscode.ExtensionContext): Promise<
 		'Delete',
 	);
 	if (choice !== 'Delete') { return 'cancelled'; }
-	await deleteDownloads(context, unused);
-	return `deleted ${describe(unused)}`;
+	const count = await deleteDownloads(context, unused);
+	return `deleted ${count}`;
 }

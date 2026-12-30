@@ -64,6 +64,7 @@ export function registerImagePreviewSupport(context: vscode.ExtensionContext, bi
 		colorPickerModeStatusBarEntry,
 		String(context.extension.packageJSON.version || 'unknown'),
 		context.globalState,
+		context.globalStorageUri,
 	);
 
 	// Register the primary custom editor provider (default priority)

@@ -44,6 +44,7 @@ export interface ResourceProbe {
 
 export interface IImagePreviewManager {
 	readonly settingsManager: ImageSettingsManager;
+	getExportUri(image: vscode.Uri, fileName: string): vscode.Uri | undefined;
 	readonly appStateManager: AppStateManager;
 	getNormalizationConfig(): any;
 	getGammaConfig(): any;
