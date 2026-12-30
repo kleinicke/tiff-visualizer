@@ -185,6 +185,25 @@ test('status controls explain themselves and panel controls have names', async (
   await expect(panel).toBeHidden();
 });
 
+test('zoom remains clickable while the image scrolls horizontally', async ({ page }) => {
+  await open(page, path.resolve('test-samples/house.tif'));
+  const zoom = page.locator('#web-status-zoom');
+  await expect(page.locator('body')).toHaveClass(/(^|\s)ready(\s|$)/, { timeout: 30_000 });
+  await page.evaluate(() => window.postMessage({ type: 'setScale', scale: 5 }, '*'));
+  await expect(zoom).toHaveText('500%');
+  // A freshly scrolled page can put the horizontal scrollbar over these buttons.
+  await page.evaluate(() => window.scrollTo(200, 200));
+  expect(await page.evaluate(() => window.scrollX)).toBeGreaterThan(0);
+  await zoom.click();
+  const menu = page.locator('#web-control-popover');
+  await expect(menu.getByRole('combobox')).toBeVisible();
+  await menu.getByRole('combobox').selectOption('10');
+  await menu.locator('button[type="submit"]').click();
+  await expect(zoom).toHaveText('1000%');
+  await zoom.click();
+  await expect(menu.getByRole('combobox')).toBeVisible();
+});
+
 test('the scale bar and wheel zoom can be switched without a command palette', async ({ page }) => {
   await page.setViewportSize({ width: 900, height: 420 });
   await open(page, path.resolve('test-samples/house.tif'));

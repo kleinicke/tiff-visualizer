@@ -13,6 +13,7 @@ import { HistogramStatusBarEntry } from './histogramStatusBarEntry';
 import { ColorPickerModeStatusBarEntry } from './colorPickerModeStatusBarEntry';
 import { ImageSettingsManager } from './imageSettings';
 import { AppStateManager } from './appStateManager';
+import { WebviewStartup } from './webviewStartup';
 import { ImagePreview } from './imagePreview';
 import type { IImagePreview, IImagePreviewManager, IViewerCommandTarget, IViewerRegistry, ResourceProbe } from './types';
 import { getOutputChannel } from '../extension';
@@ -34,6 +35,8 @@ export interface CopiedPositionState {
 }
 
 export class ImagePreviewManager implements vscode.CustomReadonlyEditorProvider, IImagePreviewManager, IViewerRegistry {
+
+	private readonly webviewStartup = new WebviewStartup();
 
 	public static readonly viewType = 'tiffVisualizer.previewEditor';
 	// Standalone webview panel type for the dedicated Layers window.
@@ -327,7 +330,9 @@ export class ImagePreviewManager implements vscode.CustomReadonlyEditorProvider,
 			}
 		}
 
+		const startupDelay = this.webviewStartup.track(webviewEditor);
 		this.createPreview(ImagePreview, this.extensionRoot, document, webviewEditor, openTimestamp, 'editor', probe);
+		return startupDelay;
 	}
 
 	private async openInStandardEditor(uri: vscode.Uri, panel: vscode.WebviewPanel): Promise<void> {

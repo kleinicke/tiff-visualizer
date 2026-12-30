@@ -561,6 +561,44 @@ async function testRetainedCollection() {
 	console.log('✅ retained collection viewers validate the active file without resetting it');
 }
 
+async function testInterruptedWebviewStartup() {
+	const { WebviewStartup } = require('../out/collection-test/src/imagePreview/webviewStartup.js');
+	const startup = new WebviewStartup();
+	function open(viewType = 'preview') {
+		let reply = () => {};
+		let close = () => {};
+		const wait = startup.track({
+			viewType,
+			webview: {
+				onDidReceiveMessage(fn) {
+					reply = fn;
+					return { dispose() { reply = () => {}; } };
+				},
+			},
+			onDidDispose(fn) {
+				close = fn;
+				return { dispose() { close = () => {}; } };
+			},
+		});
+		return { wait, reply: () => reply(), close: () => close() };
+	}
+
+	const first = open();
+	assert.strictEqual(first.wait, undefined);
+	const other = open();
+	assert.strictEqual(other.wait, undefined, 'no interruption yet');
+	first.close();
+	first.reply();
+	const replacement = open();
+	assert.ok(replacement.wait, 'a late reply from the closed page does not count');
+	assert.strictEqual(open('another editor').wait, undefined);
+	await replacement.wait;
+	replacement.reply();
+	other.close();
+	replacement.close();
+	assert.strictEqual(open().wait, undefined, 'a warm webview is never delayed');
+}
+
 async function testClosedPreview() {
 	const { ImagePreview } = require('../out/collection-test/src/imagePreview/imagePreview.js');
 	const preview = Object.create(ImagePreview.prototype);
@@ -779,6 +817,7 @@ async function main() {
 	testMessageFlowReplaysOnSameFormatTypeSwitch();
 	testContainerStateBelongsToTheCollectionEntry();
 	await testRetainedCollection();
+	await testInterruptedWebviewStartup();
 	await testClosedPreview();
 	await testRawPreviewHandoff();
 	testDeferredRenderUsesSafeCanvasContextHelper();
