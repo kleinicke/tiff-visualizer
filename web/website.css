@@ -5,8 +5,8 @@
   --viewer-bottom-inset: 28px;
   --measure-scale-bar-bottom-inset: var(--viewer-bottom-inset);
   --context-menu-bottom-inset: var(--viewer-bottom-inset);
-  /* Height of the legal links where they take a line of their own. */
-  --web-legal-line: 0px;
+  /* Space beyond the status controls for legal links or a scrollbar. */
+  --web-bottom-extra: max(0px, var(--viewer-bottom-inset) - 28px);
   --web-accent: #a7f36b;
   --web-accent-strong: #c4ff91;
   --web-on-accent: #10200b;
@@ -317,7 +317,7 @@ body.web-app {
   box-shadow: 0 18px 45px rgba(0, 0, 0, 0.34);
   text-align: left;
   /* A short window must still reach the last entry, above the bottom bar. */
-  max-height: calc(100dvh - 124px - var(--web-legal-line));
+  max-height: calc(100dvh - 124px - var(--web-bottom-extra));
   box-sizing: border-box;
   overflow-y: auto;
 }
@@ -659,7 +659,7 @@ body.web-app {
 .web-toast-region {
   position: fixed;
   right: 20px;
-  bottom: calc(54px + var(--web-legal-line));
+  bottom: calc(54px + var(--web-bottom-extra));
   z-index: 10020;
   display: grid;
   gap: 8px;
@@ -742,12 +742,12 @@ body.web-app {
 
 .web-app.web-has-image {
   min-height: 100%;
-  padding: 58px 0 calc(34px + var(--web-legal-line));
+  padding: 58px 0 calc(34px + var(--web-bottom-extra));
 }
 
 .web-app.web-has-image > canvas.scale-to-fit,
 .web-app.web-has-image > img.scale-to-fit {
-  max-height: calc(100vh - 98px - var(--web-legal-line)) !important;
+  max-height: calc(100vh - 98px - var(--web-bottom-extra)) !important;
 }
 
 .web-app.web-has-image > canvas:not(.scale-to-fit),
@@ -814,7 +814,7 @@ html:has(.web-app.web-has-image.web-image-zoomed) { overflow: auto; }
 .web-control-popover {
   position: fixed;
   right: 12px;
-  bottom: calc(36px + var(--web-legal-line));
+  bottom: calc(36px + var(--web-bottom-extra));
   z-index: 5300;
   width: min(390px, calc(100vw - 24px));
   max-height: min(600px, calc(100vh - 120px));
@@ -871,7 +871,6 @@ html:has(.web-app.web-has-image.web-image-zoomed) { overflow: auto; }
 
   /* The controls need the whole width: the legal links get a line above. */
   html:not(.jetbrains-host, .web-compare-pane) {
-    --web-legal-line: 27px;
     --viewer-bottom-inset: 55px;
   }
   .web-app.web-has-image .web-bottom-bar { flex-direction: column; }
@@ -880,6 +879,19 @@ html:has(.web-app.web-has-image.web-image-zoomed) { overflow: auto; }
     height: 27px;
     box-sizing: border-box;
     padding: 0;
+  }
+}
+
+/* Desktop WebKit's overlay scrollbar intercepts clicks on the bottom 18px
+   while panning. Reserve that space even at fit so the first zoom keeps
+   the pixel under the pointer. The shared overlays read the inset in px. */
+@supports (font: -apple-system-body) {
+  @media (hover: hover) and (pointer: fine) {
+    html:not(.jetbrains-host):has(.web-app.web-has-image) { --viewer-bottom-inset: 46px; }
+    .web-app.web-has-image .web-bottom-bar { padding-bottom: 18px; }
+  }
+  @media (hover: hover) and (pointer: fine) and (max-width: 900px) {
+    html:not(.jetbrains-host, .web-compare-pane):has(.web-app.web-has-image) { --viewer-bottom-inset: 73px; }
   }
 }
 
@@ -947,11 +959,11 @@ html:has(.web-app.web-has-image.web-image-zoomed) { overflow: auto; }
 /* Keep shared viewer panels clear of the browser's fixed toolbar/status strip. */
 .web-app :is(.metadata-panel, .channels-panel, .layers-panel, .measure-panel) {
   top: var(--web-toolbar-bottom, 88px);
-  max-height: calc(100dvh - var(--web-toolbar-bottom, 88px) - 40px - var(--web-legal-line));
+  max-height: calc(100dvh - var(--web-toolbar-bottom, 88px) - 40px - var(--web-bottom-extra));
   max-width: calc(100vw - 40px);
 }
 .web-app :is(.histogram-overlay, .debayer-panel) {
-  bottom: calc(40px + var(--web-legal-line));
+  bottom: calc(40px + var(--web-bottom-extra));
   max-width: calc(100vw - 40px);
 }
 
