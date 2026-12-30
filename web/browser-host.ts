@@ -246,9 +246,27 @@ function installUrlHistoryNavigation(input: HTMLInputElement): void {
   input.addEventListener('input', () => urlHistoryCursor.reset());
 }
 
+// Files, links and Python selections can arrive before the module graph has
+// finished starting. Keep the messages in order until the viewer confirms
+// its listener is installed. Header reads and decoder startup can run ahead.
+let startupMessages: HostToViewerMessage[] | undefined = [];
+
 function sendToViewer(message: HostToViewerMessage): void {
-  window.postMessage(message, window.location.origin);
+  if (startupMessages) startupMessages.push(message);
+  else window.postMessage(message, window.location.origin);
 }
+
+document.getElementById('image-preview-module')?.addEventListener('error', () => {
+  startupMessages = undefined;
+  document.body.classList.add('web-has-image', 'error');
+  const message = document.querySelector('.image-load-error p');
+  if (message) message.textContent = 'The image viewer could not start. Reload the page to try again.';
+  const reload = document.createElement('button');
+  reload.type = 'button';
+  reload.textContent = 'Reload';
+  reload.addEventListener('click', () => location.reload());
+  document.querySelector('.image-load-error-actions')?.replaceChildren(reload);
+}, { once: true });
 
 function showToast(message: string): void {
   const region = document.getElementById('web-toast-region');
@@ -870,11 +888,6 @@ function openEntries(entries: BrowserFileEntry[]): void {
  * out of history and use the local decoder, including for non-COG TIFFs. */
 async function openSelectedFile(): Promise<void> {
   if (new URLSearchParams(location.search).has('folder')) { await openSelectedFolder(); return; }
-  // The header and decoder can load while the viewer starts, but the selection
-  // is a window message: posted before the viewer's module graph has installed
-  // its listener, it is lost and the view stays empty. DOMContentLoaded is not
-  // enough, since the viewer's chunks are still loading then.
-  const ready = viewerListening;
   const url = new URL('../source', location.href).href;
   const [header, filename] = await Promise.all([
     fetch(url, { headers: { Range: `bytes=0-${IMAGE_HEADER_PROBE_BYTES - 1}` }, redirect: 'error' }),
@@ -911,7 +924,6 @@ async function openSelectedFile(): Promise<void> {
     // reading it whole here would only hold the file for nothing.
     startSelectedSource(url, size, formatHint, sourceETag);
   }
-  await ready;
   openEntries([{ name, size, url, resourceUri: name, ownsObjectUrl: false,
     sourceETag,
     sourceHeader: precisePng || HEADER_FIRST.test(name) ? new Uint8Array(bytes) : undefined,
@@ -934,7 +946,6 @@ async function openSelectedFolder(): Promise<void> {
       .map(name => ({ name: name.replace(/\/$/, ''), directory: name.endsWith('/') })),
   })));
   const name = await read('filename') || 'Zarr';
-  await viewerListening;
   openEntries([{ name: `${name}/`, size: null, url, resourceUri: name, ownsObjectUrl: false, formatHint: 'zarr' }]);
 }
 
@@ -1300,9 +1311,6 @@ async function openUrl(rawUrl: string): Promise<void> {
   const visibleInput = document.getElementById('web-url-input') as HTMLInputElement | null;
   if (visibleInput) { visibleInput.value = canonicalUrl; }
 
-  // A link in the address bar can answer before the viewer has started; an
-  // image posted to it earlier would be lost and leave the page empty.
-  const ready = viewerListening;
   const suffixSaysTiff = /\.(?:tif|tiff|tf2|tf8|btf|geotiff|svs|qptiff|scn|stk|lsm)$/i.test(parsed.pathname);
   let probe: Awaited<ReturnType<typeof probeRemoteImage>> | undefined;
   const probeController = new AbortController();
@@ -1326,7 +1334,6 @@ async function openUrl(rawUrl: string): Promise<void> {
   const detected = probe?.format;
   if (probe?.supportsRanges !== false && (detected?.hint === 'tiff' || (!detected && suffixSaysTiff))) {
     showToast(`Opening ${name}…`);
-    await ready;
     openEntries([{
       name,
       size: null,
@@ -1625,10 +1632,6 @@ function executeCommand(command: string): void {
   }
 }
 
-/** Settles when the viewer has installed its message listener ('get-initial-data'). */
-let markViewerListening: () => void = () => {};
-const viewerListening = new Promise<void>(resolve => { markViewerListening = resolve; });
-
 function handleViewerMessage(message: ViewerToHostMessage): void {
   switch (message.type) {
     case 'automationResult': {
@@ -1636,11 +1639,14 @@ function handleViewerMessage(message: ViewerToHostMessage): void {
       if (pending) { automationRequests.delete(message.id); clearTimeout(pending.timer); if (message.error) pending.reject(new Error(message.error)); else pending.resolve(message.result); }
       break;
     }
-    case 'get-initial-data':
-      markViewerListening();
+    case 'get-initial-data': {
+      const pending = startupMessages;
+      startupMessages = undefined;
       sendToViewer({ type: 'restoreHistogramState', isVisible: false, scaleMode: 'sqrt' });
+      pending?.forEach(sendToViewer);
       updateCollectionOverlay();
       break;
+    }
     case 'formatInfo':
       handleFormatInfo(message);
       break;

@@ -1,3 +1,5 @@
+from contextlib import ExitStack
+from http.client import HTTPConnection
 import sys
 from pathlib import Path
 
@@ -66,6 +68,36 @@ class BridgeTests(unittest.TestCase):
 
 
 class HostTests(unittest.TestCase):
+    def test_startup_request_burst(self):
+        # Hold the accept loop while the browser requests the initial modules.
+        # All connections must survive until the server can dispatch them.
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        source = Path(temp.name) / "sample.npy"
+        source.write_bytes(b"sample")
+        with show(source, open_browser=False) as viewer, ExitStack() as stack:
+            resume = threading.Event()
+            dispatch = viewer._server.process_request
+
+            def delayed_dispatch(request, address):
+                resume.wait(5)
+                dispatch(request, address)
+
+            viewer._server.process_request = delayed_dispatch
+            clients = []
+            try:
+                for _ in range(12):
+                    client = HTTPConnection(viewer.authority, timeout=2)
+                    stack.callback(client.close)
+                    client.request("GET", f"/{viewer._token}/session.json")
+                    clients.append(client)
+            finally:
+                resume.set()
+            for client in clients:
+                with client.getresponse() as response:
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(json.load(response)["files"][0]["name"], source.name)
+
     def test_private_files_and_shutdown(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "data.npy"

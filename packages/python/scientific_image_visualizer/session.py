@@ -32,6 +32,12 @@ def assets_path():
     return assets
 
 
+class _ViewerServer(ThreadingHTTPServer):
+    # Browsers request many modules together. On older Python versions the
+    # default backlog of five can reset connections before we accept them.
+    request_queue_size = max(64, ThreadingHTTPServer.request_queue_size)
+
+
 class _Handler(BaseHTTPRequestHandler):
     def __init__(self, *args, session, **kwargs):
         self.session = session
@@ -140,7 +146,7 @@ class ViewerSession:
         self._revision = 1
         self._history = {1: _files(files)}
         self._closed = False
-        self._server = ThreadingHTTPServer(
+        self._server = _ViewerServer(
             ("127.0.0.1", 0), partial(_Handler, session=self)
         )
         self._server.daemon_threads = True
