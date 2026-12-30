@@ -563,7 +563,7 @@ async function testRetainedCollection() {
 
 async function testInterruptedWebviewStartup() {
 	const { WebviewStartup } = require('../out/collection-test/src/imagePreview/webviewStartup.js');
-	const startup = new WebviewStartup();
+	const startup = new WebviewStartup({});
 	function open(viewType = 'preview') {
 		let reply = () => {};
 		let close = () => {};
@@ -579,7 +579,7 @@ async function testInterruptedWebviewStartup() {
 				close = fn;
 				return { dispose() { close = () => {}; } };
 			},
-		});
+		}, {});
 		return { wait, reply: () => reply(), close: () => close() };
 	}
 
@@ -597,6 +597,77 @@ async function testInterruptedWebviewStartup() {
 	other.close();
 	replacement.close();
 	assert.strictEqual(open().wait, undefined, 'a warm webview is never delayed');
+}
+
+async function testStalledWebviewRecovery() {
+	const { WebviewStartup } = require('../out/collection-test/src/imagePreview/webviewStartup.js');
+	const uri = { toString: () => 'file:///test' };
+	class TabInputCustom {
+		viewType = 'preview';
+		uri = uri;
+	}
+	const retry = async (scenario) => {
+		const calls = [];
+		const tab = {
+			label: 'test', input: new TabInputCustom(), isPreview: true,
+			isDirty: scenario === 'dirty', isPinned: scenario === 'pinned', group: { viewColumn: 1 },
+		};
+		const group = { activeTab: tab };
+		const host = {
+			TabInputCustom,
+			window: {
+				tabGroups: {
+					activeTabGroup: group,
+					async close(target) {
+						assert.strictEqual(target, tab);
+						calls.push('close');
+						return scenario !== 'refused';
+					},
+				},
+				async showWarningMessage(_message, action) {
+					calls.push(action);
+					if (scenario === 'switched') group.activeTab = { ...tab };
+					if (scenario === 'loaded') reply();
+					if (scenario === 'closed') close();
+					return scenario === 'dismissed' ? undefined : action;
+				},
+			},
+			commands: { async executeCommand(...args) { calls.push(args); } },
+		};
+		const startup = new WebviewStartup(host, 0);
+		let reply = () => {};
+		let close = () => {};
+		const open = () => startup.track({
+			viewType: 'preview', active: true, visible: scenario !== 'hidden', viewColumn: 1,
+			webview: {
+				html: scenario === 'probing' ? '' : '<body/>',
+				onDidReceiveMessage(fn) { reply = fn; return { dispose() {} }; },
+			},
+			onDidDispose(fn) { close = fn; return { dispose() {} }; },
+		}, uri);
+		open();
+		if (scenario !== 'first') {
+			close();
+			const waiting = open();
+			if (scenario === 'answered') reply();
+			if (scenario === 'disposed') close();
+			await waiting;
+		}
+		await new Promise(resolve => setTimeout(resolve, 0));
+		return calls;
+	};
+
+	const button = 'Reopen Preview';
+	for (const state of ['first', 'answered', 'disposed', 'probing', 'hidden', 'dirty', 'pinned']) {
+		assert.deepStrictEqual(await retry(state), [], state);
+	}
+	for (const state of ['dismissed', 'switched', 'loaded', 'closed']) {
+		assert.deepStrictEqual(await retry(state), [button], state);
+	}
+	assert.deepStrictEqual(await retry('refused'), [button, 'close']);
+	assert.deepStrictEqual(await retry('silent'), [
+		button, 'close', ['vscode.openWith', uri, 'preview', { viewColumn: 1, preview: true }],
+	]);
 }
 
 async function testClosedPreview() {
@@ -818,6 +889,7 @@ async function main() {
 	testContainerStateBelongsToTheCollectionEntry();
 	await testRetainedCollection();
 	await testInterruptedWebviewStartup();
+	await testStalledWebviewRecovery();
 	await testClosedPreview();
 	await testRawPreviewHandoff();
 	testDeferredRenderUsesSafeCanvasContextHelper();

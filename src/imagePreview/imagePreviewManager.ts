@@ -36,7 +36,7 @@ export interface CopiedPositionState {
 
 export class ImagePreviewManager implements vscode.CustomReadonlyEditorProvider, IImagePreviewManager, IViewerRegistry {
 
-	private readonly webviewStartup = new WebviewStartup();
+	private readonly webviewStartup = new WebviewStartup(vscode);
 
 	public static readonly viewType = 'tiffVisualizer.previewEditor';
 	// Standalone webview panel type for the dedicated Layers window.
@@ -330,7 +330,7 @@ export class ImagePreviewManager implements vscode.CustomReadonlyEditorProvider,
 			}
 		}
 
-		const startupDelay = this.webviewStartup.track(webviewEditor);
+		const startupDelay = this.webviewStartup.track(webviewEditor, document.uri);
 		this.createPreview(ImagePreview, this.extensionRoot, document, webviewEditor, openTimestamp, 'editor', probe);
 		return startupDelay;
 	}
