@@ -3,6 +3,7 @@ import { fromFile } from 'geotiff';
 import { open, writeFile } from 'node:fs/promises';
 import { scalarTiff, scalarTiffHeader } from './scalar-tiff';
 import { wideTiff } from '../lib/wide-tiff.js';
+import { captureViewerMessages } from './viewer-automation';
 
 // Opt-in real-file regression: TIFF_LARGE_SAMPLE=/path/to/large.tif
 // npx playwright test --config web/playwright.config.ts large-tiff
@@ -262,6 +263,31 @@ test('keeps half-scale detail with 31-row PackBits strips', async ({ page }, tes
     const expected = Buffer.alloc(4, 64).readFloatLE().toPrecision(4);
     await expect(page.locator('#web-status-size')).toContainText('x' + rowAt(y) + ' ' + expected);
   }
+});
+
+test('zooming as soon as a wide TIFF opens keeps the center in view', async ({ page }) => {
+  const { bytes } = wideTiff(8);
+  await captureViewerMessages(page);
+  await page.goto('/');
+  await page.evaluate(() => {
+    // Zoom after the initial fit, before the next animation frame.
+    window.addEventListener('__testViewerMessage', function ready(event) {
+      if ((event as CustomEvent).detail.type !== 'size' || !document.querySelector('.pyramid-scene')) return;
+      window.removeEventListener('__testViewerMessage', ready);
+      queueMicrotask(() => window.dispatchEvent(new MessageEvent('message', {
+        origin: location.origin, data: { type: 'setScale', scale: 0.45 },
+      })));
+    });
+  });
+  await page.locator('#web-file-input').setInputFiles({ name: 'wide.tif', mimeType: 'image/tiff', buffer: bytes });
+  await expect(page.locator('[data-resolution="detail"]')).toHaveText('1/2');
+  await expect(page.locator('.nav-overlay')).not.toHaveClass(/dataset-overlay--loading/);
+  const center = await page.locator('.pyramid-scene').evaluate(async scene => {
+    await new Promise(requestAnimationFrame);
+    const rect = scene.getBoundingClientRect();
+    return rect.x + rect.width / 2 - document.documentElement.clientWidth / 2;
+  });
+  expect(Math.abs(center)).toBeLessThan(2);
 });
 
 for (const bits of [8, 16]) {

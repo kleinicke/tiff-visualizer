@@ -611,14 +611,12 @@ export class ZoomController {
 	restoreState(state: any) {
 		if (state && state.scale !== undefined) {
 			this.updateScale(state.scale);
+			// updateScale has already laid out the image. Waiting a frame here
+			// can overwrite the user's first zoom or pan on the new image.
 			if (state.x !== undefined && state.y !== undefined) {
-				// Use requestAnimationFrame so the scroll fires after the browser
-				// has reflowed the new element dimensions, without a visible delay
-				requestAnimationFrame(() => {
-					window.scrollTo(state.x, state.y);
-					this.restorePan(state);
-				});
-			} else { this.restorePan(state); }
+				window.scrollTo(state.x, state.y);
+			}
+			this.restorePan(state);
 		}
 	}
 
