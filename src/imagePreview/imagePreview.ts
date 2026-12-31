@@ -1526,7 +1526,10 @@ export class ImagePreview extends MediaPreview {
 		const codecWasmUri = this._webviewEditor.webview.asWebviewUri(this.extensionResource('media', 'wasm', 'codec-wasm.wasm'));
 		// The bundle's own chunks, and those of the processor family this format
 		// will import, fetched in parallel instead of one import level at a time.
-		const preloadMap = await this.modulePreloadMap();
+		// JPEG and PNG can show their first frame before the application starts.
+		// Leave the resource bridge free for those image bytes until then.
+		const imageFirst = nativeFirstPaint && (nativeFormat === 'png' || nativeFormat === 'jpg');
+		const preloadMap: Record<string, string[]> = imageFirst ? {} : await this.modulePreloadMap();
 		const preloadChunks = new Set([
 			...(preloadMap[''] || []),
 			...processorModulesFor(resolveFormat(this.resource.path, formatHint)?.kind ?? 'png').flatMap(name => preloadMap[name] || []),

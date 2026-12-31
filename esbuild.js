@@ -61,7 +61,7 @@ const appStateManagerBuildOptions = {
 const modulePreloadMapPlugin = {
   name: 'module-preload-map',
   setup(pluginBuild) {
-    pluginBuild.onEnd(result => {
+    pluginBuild.onEnd(async result => {
       const outputs = result.metafile?.outputs;
       if (!outputs) { return; }
       const closure = (file, seen = new Set()) => {
@@ -84,6 +84,10 @@ const modulePreloadMapPlugin = {
             map[name] = [...closure(entry.path)].map(relative);
           }
         }
+      }
+      if (!isWatch && !result.errors.length) {
+        const { bundleStartup } = require('./scripts/bundle-startup.cjs');
+        await bundleStartup(outputs, map, path.join(__dirname, 'media'));
       }
       fs.mkdirSync(path.join(__dirname, 'media', 'chunks'), { recursive: true });
       fs.writeFileSync(path.join(__dirname, 'media', 'chunks', 'preload.json'), JSON.stringify(map));
