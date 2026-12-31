@@ -928,7 +928,7 @@
     "test:layer-compositor-bands": "node test/layer-compositor-bands-test.js",
     "test:exact-rgba-compositor": "node test/exact-rgba-compositor-test.js",
     "test:tga-fast": "node test/tga-fast-test.js",
-    "test:bootstrap-image": "node test/bootstrap-image-test.js",
+    "test:bootstrap-image": "node test/bootstrap-image-test.js && node test/viewer-startup-test.js",
     "test:tiff-pages": "node test/tiff-pages-test.js",
     "test:tiff-subifd-pyramid": "node test/tiff-subifd-pyramid-test.js",
     "test:tiff-single-directory-stack": "node test/tiff-single-directory-stack-test.js",
