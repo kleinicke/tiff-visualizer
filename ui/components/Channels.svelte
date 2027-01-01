@@ -134,6 +134,7 @@
           {#if !isFolded}
             <RangeSlider min={plane.min} max={plane.max} low={setting.min} high={setting.max} histogram={plane.histogram}
               readout="{short(setting.min)} – {short(setting.max)}" lowTitle="Black point" highTitle="White point"
+              onreset={() => $model.range(index, true)}
               onchange={(low, high, interactive) => $model.update(index, { min: low, max: high }, interactive)} />
             <div class="channel-controls">
               <input type="range" min="0" max="100" value={Math.round(setting.opacity * 100)} class="channel-slider" data-default-value="100" title="Channel opacity · Double-click to reset to 100%" oninput={e => $model.update(index, { opacity: Number(e.currentTarget.value) / 100 }, true)} onchange={e => $model.update(index, { opacity: Number(e.currentTarget.value) / 100 })}>

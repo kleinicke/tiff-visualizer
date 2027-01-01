@@ -96,8 +96,8 @@ One row per channel:
 | Checkbox | Include this channel in the composite |
 | Colour swatch | Its tint |
 | **Solo** | Show only this channel, switching it on if it was off. The others keep their settings and dim rather than disappearing. Pressing Solo again ends the solo and switches the channel back off if Solo was what turned it on |
-| Black/white sliders | Display range, laid over that channel's own statistics |
-| Opacity | Scales the channel's contribution. Double-click the slider to return to 100% |
+| Black/white sliders | Double-click or double-tap the range to restore the channel’s automatic limits |
+| Opacity | Scales the channel's contribution. Double-click or double-tap the slider to return to 100% |
 | Tint / colormap | A flat tint is the microscopy convention; a colormap suits a single ratiometric channel. A colormap *replaces* the tint — its colour already encodes the value |
 | **Auto** | Percentile range for this channel alone |
 

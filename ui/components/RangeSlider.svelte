@@ -1,5 +1,5 @@
 <script lang="ts">
-  let { min, max, low, high, histogram = null, readout = '', lowTitle = 'Lower limit', highTitle = 'Upper limit', onchange }: {
+  let { min, max, low, high, histogram = null, readout = '', lowTitle = 'Lower limit', highTitle = 'Upper limit', onreset, onchange }: {
     min: number;
     max: number;
     low: number;
@@ -8,6 +8,7 @@
     readout?: string;
     lowTitle?: string;
     highTitle?: string;
+    onreset: () => void;
     onchange: (low: number, high: number, interactive: boolean) => void;
   } = $props();
   let log = $state(true);
@@ -69,7 +70,7 @@
         {/each}
       </svg>
     {/if}
-    <div class="range-track" bind:this={track} role="presentation" onpointerdown={down} onpointermove={drag} onpointerup={up} onpointercancel={up}>
+    <div class="range-track" bind:this={track} role="presentation" title="Double-click or double-tap to reset the range" ondblclick={onreset} onpointerdown={down} onpointermove={drag} onpointerup={up} onpointercancel={up}>
       <div class="range-rail"></div>
       <div class="range-fill" style:left="{lowAt * 100}%" style:width="{(highAt - lowAt) * 100}%"></div>
       <div class="range-handle" class:active={dragging === 'low'} role="slider" tabindex="0" title={lowTitle} aria-label={lowTitle} aria-valuemin={min} aria-valuemax={max} aria-valuenow={low}
