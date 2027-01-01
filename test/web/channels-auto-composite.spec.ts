@@ -128,3 +128,39 @@ test('a Channels panel left open is restored on the next visit instead of blanki
   await expect(page.locator('.channels-panel .channel-row')).toHaveCount(3);
   expect(errors).toEqual([]);
 });
+
+test.describe('Touch resets', () => {
+  test.use({ hasTouch: true });
+
+  test('double-taps reset opacity, both channel limits and the dataset axis', async ({ page }) => {
+    await openWithChannelDefaults(page, { name: 'stack.tif', mimeType: 'image/tiff', buffer: imagejHyperstack(3) });
+    await page.evaluate(() => window.postMessage({ type: 'toggleChannels' }, '*'));
+    const row = page.locator('.channels-panel .channel-row').first();
+    const fold = row.locator('.channel-fold');
+    if (await fold.getAttribute('aria-expanded') !== 'true') await fold.click();
+
+    const slider = row.locator('.channel-slider');
+    await slider.tap();
+    await expect(slider).not.toHaveValue('100');
+    await slider.tap();
+    await expect(slider).toHaveValue('100');
+
+    const track = row.locator('.range-track');
+    const limits = () => track.locator('[role="slider"]').evaluateAll(ends => ends.map(e => e.getAttribute('aria-valuenow')));
+    const original = await limits();
+    await track.locator('.range-handle').last().press('Shift+ArrowLeft');
+    await expect.poll(limits).not.toEqual(original);
+    await track.tap({ position: { x: 25, y: 6 } });
+    await track.tap({ position: { x: 28, y: 6 } });
+    await expect.poll(limits).toEqual(original);
+    await track.dblclick({ position: { x: 25, y: 6 } });
+    await expect.poll(limits).toEqual(original);
+
+    await page.evaluate(() => window.postMessage({ type: 'toggleChannels' }, '*'));
+    const axis = page.locator('.dataset-overlay [data-axis="C"] input[type="range"]');
+    await axis.tap();
+    await expect(axis).not.toHaveValue('0');
+    await axis.tap();
+    await expect(axis).toHaveValue('0');
+  });
+});

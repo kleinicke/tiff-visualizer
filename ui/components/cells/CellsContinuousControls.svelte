@@ -17,6 +17,7 @@
   <RangeSlider min={range.min} max={range.max} low={range.low} high={range.high} histogram={range.histogram}
     readout="{short(range.low)} – {short(range.high)}  (data {short(range.min)} – {short(range.max)})"
     lowTitle="Lowest value that gets the first colour" highTitle="Highest value that gets the last colour"
+    onreset={() => onrange(range.defaultLow, range.defaultHigh)}
     onchange={(low, high) => onrange(low, high)} />
   <select class="measure-select cells-colormap" title="Colormap for the fill" value={range.colormap} onchange={e => oncolormap(e.currentTarget.value)}>
     {#each range.colormaps as name (name)}<option value={name}>{name}</option>{/each}

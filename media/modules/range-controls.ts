@@ -1,3 +1,5 @@
+import { installSliderTaps } from './slider-taps.js';
+
 /** Shared behavior for range controls created throughout the preview webview. */
 
 export function resetRangeToDefault(input: HTMLInputElement): boolean {
@@ -50,6 +52,7 @@ export function datasetAxisSignature(
  * Propagation is left alone so a slider's own `dblclick` handler still runs.
  */
 export function installRangeDoubleClickReset(root: Document): void {
+	installSliderTaps(root);
 	root.addEventListener('dblclick', event => {
 		const input = event.target instanceof HTMLInputElement && event.target.type === 'range' ? event.target : null;
 		if (!input || input.disabled) { return; }

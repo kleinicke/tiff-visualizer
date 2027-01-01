@@ -70,7 +70,7 @@ provides:
 - **Shift-click to solo** a layer or group — isolate one element without
   clicking every other visibility toggle
 - Inline renaming
-- Opacity sliders that return to 100% on a double-click
+- Opacity sliders that return to 100% on a double-click or double-tap
 - Source-compatibility badges (see below)
 
 ## Imported documents and honesty about fidelity

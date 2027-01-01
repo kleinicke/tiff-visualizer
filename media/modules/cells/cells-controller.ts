@@ -17,6 +17,12 @@ const HISTOGRAM_BINS = 40;
 interface DiscreteState { enabled: boolean[]; colors: string[] }
 interface ContinuousState { low: number; high: number; colormap: string }
 
+function defaultRange(column: ContinuousColumn) {
+	const low = Number.isFinite(column.low) ? column.low : column.min;
+	const high = Number.isFinite(column.high) && column.high > low ? column.high : column.max;
+	return { low, high };
+}
+
 export interface CellsControllerState {
 	show: CellShow;
 	metric: string | null;
@@ -65,9 +71,7 @@ export class CellsController {
 	private continuousState(column: ContinuousColumn): ContinuousState {
 		let state = this.continuous.get(column.name);
 		if (!state) {
-			const low = Number.isFinite(column.low) ? column.low : column.min;
-			const high = Number.isFinite(column.high) && column.high > low ? column.high : column.max;
-			state = { low, high, colormap: 'viridis' };
+			state = { ...defaultRange(column), colormap: 'viridis' };
 			this.continuous.set(column.name, state);
 		}
 		return state;
@@ -117,7 +121,9 @@ export class CellsController {
 			};
 		} else if (column?.kind === 'continuous') {
 			const state = this.continuousState(column);
+			const defaults = defaultRange(column);
 			continuous = {
+				defaultLow: defaults.low, defaultHigh: defaults.high,
 				min: column.min, max: column.max, low: state.low, high: state.high, colormap: state.colormap, colormaps: COLORMAP_NAMES,
 				histogram: histogram(column.values, column.min, column.max, HISTOGRAM_BINS),
 			};

@@ -12,6 +12,7 @@
  */
 
 import { openContextMenu, type MenuItem } from '../ui/context-menu';
+import { installRangeDoubleClickReset } from './modules/range-controls.js';
 import { ChannelsPanel } from './modules/channels-panel.js';
 import { codecWasmModule } from './modules/codec-wasm-wrapper.js';
 import {
@@ -40,6 +41,7 @@ interface PersistedState {
 }
 
 const vscode = acquireVsCodeApi();
+installRangeDoubleClickReset(document);
 const root = document.getElementById('scene-root')!;
 const startup = JSON.parse(document.getElementById('xenium-settings')?.dataset.settings || '{}') as { scrollToZoom?: boolean; showScaleBar?: boolean; scaleBarAnchorToImage?: boolean; channelDefaults?: ChannelDefaults; transcriptGroups?: unknown; cellIdCols?: string[] };
 

@@ -17,7 +17,7 @@ export interface CellsModel {
 	metrics: CellsMetricOption[];
 	opacity: number;
 	discrete: { rows: CellsDiscreteRow[]; more: number } | null;
-	continuous: { min: number; max: number; low: number; high: number; histogram: number[]; colormap: string; colormaps: string[] } | null;
+	continuous: { min: number; max: number; low: number; high: number; defaultLow: number; defaultHigh: number; histogram: number[]; colormap: string; colormaps: string[] } | null;
 	selection: { count: number; title: string; rows: CellsSelectionRow[] } | null;
 	setShow: (show: CellShow) => void;
 	setMetric: (name: string | null) => void;

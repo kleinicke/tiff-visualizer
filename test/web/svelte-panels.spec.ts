@@ -270,3 +270,27 @@ for (const backend of ['auto', 'gpu']) {
     }
   });
 }
+
+test.describe('Touch in Layers', () => {
+  test.use({ hasTouch: true });
+
+  test('reset the theme background, opacity and each exposure adjustment', async ({ page }) => {
+    await open(page);
+    const file = page.locator('#web-file-input');
+    await file.evaluate((input: HTMLInputElement) => { input.dataset.mode = 'layers'; });
+    await file.setInputFiles(path.resolve('test-samples/pred_ref_rgb8.tif'));
+    const panel = page.locator('.layers-panel');
+    const row = panel.locator('.layer-row').first();
+    await row.locator('.layer-filter-toggle-inline').click();
+    await panel.locator('.layer-add-filter').first().selectOption('exposure');
+    const adjustments = panel.locator('.layer-adjustment-range input[type="range"]');
+    await expect(adjustments).toHaveCount(3);
+    for (const slider of [panel.locator('.layers-background-slider'), row.locator('.layer-opacity'), ...await adjustments.all()]) {
+      const initial = await slider.getAttribute('data-default-value');
+      await slider.tap({ position: { x: 15, y: 5 } });
+      await expect(slider).not.toHaveValue(initial!);
+      await slider.tap({ position: { x: 18, y: 5 } });
+      await expect(slider).toHaveValue(initial!);
+    }
+  });
+});

@@ -146,3 +146,20 @@ test('a gamma curve hides the handles, because the plot no longer shows the imag
   await expect(low(page)).toHaveCount(0);
   await expect(page.locator('.histogram-labels span').last()).not.toBeEmpty();
 });
+
+test.describe('Touch histogram', () => {
+  test.use({ hasTouch: true });
+
+  test('double-tapping a histogram handle resets both endpoints', async ({ page }) => {
+    await open(page, GRAY16);
+    const limits = async () => [await value(low(page)), await value(high(page))];
+    const original = await limits();
+    await low(page).press('Shift+ArrowRight');
+    await high(page).press('Shift+ArrowLeft');
+    await expect(reset(page)).toBeVisible();
+    await high(page).tap();
+    await high(page).tap();
+    await expect(reset(page)).toBeHidden();
+    await expect.poll(limits).toEqual(original);
+  });
+});
