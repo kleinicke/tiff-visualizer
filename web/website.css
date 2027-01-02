@@ -5,7 +5,7 @@
   --viewer-bottom-inset: 28px;
   --measure-scale-bar-bottom-inset: var(--viewer-bottom-inset);
   --context-menu-bottom-inset: var(--viewer-bottom-inset);
-  /* Space beyond the status controls for legal links or a scrollbar. */
+  /* Space for legal links on narrow screens. */
   --web-bottom-extra: max(0px, var(--viewer-bottom-inset) - 28px);
   --web-accent: #a7f36b;
   --web-accent-strong: #c4ff91;
@@ -759,7 +759,12 @@ body.web-app {
 
 /* Zoomed images need deliberate panning. Fit-to-window images stay locked to
    the viewport so Safari does not expose page scrollbars for a few extra px. */
-html:has(.web-app.web-has-image.web-image-zoomed) { overflow: auto; }
+html:has(.web-app.web-has-image.web-image-zoomed) {
+  overflow: auto;
+  /* Panning can move the body away from the fingers. The root must
+     still leave pinch zoom to the image and allow native one-finger pan. */
+  touch-action: pan-x pan-y;
+}
 .web-app.web-has-image.web-image-zoomed { overflow: visible; }
 
 .web-app .tiff-page-overlay,
@@ -882,16 +887,13 @@ html:has(.web-app.web-has-image.web-image-zoomed) { overflow: auto; }
   }
 }
 
-/* Desktop WebKit's overlay scrollbar intercepts clicks on the bottom 18px
-   while panning. Reserve that space even at fit so the first zoom keeps
-   the pixel under the pointer. The shared overlays read the inset in px. */
+/* Desktop Safari's horizontal scrollbar can steal clicks from the status
+   buttons. Styling just its height gives the vertical bar a layout width,
+   shifting the image sideways as it appears. Keep both axes scrollable
+   without drawing the root scrollbars. Panels retain their own bars. */
 @supports (font: -apple-system-body) {
   @media (hover: hover) and (pointer: fine) {
-    html:not(.jetbrains-host):has(.web-app.web-has-image) { --viewer-bottom-inset: 46px; }
-    .web-app.web-has-image .web-bottom-bar { padding-bottom: 18px; }
-  }
-  @media (hover: hover) and (pointer: fine) and (max-width: 900px) {
-    html:not(.jetbrains-host, .web-compare-pane):has(.web-app.web-has-image) { --viewer-bottom-inset: 73px; }
+    html:not(.jetbrains-host):has(.web-app.web-has-image) { scrollbar-width: none; }
   }
 }
 

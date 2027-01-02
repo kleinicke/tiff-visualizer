@@ -35,7 +35,7 @@ export class ZoomController {
 	onScaleChanged: (() => void) | null = null;
 	/** Pixels a fitted image leaves free on its right, for the color bar. */
 	private reservedRight = 0;
-	private gestureScale: number | null = null;
+	private gesture: { scale: number, anchor?: { x: number, y: number } } | null = null;
 	/** With `scrollToZoom`: how far dragging has moved the image on an axis it has no scroll range on. */
 	private panOffset = { x: 0, y: 0 };
 	private endPan: (() => void) | null = null;
@@ -111,7 +111,7 @@ export class ZoomController {
 	/**
 	 * Update scale with new value
 	 */
-	updateScale(newScale: number | string, anchor?: { x: number, y: number }) {
+	updateScale(newScale: number | string, anchor?: { x: number, y: number }, destination = anchor) {
 		if (!this.imageElement || !this.hasLoadedImage || !this.imageElement.parentElement) {
 			return;
 		}
@@ -219,9 +219,12 @@ export class ZoomController {
 			const elemLeftDocAfter = window.scrollX + rectAfter.left;
 			const elemTopDocAfter = window.scrollY + rectAfter.top;
 
-			// Calculate new scroll position to keep the same image point centered
-			let newScrollX = centerXImage * this.scale + elemLeftDocAfter - centerX;
-			let newScrollY = centerYImage * this.scale + elemTopDocAfter - centerY;
+			// Scale and pan in one layout update. The midpoint can move even
+			// when the image is too small for the browser to scroll on one axis.
+			const targetX = destination?.x ?? centerX;
+			const targetY = destination?.y ?? centerY;
+			let newScrollX = centerXImage * this.scale + elemLeftDocAfter - targetX;
+			let newScrollY = centerYImage * this.scale + elemTopDocAfter - targetY;
 
 			// Clamp scroll positions to valid ranges
 			const scrolling = document.scrollingElement || this.container;
@@ -235,8 +238,8 @@ export class ZoomController {
 			if (this.scrollToZoom) {
 				// Whatever the scroll range could not absorb is taken by the offset, which keeps the image point under the cursor.
 				const rectNow = this.imageElement.getBoundingClientRect();
-				this.panOffset.x += centerX - (rectNow.left + centerXImage * this.scale);
-				this.panOffset.y += centerY - (rectNow.top + centerYImage * this.scale);
+				this.panOffset.x += targetX - (rectNow.left + centerXImage * this.scale);
+				this.panOffset.y += targetY - (rectNow.top + centerYImage * this.scale);
 				this.clampPan();
 				this.applyPanOffset();
 			}
@@ -340,7 +343,7 @@ export class ZoomController {
 
 		e.preventDefault();
 		e.stopPropagation();
-		if (this.gestureScale !== null) { return; }
+		if (this.gesture || this.touchPinch) { return; }
 		if (!e.deltaY) { return; }
 
 		if (this.scale === 'fit') {
@@ -513,15 +516,24 @@ export class ZoomController {
 	/** Safari emits GestureEvents for trackpad pinches instead of ctrl-wheel. */
 	handleGesture(event: Event & { scale?: number, clientX?: number, clientY?: number }) {
 		if (!this.imageElement || !this.hasLoadedImage) { return; }
-		event.preventDefault();
-		if (event.type === 'gestureend') { this.gestureScale = null; return; }
-		if (event.type === 'gesturestart') {
-			this.gestureScale = this.imageElement.clientWidth / this._getNaturalSize(this.imageElement).width;
+		if (event.type === 'gestureend') {
+			if (this.gesture || this.touchPinch) { event.preventDefault(); }
+			this.gesture = null;
 			return;
 		}
-		if (this.gestureScale !== null && Number.isFinite(event.scale) && event.scale! > 0) {
-			const anchor = Number.isFinite(event.clientX) && Number.isFinite(event.clientY) ? { x: event.clientX!, y: event.clientY! } : undefined;
-			this.updateScale(this.gestureScale * event.scale!, anchor);
+		if (!this.gesture && !this.touchPinch && !this.isImageSurface(event.target)) { return; }
+		event.preventDefault();
+		// iOS can send both streams. Only touch events report both fingers.
+		if (this.touchPinch) { return; }
+		if (event.type === 'gesturestart') {
+			const scale = this.imageElement.getBoundingClientRect().width / this._getNaturalSize(this.imageElement).width;
+			const anchor = Number.isFinite(event.clientX) && Number.isFinite(event.clientY)
+				? { x: event.clientX!, y: event.clientY! } : undefined;
+			this.gesture = { scale, anchor };
+			return;
+		}
+		if (this.gesture && Number.isFinite(event.scale) && event.scale! > 0) {
+			this.updateScale(this.gesture.scale * event.scale!, this.gesture.anchor);
 		}
 	}
 
@@ -531,10 +543,9 @@ export class ZoomController {
 	 * One-finger drags stay with native scrolling.
 	 */
 	handleTouch(event: TouchEvent) {
-		// Safari reports the same pinch as gesture events; those own it there.
-		if (!this.imageElement || !this.hasLoadedImage || this.gestureScale !== null) { return; }
+		if (!this.imageElement || !this.hasLoadedImage) { return; }
 		const touches = Array.from(event.touches);
-		if (touches.length !== 2 || !touches.every(touch => this.isImageSurface(touch.target))) {
+		if (event.type === 'touchcancel' || touches.length !== 2 || !touches.every(touch => this.isImageSurface(touch.target))) {
 			this.touchPinch = null;
 			return;
 		}
@@ -542,6 +553,7 @@ export class ZoomController {
 		const distance = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
 		if (!(distance > 0)) { return; }
 		if (event.cancelable) { event.preventDefault(); }
+		this.gesture = null;
 		const x = (a.clientX + b.clientX) / 2, y = (a.clientY + b.clientY) / 2;
 		if (event.type === 'touchstart' || !this.touchPinch) {
 			if (this.scale === 'fit') { this.firstZoom(); }
@@ -549,10 +561,9 @@ export class ZoomController {
 			return;
 		}
 		const pinch = this.touchPinch;
-		this.updateScale(pinch.scale * distance / pinch.distance, { x: pinch.x, y: pinch.y });
-		// A move that cannot be cancelled means the browser already started a
-		// native scroll, which pans with the fingers on its own.
-		if (event.cancelable) { window.scrollBy(pinch.x - x, pinch.y - y); }
+		// If native scrolling has already begun, the browser moves the image.
+		const destination = event.cancelable ? { x, y } : undefined;
+		this.updateScale(pinch.scale * distance / pinch.distance, { x: pinch.x, y: pinch.y }, destination);
 		pinch.x = x;
 		pinch.y = y;
 	}

@@ -142,7 +142,7 @@ assert.doesNotMatch(html, /data-web-action="close-control"/, 'display popovers s
 assert.match(css, /> canvas:not\(\.scale-to-fit\)[\s\S]*?max-height: none !important/, 'zoomed canvases must not retain fit-mode height limits');
 assert.match(css, /> canvas:not\(\.scale-to-fit\)[\s\S]*?flex: none;[\s\S]*?max-width: none !important/, 'zoomed canvases must not be flex-shrunk back to the viewport');
 assert.match(css, /body\.web-app\s*\{[\s\S]*?margin:\s*0;[\s\S]*?overflow:\s*hidden;/, 'fit mode must not create page scrollbars from browser body defaults');
-assert.match(css, /html:has\(\.web-app\.web-has-image\.web-image-zoomed\) \{ overflow: auto; \}/, 'explicit zoom must pan the document, matching the shared zoom controller');
+assert.match(css, /html:has\(\.web-app\.web-has-image\.web-image-zoomed\) \{\s*overflow: auto;/, 'explicit zoom must pan the document, matching the shared zoom controller');
 assert.match(css, /:root\s*\{[^}]*--viewer-bottom-inset:\s*28px/, 'the website should reserve its fixed status bar');
 assert.match(css, /html:not\(\.jetbrains-host, \.web-compare-pane\)\s*\{[^}]*--viewer-bottom-inset:\s*55px/, 'the narrow website should also reserve the separate legal line');
 assert.match(css, /\.jetbrains-native-status\s*\{[^}]*--viewer-bottom-inset:\s*0px/, 'native status should release the web status bar space');

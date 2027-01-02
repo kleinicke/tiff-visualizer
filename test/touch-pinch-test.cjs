@@ -5,9 +5,8 @@ const loaded = { exports: {} };
 new Function('module', 'exports', compiled.outputFiles[0].text)(loaded, loaded.exports);
 const { ZoomController } = loaded.exports;
 
-const scrolls = [];
 const body = { classList: { contains: () => false } };
-global.window = { scrollBy: (x, y) => scrolls.push([x, y]) };
+global.window = {};
 global.document = { body, documentElement: { classList: { contains: () => false } } };
 
 const image = {};
@@ -16,10 +15,10 @@ const overlay = { closest: selector => (selector === '.measure-overlay' ? overla
 
 function createController(scale) {
   const controller = new ZoomController({ isMac: false, constants: {} }, { getState: () => ({ scale }) });
-  controller.imageElement = { contains: element => element === image };
+  controller.imageElement = { contains: element => element === image, getBoundingClientRect: () => ({ width: 500 }), dataset: {}, width: 500 };
   controller.hasLoadedImage = true;
   controller.firstZoom = () => { controller.scale = 0.5; };
-  controller.updateScale = (value, anchor) => { controller.scale = value; controller.anchor = anchor; };
+  controller.updateScale = (value, anchor, destination = anchor) => { controller.scale = value; controller.anchor = anchor; controller.destination = destination; };
   return controller;
 }
 
@@ -47,19 +46,17 @@ assert.equal(controller.scale, 1);
 // The pinch anchors on the fingers' midpoint; the content follows them when both move.
 controller = createController(1);
 controller.handleTouch(touch('touchstart', [[100, 200], [200, 200]]));
-scrolls.length = 0;
 controller.handleTouch(touch('touchmove', [[80, 190], [280, 190]]));
 assert.equal(controller.scale, 2);
 assert.deepEqual(controller.anchor, { x: 150, y: 200 });
-assert.deepEqual(scrolls, [[-30, 10]], 'midpoint moved (+30, -10) so the view scrolls the opposite way');
+assert.deepEqual(controller.destination, { x: 180, y: 190 });
 controller.handleTouch(touch('touchmove', [[80, 190], [280, 190]]));
 assert.deepEqual(controller.anchor, { x: 180, y: 190 }, 'the anchor follows the fingers');
-assert.deepEqual(scrolls[1], [0, 0]);
+assert.deepEqual(controller.destination, controller.anchor);
 
 // A move the browser will not let us cancel is already being panned natively.
-scrolls.length = 0;
 controller.handleTouch(touch('touchmove', [[80, 190], [300, 190]], { cancelable: false }));
-assert.deepEqual(scrolls, []);
+assert.deepEqual(controller.destination, controller.anchor);
 
 // Leaving fit mode starts the pinch from the displayed scale.
 controller = createController('fit');
@@ -97,12 +94,23 @@ mixed.touches[1].target = panel;
 controller.handleTouch(mixed);
 assert.equal(mixed.prevented, false, 'one finger on the image and one on a panel is not a pinch');
 
-// While Safari's gesture events own a pinch, the touch path stays out of it.
-controller = createController(1);
-controller.gestureScale = 1;
-const owned = touch('touchstart', [[0, 0], [100, 0]]);
-controller.handleTouch(owned);
-assert.equal(owned.prevented, false);
+// Safari sends both events in either order. The moving touch midpoint wins.
+for (const gestureFirst of [true, false]) {
+  controller = createController(1);
+  const gesture = (type, scale) => controller.handleGesture({ type, scale, target: image, preventDefault() {} });
+  if (gestureFirst) gesture('gesturestart', 1);
+  const owned = touch('touchstart', [[0, 0], [100, 0]]);
+  controller.handleTouch(owned);
+  assert.equal(owned.prevented, true);
+  if (!gestureFirst) gesture('gesturestart', 1);
+  controller.handleTouch(touch('touchmove', [[0, 0], [200, 0]]));
+  gesture('gesturechange', 3);
+  assert.equal(controller.scale, 2);
+  assert.deepEqual(controller.destination, { x: 100, y: 0 });
+  controller.handleTouch(touch('touchend', []));
+  gesture('gesturechange', 4);
+  assert.equal(controller.scale, 2);
+}
 
 // Nothing happens before an image is loaded, and coincident fingers are ignored.
 controller = createController(1);

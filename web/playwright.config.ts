@@ -20,6 +20,12 @@ export default defineConfig({
       testIgnore: /load-time\.spec\.ts/,
     },
     {
+      name: 'webkit',
+      use: { ...devices['Desktop Safari'] },
+      // Exercise WebKit's overlay scrollbars and mobile gesture handling.
+      grep: /viewport-zoom\.spec\.ts|zoom crosses scroll boundaries smoothly \(true/,
+    },
+    {
       name: 'load-time',
       use: { ...devices['Desktop Chrome'] },
       testMatch: /load-time\.spec\.ts/,

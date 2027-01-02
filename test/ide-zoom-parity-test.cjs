@@ -4,9 +4,10 @@ const compiled = buildSync({ entryPoints: ['media/modules/zoom-controller.ts'], 
 const loaded = { exports: {} };
 new Function('module', 'exports', compiled.outputFiles[0].text)(loaded, loaded.exports);
 const { ZoomController } = loaded.exports;
+global.getComputedStyle = () => ({});
 function zoom(host, deltaY, ctrlKey, altKey) {
   global.document = { body: { classList: { contains: () => host !== 'vscode' } }, documentElement: { classList: { contains: () => host === 'jetbrains' } } };
-  const controller = new ZoomController({ isMac: true, constants: { SCALE_PINCH_FACTOR: 0.075 } }, { getState: () => ({ scale: 1 }) });
+  const controller = new ZoomController({ isMac: true, settings: { scrollToZoom: false }, constants: { SCALE_PINCH_FACTOR: 0.075 } }, { getState: () => ({ scale: 1 }) });
   controller.imageElement = {};
   controller.hasLoadedImage = true;
   controller.updateScale = value => { controller.scale = value; };

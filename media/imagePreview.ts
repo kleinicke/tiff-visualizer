@@ -5945,17 +5945,16 @@ import type { CellsPanelModel } from './modules/cells/cells-model.js';
 	 */
 	function setupEventListeners() {
 		installRangeDoubleClickReset(document);
+		// Listen on the document for all zoom inputs. Panning a zoomed image
+		// on the website can move the body out from under the pointer or fingers.
 		if (container.classList.contains('web-app')) {
 			for (const type of ['gesturestart', 'gesturechange', 'gestureend']) {
-				container.addEventListener(type, event => zoomController.handleGesture(event), { passive: false });
+				document.addEventListener(type, event => zoomController.handleGesture(event), { passive: false });
 			}
 		}
 		for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) {
-			container.addEventListener(type, event => zoomController.handleTouch(event as TouchEvent), { passive: false });
+			document.addEventListener(type, event => zoomController.handleTouch(event as TouchEvent), { passive: false });
 		}
-		// Wheel zoom handling. On the document, not the container: on the website
-		// a zoomed image scrolls the page, which can move the body out from under
-		// the pointer, and the wheel must still reach the image.
 		document.addEventListener('wheel', (e) => {
 			// Prevent pinch to zoom
 			if (e.ctrlKey) {
